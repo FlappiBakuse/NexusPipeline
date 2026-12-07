@@ -9,7 +9,6 @@ using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Maintenance;
 using UpdateRecipe = NexusPipeline.Platform.Maintenance.UpdateRecipe;
-using UpdatePayloadManifest = NexusPipeline.Platform.Maintenance.UpdatePayloadManifest;
 
 namespace NexusPipeline.StorageTests;
 
@@ -20,9 +19,10 @@ internal sealed class ApplicationRecipeFixture : IDisposable
     internal string Original { get; }
     internal string Candidate { get; }
     internal byte[] Manifest { get; }
-    internal ArchivedFileTree Before { get; }
-    internal RuntimePayloadStore Blobs { get; }
-    internal UpdatePayloadManifest Payload { get; }
+    internal ApplicationManifest OriginalManifest { get; }
+    internal string OriginalDigest { get; }
+    internal string Staging { get; }
+    internal ApplicationManifest Payload { get; }
     internal HostUpdateFeed Feed { get; }
     internal JsonNode Recipe { get; }
     private readonly List<MemoryStream> _streams = [];
@@ -30,8 +30,8 @@ internal sealed class ApplicationRecipeFixture : IDisposable
     internal ApplicationRecipeFixture(bool delta = false)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "recipe-" + Guid.NewGuid().ToString("N"));
-        var instance = new InstanceRoot(Contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        Blobs = new(instance, Contracts);
+        Staging = Path.Combine(root, ".staging");
+        Directory.CreateDirectory(Staging);
         Original = Path.Combine(root, "original"); Candidate = Path.Combine(root, "candidate");
         ApplicationPayloadSeed.Prepare(Original); ApplicationPayloadSeed.Prepare(Candidate);
         File.WriteAllText(Path.Combine(Original, "README.md"), "original");
@@ -40,7 +40,8 @@ internal sealed class ApplicationRecipeFixture : IDisposable
         File.WriteAllBytes(Path.Combine(Candidate, "resources/desktop/new.bin"), [7, 11]);
         var originalManifest = ApplicationPayloadSeed.Write(Original);
         Manifest = ApplicationPayloadSeed.Write(Candidate, "0.18.1");
-        Before = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Blobs).CaptureApplication(Original, default);
+        OriginalManifest = ApplicationManifest.Read(Contracts, originalManifest, "test");
+        OriginalDigest = ApplicationPayloadSeed.Digest(originalManifest);
         var binding = new UpdateStoreBinding(ExtensionStoreChannel.Stable, Guid.NewGuid(), 1,
             "https://store.example.test/catalog.json", new('a', 64), "https://store.example.test/catalog.sig.json");
         HostUpdateRelease Release(string version, byte[] manifest, long id) => new(version, "0.18.0",
@@ -48,7 +49,7 @@ internal sealed class ApplicationRecipeFixture : IDisposable
             DateTimeOffset.UtcNow, binding, id, id + 1);
         var basis = Release("0.18.0", originalManifest, 1); var target = Release("0.18.1", Manifest, 3);
         Feed = new(new(HostUpdateChannel.Stable, 1, new('c', 64)), [basis, target]);
-        Payload = new UpdateManifestCodec(Contracts).Read(Manifest, target, requiredProfile: "test", archiveFiles: null);
+        Payload = new UpdateManifestCodec(Contracts).Read(Manifest, target, requiredProfile: "test");
         Recipe = JsonNode.Parse(ApplicationPayloadSeed.Recipe(Manifest))!;
         if (delta) SetDelta(basis);
     }
@@ -60,12 +61,12 @@ internal sealed class ApplicationRecipeFixture : IDisposable
         {
             var path = file!["path"]!.GetValue<string>();
             if (path == ApplicationTree.ManifestPath) continue;
-            if (Before.Snapshot.Entries.Any(entry => entry.RelativePath == path && entry.Kind == FileObjectKind.File &&
+            if (OriginalManifest.Files.Any(entry => entry.RelativePath == path &&
                 entry.SizeBytes == file["sizeBytes"]!.GetValue<long>() && entry.Sha256 == file["sha256"]!.GetValue<string>()))
             { included.Remove(file); reused.Add(file); }
         }
         var target = Payload.Files.Select(file => file.RelativePath).Append(ApplicationTree.ManifestPath).ToHashSet(StringComparer.Ordinal);
-        foreach (var file in Before.Snapshot.Entries.Where(entry => entry.Kind == FileObjectKind.File && !target.Contains(entry.RelativePath)))
+        foreach (var file in OriginalManifest.Files.Where(entry => !target.Contains(entry.RelativePath)))
             Recipe["removedFiles"]!.AsArray().Add(JsonSerializer.SerializeToNode(new { path = file.RelativePath, file.SizeBytes, file.Sha256 },
                 new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
         Recipe["base"] = JsonSerializer.SerializeToNode(new { releaseTag = "v0.18.0", releaseId = basis.ReleaseId,

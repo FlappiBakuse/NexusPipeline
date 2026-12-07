@@ -1,7 +1,6 @@
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
@@ -116,7 +115,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             var original = new OperationRecoveryStore(database).ReadJournal(result.JournalId);
             if (request is null && original.PlanDigest != prepared.Reference.Sha256) throw new OperationConflictException();
             var reference = AttemptPreparedBinding.Reference(instance, original);
-            JournalClaimInventory.VerifyAttempt(instance, database, contracts, original, null);
+            AttemptResourceClaims.VerifyAttempt(instance, database, contracts, original, null);
             return new(result.Acceptance, original.JournalId, reference);
         }
         observer?.Reached(AttemptPersistencePoint.AcceptanceCommitted, journal.JournalId, 1, JournalPhase.Prepared);
@@ -149,7 +148,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
                 .Read(AttemptPreparedBinding.Reference(instance, journal)).ReadWire());
             transaction.Commit();
         }
-        JournalClaimInventory.VerifyAttempt(instance, database, contracts, journal, null);
+        AttemptResourceClaims.VerifyAttempt(instance, database, contracts, journal, null);
         return new(accepted, journal.JournalId, AttemptPreparedBinding.Reference(instance, journal));
     }
 
@@ -175,7 +174,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
         var journal = new OperationRecoveryStore(database).ReadOperationJournal(operation.OperationId);
         if (Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(candidate))) != journal.PlanDigest)
             throw new OperationConflictException();
-        JournalClaimInventory.VerifyAttempt(instance, database, contracts, journal, null);
+        AttemptResourceClaims.VerifyAttempt(instance, database, contracts, journal, null);
         return new(accepted, journal.JournalId, AttemptPreparedBinding.Reference(instance, journal));
     }
 

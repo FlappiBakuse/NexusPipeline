@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -121,7 +120,7 @@ public sealed class ExecutionRestorationTests
         var recovery = new EnteredAttemptRecovery(new EnteredRecoverySession(source.Instance, source.Database, new(), source.Lease,
             fixture.ParentId, () =>
             {
-                var actual = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(fixture.ParentId, null);
+                var actual = new OperationWriterStore(source.Database).ObserveForCurrentExecutor(fixture.ParentId, null);
                 return new(source.Instance.InstanceId, fixture.ParentId, actual.IsComplete, actual.State);
             }));
 

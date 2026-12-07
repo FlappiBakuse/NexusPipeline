@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
@@ -40,7 +39,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources;
         _index = index; _inbox = inbox; _builder = builder; _acceptance = new(instance, contracts, database, observer);
-        _publication = new(new OperationRecoveryStore(database), new AdmissionPublicationEvidence(instance, database, contracts, roots, default), index, null);
+        _publication = new(new OperationRecoveryStore(database), new AdmissionPublicationEvidence(instance, database, contracts), index, null);
         _roots = roots;
     }
 
@@ -174,7 +173,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
             var journal = new OperationRecoveryStore(_database).ReadJournal(accepted.JournalId);
             using var work = new PreparedRecoveryHandler(_instance, _contracts, _database, id =>
             {
-                var stopped = new JournalWriterStore(_database).ObserveForCurrentExecutor(id, null);
+                var stopped = new OperationWriterStore(_database).ObserveForCurrentExecutor(id, null);
                 return new(_instance.InstanceId, id, stopped.IsComplete, stopped.State);
             }, null, null).Prepare(journal);
             _ = work.Execute();

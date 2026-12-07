@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
@@ -235,8 +235,7 @@ public sealed class ConfigurationImportTests
             Request = new(Guid.NewGuid(), bindingId, 1, specialized ? 1 : 2, (specialized ? script.AdapterResources.Select(item => item.ResourceId) :
                 paths.Select(GenericConfigurationPolicy.ResourceId)).Select(id => new ConfigurationImportResource(id, 0)).ToImmutableArray());
             Lease = InstanceLease.Acquire(Base.Instance, new());
-            var recovery = new StartupJournalRecovery(Base.Instance, new(), Base.Database,
-                new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
+            var recovery = RuntimeOperationRecovery.Recover(Base.Instance, new(), Base.Database, Lease, new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions")));
             Resources = new(new(recovery, TimeProvider.System));
         }
         internal ConfigurationImportService Service(IBatchPersistenceObserver? observer = null) =>

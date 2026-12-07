@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Host.Composition;
 using System.Runtime.Versioning;
@@ -83,23 +84,18 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
     private readonly NativeClientBinding? _desktop;
     private readonly DesktopControl? _desktopControl;
     private readonly NexusPipeline.Host.Desktop.OwnedDesktop? _ownedDesktop;
-    private readonly MaintenanceStartupOrigin? _inheritedOrigin;
     private readonly NexusPipeline.Platform.Scheduling.PersistentScheduleService? _scheduling;
     private readonly HostServiceRestart? _serviceRestart;
     private readonly ExtensionPackageService? _packages;
     private readonly int _webPort;
     private readonly int? _mcpPort;
     private readonly bool _remote;
-    private readonly UpdateReleaseTrust? _trust = UpdateReleaseTrust.Configured();
-    private PreparedUpdateHandoff? _handoff;
-    private MaintenanceBootstrapPayload? _bootstrap;
-    private HelperReadyServer? _ready;
-    private MaintenanceStartupJob? _helper;
-    private MaintenanceStartupOrigin? _ownedOrigin;
+    private ResourceOperationLease? _handoffRoot;
+    private StagedHostUpdate? _handoff;
+    private Process? _helper;
     private HostCompletionDrain? _drain;
     private Task? _flight;
     private Guid _operationId;
-    private string? _subject;
     private bool _handedOff, _stopping;
     private ResourceOperationLease? _restartRoot;
     private NativeClientBinding? _updateWindow;
@@ -108,7 +104,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
 
     internal HostMaintenanceController(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, HostLifecycle lifecycle, ResourceLeaseManager resources,
-        IHostApplicationLifetime application, NativeClientBinding? desktop, MaintenanceStartupOrigin? inheritedOrigin,
+        IHostApplicationLifetime application, NativeClientBinding? desktop,
         NexusPipeline.Host.Desktop.OwnedDesktop? ownedDesktop,
         NexusPipeline.Platform.Scheduling.PersistentScheduleService? scheduling,
         DesktopControl? desktopControl, HostServiceRestart? serviceRestart, ExtensionPackageService? packages, int webPort, int? mcpPort,
@@ -116,7 +112,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
     {
         _instance = instance; _database = database; _lease = lease; _contracts = contracts; _roots = roots;
         _lifecycle = lifecycle; _resources = resources; _application = application; _desktop = desktop;
-        _inheritedOrigin = inheritedOrigin; _ownedDesktop = ownedDesktop; _scheduling = scheduling;
+        _ownedDesktop = ownedDesktop; _scheduling = scheduling;
         _desktopControl = desktopControl;
         _serviceRestart = serviceRestart; _packages = packages; _webPort = webPort; _mcpPort = mcpPort;
         _remote = remote;
@@ -202,22 +198,29 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         finally { if (entered) _serial.Release(); }
     }
 
-    internal IReadOnlyList<PendingHostUpdate> Pending() => ProductUpdatesAvailable ? Store().Pending() : [];
+    internal IReadOnlyList<PendingHostUpdate> Pending() => ProductUpdatesAvailable ? Operations.Pending() : [];
 
     internal HostUpdateOperation? Read(Guid operationId, string subject)
     {
         RequireProductUpdates();
-        return Store().Read(operationId, subject) ?? (subject.StartsWith("local:", StringComparison.Ordinal)
-            ? Store().Read(operationId, HostAutomaticUpdates.Subject) : null);
+        return (Operations.Read(operationId, subject) ?? (subject.StartsWith("local:", StringComparison.Ordinal)
+            ? Operations.Read(operationId, HostAutomaticUpdates.Subject) : null))?.Snapshot(operationId);
     }
 
     internal HostUpdateOperation? Cancel(Guid operationId, string subject)
     {
         RequireProductUpdates();
         _lease.RequireReal();
-        var store = Store();
-        return store.Read(operationId, subject) is not null ? store.Cancel(operationId, subject) :
-            subject.StartsWith("local:", StringComparison.Ordinal) ? store.Cancel(operationId, HostAutomaticUpdates.Subject) : null;
+        var updates = Operations;
+        var current = updates.Read(operationId, subject);
+        if (current is null && subject.StartsWith("local:", StringComparison.Ordinal))
+            current = updates.Read(operationId, HostAutomaticUpdates.Subject);
+        if (current is null || current.State == HostUpdateState.Cancelled) return current?.Snapshot(operationId);
+        if (current.State != HostUpdateState.Pending) throw Invalid();
+        var cancelled = current with { State = HostUpdateState.Cancelled };
+        updates.Change(operationId, current, cancelled);
+        HostPayloadExchange.Discard(_roots.HostPayloadRoot, cancelled);
+        return cancelled.Snapshot(operationId);
     }
 
     internal async Task BindWindowAsync(NativeClientBinding window, CancellationToken cancellation)
@@ -244,18 +247,14 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         try
         {
             if (_stopping) throw Invalid();
-            if (subject.StartsWith("local:", StringComparison.Ordinal) && Store().Read(operationId, subject) is null &&
-                Store().Read(operationId, HostAutomaticUpdates.Subject) is not null) subject = HostAutomaticUpdates.Subject;
+            if (subject.StartsWith("local:", StringComparison.Ordinal) && Operations.Read(operationId, subject) is null &&
+                Operations.Read(operationId, HostAutomaticUpdates.Subject) is not null) subject = HostAutomaticUpdates.Subject;
             var current = Read(operationId, subject) ?? throw new IOException("maintenance_operation_missing");
             if (current.State is HostUpdateState.Completed or HostUpdateState.Cancelled) return current;
             if (Volatile.Read(ref _updateWindow) is { } bound && !ReferenceEquals(bound, window)) throw Invalid();
-            if (_handoff?.Plan.OperationId == operationId) return current;
+            if (_handoff is not null && _operationId == operationId) return current;
             if (_flight is { IsCompleted: false } || current.State != HostUpdateState.Pending) throw Invalid();
             if (_desktop is not null && _ownedDesktop is null) throw new IOException("maintenance_desktop_family_proof_required");
-            if (_trust is null) throw new IOException("maintenance_release_trust_unavailable");
-            var store = Store();
-            stage = "update-origin";
-            var origin = _inheritedOrigin ?? (_ownedOrigin ??= MaintenanceStartupOrigin.CaptureUnjobbedProcess());
             stage = "update-drain";
             _drain = _lease.PublishExecution(() =>
             {
@@ -263,16 +262,25 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
                 if (idle && _scheduling?.BlocksAutomaticUpdate(TimeSpan.FromMinutes(5)) == true) return null;
                 return _lifecycle.BeginCompletionDrain(operationId, onlyWhenIdle: idle, drainReferences: false);
             }) ?? throw Invalid();
-            _operationId = operationId; _subject = subject;
+            _operationId = operationId;
             try
             {
                 if (!_drain.TryReserve() || !_drain.TryEnterEffect()) throw Invalid();
                 stage = "update-prepare-handoff";
-                _handoff = store.BeginHandoff(operationId, subject, _drain, cancellation, null);
-                var accepted = Read(operationId, subject) ?? throw Invalid();
+                _handoffRoot = _resources.TryCompletePayload(_drain).Lease ?? throw Invalid();
+                cancellation.ThrowIfCancellationRequested();
+                var pending = Operations.Read(operationId, subject) ?? throw Invalid();
+                if (pending.State != HostUpdateState.Pending) throw Invalid();
+                var trust = UpdateReleaseTrust.Configured() ?? throw Invalid();
+                var release = UpdateFeedStore.RequireCurrent(_instance, _database, _contracts, new(_contracts, trust.Policy),
+                    pending.Feed, pending.Version);
+                if (release.PayloadManifestSha256 != pending.Manifest) throw Invalid();
+                var starting = pending with { HandoffId = Guid.NewGuid(), State = HostUpdateState.Starting };
+                Operations.Change(operationId, pending, starting);
+                _handoff = starting;
                 var windowExit = window is null ? Task.CompletedTask : WaitForWindowAsync(window);
-                _flight = Task.Run(() => CloseDesktopAsync(origin, windowExit));
-                return accepted;
+                _flight = Task.Run(() => CloseDesktopAsync(windowExit));
+                return starting.Snapshot(operationId);
             }
             catch (Exception primary)
             {
@@ -302,66 +310,30 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         await window.WaitForExitAsync(deadline.Token);
     }
 
-    private async Task CloseDesktopAsync(MaintenanceStartupOrigin origin, Task windowExit)
+    private async Task CloseDesktopAsync(Task windowExit)
     {
         var stage = "desktop-exit";
+        int? exit = null;
         try
         {
             await windowExit;
-            stage = "bootstrap";
-            _bootstrap = MaintenanceBootstrapPayload.Prepare(_handoff ?? throw Invalid(), _lease, _database, _contracts, _roots,
-                new(_contracts, _trust!.Policy), _application.ApplicationStopping);
+            var handoff = _handoff ?? throw Invalid();
             if (_ownedDesktop is not null)
             {
                 stage = "desktop-family-exit";
-                using var prepared = _resources.PrepareDesktopExit(_drain!, _handoff!.Root);
+                using var prepared = _resources.PrepareDesktopExit(_drain!, _handoffRoot!);
                 await _ownedDesktop.ExitForMaintenanceAsync(_desktopControl!, prepared, _application.ApplicationStopping);
             }
-            var handoff = _handoff ?? throw Invalid();
-            stage = "helper-start";
-            var bootstrap = _bootstrap ?? throw Invalid();
-            _ready = new(handoff, _lease, bootstrap);
-            _helper = new(origin, _ => { });
-            var options = new MaintenanceEntryArguments(_instance.RuntimeRoot, _roots.HostPayloadRoot, _operationId,
-                handoff.HandoffId, _ready.PipeName, _helper.Name);
-            var writerId = Guid.Empty;
-            // The bootstrap tree can exceed Win32's current-directory limit; maintenance uses absolute paths.
-            var root = _helper.Start(bootstrap.HelperPath, options.ToArguments("maintenance-apply"), Path.GetPathRoot(bootstrap.HelperPath)!,
-                _instance.InstanceId, handoff.HandoffId,
-                actual => writerId = MaintenanceRegisteredActor.RegisterSuspended(handoff, _lease, bootstrap, _helper, actual), null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
-            await ObserveHelperAsync(root, writerId);
-        }
-        catch (Exception error) when (IsHandoffFailure(error))
-        {
-            await RecordUnhandedFailureAsync("maintenance_desktop_or_helper_not_ready", stage, error, default);
-        }
-    }
-
-    private async Task ObserveHelperAsync(OwnedWorkerIdentity root, Guid writerId)
-    {
-        int? exitCode = null;
-        try
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var ready = _ready!.WaitReadyAsync(_helper!, root, writerId, deadline.Token);
-            while (!ready.IsCompleted)
-            {
-                if (await _helper!.AwaitRootAsync(root, TimeSpan.FromMilliseconds(100)) is not { } exit) continue;
-                exitCode = exit;
-                deadline.Cancel();
-                Exception? readiness = null;
-                try { await ready; }
-                catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
-                catch (Exception stopped) when (IsHandoffFailure(stopped)) { readiness = stopped; }
-                throw new IOException("maintenance_helper_exited_before_ready", readiness);
-            }
-            await ready;
+            stage = "helper-ready";
+            _helper = await MaintenanceApplication.LaunchWorkerAsync(_instance, _roots.HostPayloadRoot, _operationId,
+                handoff, recovering: false, _application.ApplicationStopping);
             _handedOff = true;
             _application.StopApplication();
         }
         catch (Exception error) when (IsHandoffFailure(error))
         {
-            await RecordUnhandedFailureAsync("maintenance_helper_not_ready", "helper-ready", error, exitCode);
+            if (_helper is { HasExited: true }) exit = _helper.ExitCode;
+            await RecordUnhandedFailureAsync("maintenance_desktop_or_helper_not_ready", stage, error, exit);
         }
     }
 
@@ -381,20 +353,12 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
     private async Task AbortUnhandedAsync()
     {
         if (_handedOff) throw Invalid();
-        if (_helper is not null && !await _helper.StopAsync(TimeSpan.FromSeconds(10))) throw Invalid();
-        var operation = _subject is null ? null : Read(_operationId, _subject);
-        if (operation is { State: HostUpdateState.Starting, JournalId: { } journal })
+        if (_helper is not null) await MaintenanceEntry.StopAsync(_helper);
+        if (_handoff is { } update)
         {
-            if (new JournalEffectGate(_database).Read(journal).State != EffectGateState.Unentered) throw Invalid();
-            var registered = new OperationRecoveryStore(_database).ReadJournal(journal);
-            if (!new OperationStateStore(_instance, _contracts).Exists(journal))
-                new PayloadApplyAcceptance(_instance, _contracts, _database, _roots, null).MaterializeInitial(registered);
-            var writers = new JournalWriterStore(_database);
-            _ = new PreparedPayloadRecovery(new PreparedPayloadSession(_instance, journal, _contracts, _database, _roots, () =>
-            {
-                var actual = writers.ObserveForCurrentExecutor(journal, null);
-                return new(_instance.InstanceId, journal, actual.IsComplete, actual.State);
-            }, null)).Recover();
+            HostPayloadExchange.RollBack(_instance, _roots.HostPayloadRoot, Operations, _operationId, update);
+            var worker = HostPayloadExchange.WorkerDirectory(_roots.HostPayloadRoot, update);
+            if (Directory.Exists(worker)) OwnedDirectoryTree.DeleteDirectory(worker);
         }
         ReleaseInputs();
         if (_drain is { } drain)
@@ -404,21 +368,13 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         }
     }
 
-    private MaintenancePendingStore Store()
-    {
-        return new(_instance, _database, _lease, _resources, _contracts, _roots,
-            _trust is null ? null : new(_contracts, _trust.Policy));
-    }
+    private UpdateOperations Operations => new(_database);
 
     private void ReleaseInputs()
     {
-        var cleanup = new CleanupFailures();
-        cleanup.Attempt(() => { _ready?.Dispose(); _ready = null; });
-        cleanup.Attempt(() => { _helper?.Dispose(); _helper = null; });
-        cleanup.Attempt(() => { _bootstrap?.Dispose(); _bootstrap = null; });
-        cleanup.Attempt(() => { _handoff?.Dispose(); _handoff = null; });
-        cleanup.Attempt(() => { _ownedOrigin?.Dispose(); _ownedOrigin = null; });
-        cleanup.Preserve(null);
+        _helper?.Dispose(); _helper = null;
+        _handoffRoot?.Dispose(); _handoffRoot = null;
+        _handoff = null;
     }
 
     public async ValueTask DisposeAsync()

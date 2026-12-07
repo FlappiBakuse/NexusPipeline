@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -32,9 +33,9 @@ internal static class ProviderCrashFixture
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
-                new JournalStartupAdmission(instance, new(), null, null, null), null);
+                new DomainDatabaseInspection(instance, new()), null);
             var payloadRoots = new PayloadApplyRoots(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"));
-            var index = new StartupJournalRecovery(instance, new(), database, payloadRoots, null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, payloadRoots);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
             var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
             var package = VerifiedProviderPackage.VerifyControlled(archive, deployed, "provider-fixture", new());

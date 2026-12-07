@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -37,7 +36,7 @@ public sealed class PatchBatchTests
         fixture.AssertSavedBaselines(2);
         Assert.Equal(preview.OperationId, result.OperationId);
         var reopened = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null);
+            new DomainDatabaseInspection(fixture.Base.Instance, new()), null);
         var replay = new PatchBatchService(fixture.Base.Instance, reopened, new(), fixture.Lease, fixture.Resources, null)
             .Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         AssertReplay(result, replay);
@@ -211,7 +210,7 @@ public sealed class PatchBatchTests
         File.Delete(Path.Combine(fixture.Content, old.Sha256 + ".bin"));
         var before = fixture.Fingerprints();
         var database = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null);
+            new DomainDatabaseInspection(fixture.Base.Instance, new()), null);
         var replay = new PatchBatchService(fixture.Base.Instance, database, new(), fixture.Lease, fixture.Resources, null)
             .Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         AssertReplay(result, replay);

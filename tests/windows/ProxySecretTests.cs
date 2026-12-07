@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -159,7 +159,7 @@ public sealed class ProxySecretTests
         var before = PersistentFingerprints(fixture);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "namespace-diagnostics");
         Assert.ThrowsAny<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics,
-            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null));
+            new DomainDatabaseInspection(fixture.Instance, new()), null));
         Assert.Equal(before, PersistentFingerprints(fixture));
     }
 
@@ -171,7 +171,7 @@ public sealed class ProxySecretTests
         var host = SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId);
         var state = await fixture.Service.ApplyAsync(Guid.NewGuid(), host, 0, SecretDisposition.Set, material, default);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "valid-diagnostics");
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics, new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics, new DomainDatabaseInspection(fixture.Instance, new()), null);
         var service = new SecretFieldService(fixture.Instance, reopened, fixture.Lease, fixture.Resources, fixture.Index, new());
         using var root = Root(fixture, out var owner);
         using var prepared = service.PrepareProxyCredential(root, owner);

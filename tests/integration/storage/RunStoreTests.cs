@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -46,7 +45,7 @@ public sealed class RunStoreTests
                 FileEffectAction.RetireCandidate, FileEffectAction.RestoreOriginal })
                 Assert.Contains(effects, effect => effect.Action == action && effect.State == FileEffectState.Pending &&
                     effect.IntentDigest == expected.Reference.Sha256 && effect.ReceiptDigest is null);
-            var writer = new JournalWriterStore(fixture.Source.Database).Observe(resource.JournalId);
+            var writer = new OperationWriterStore(fixture.Source.Database).Observe(resource.JournalId);
             Assert.True(writer.IsComplete); Assert.Equal(WriterState.Running, writer.State);
             Assert.Equal(1, resource.CurrentRevision);
         }

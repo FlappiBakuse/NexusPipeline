@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -31,8 +31,7 @@ public sealed class ActionStartupTests
         await fixture.Completion.StopAsync(); fixture.Source.Lease.Dispose();
         using var nextLease = InstanceLease.Acquire(fixture.Source.Instance, new());
         var nextDatabase = nextLease.OpenState();
-        var nextIndex = new StartupJournalRecovery(fixture.Source.Instance, new(), nextDatabase,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(nextLease);
+        var nextIndex = RuntimeOperationRecovery.Recover(fixture.Source.Instance, new(), nextDatabase, nextLease, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")));
         var nextLifecycle = new HostLifecycle(nextIndex, TimeProvider.System);
         var power = new RecordingPowerCalls(); var exit = new RecordingHostExit();
         var next = new CompletionActionService(fixture.Source.Instance, nextDatabase, new(), nextLease,

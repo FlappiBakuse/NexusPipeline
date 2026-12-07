@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
@@ -23,7 +22,7 @@ public sealed class SettingsStoreTests
             Extensions = [new("uninstalled-extension", false), new("another-extension", true)] };
         var change = new HostSettingsChange(0, values);
         Assert.True(Save(fixture.Store, change).IsNew);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null);
         AssertSame(HostSettingsPolicy.Next(new(0, HostSettings.Default), 0, values), new HostSettingsStore(reopened).Read());
     }
 
@@ -39,7 +38,7 @@ public sealed class SettingsStoreTests
         Save(fixture.Store, new(1, values with { HistoryRetentionDays = 30 }));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-port"),
-            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), lease);
+            new DomainDatabaseInspection(fixture.Instance, new()), lease);
         var store = new HostSettingsStore(reopened);
         AssertSame(accepted.Saved, store.Commit(identity, first, DateTimeOffset.UtcNow).Saved);
         Assert.Equal(2, store.Read().Revision);
@@ -49,7 +48,7 @@ public sealed class SettingsStoreTests
         Save(store, new(2, automatic));
         lease.Dispose();
         var current = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-reopen"),
-            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+            new DomainDatabaseInspection(fixture.Instance, new()), null);
         AssertSame(new(3, automatic), new HostSettingsStore(current).Read());
     }
 
@@ -129,7 +128,7 @@ public sealed class SettingsStoreTests
         var path = fixture.Database.DatabasePath;
         var before = File.ReadAllBytes(path);
         void Open() => NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+            new DomainDatabaseInspection(fixture.Instance, new()), null);
         if (fault == "missing-current")
             Assert.Equal("settings_current_missing", Assert.Throws<IOException>(Open).Message);
         else

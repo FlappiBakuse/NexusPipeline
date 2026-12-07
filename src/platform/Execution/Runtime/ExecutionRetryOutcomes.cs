@@ -109,29 +109,6 @@ internal static class ExecutionRetryCancellation
         }, false);
     }
 
-    internal static void VerifyInventory(NexusStateDatabase database)
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT o.operation_id,r.operation_id FROM main.operations o LEFT JOIN main.pending_retries r " +
-            "ON r.previous_journal_id=o.initial_journal_id WHERE o.operation_kind=$kind ORDER BY o.operation_id;";
-        command.Parameters.AddWithValue("$kind", Kind);
-        var pairs = new List<(Guid Operation, Guid Retry)>();
-        using (var rows = command.ExecuteReader()) while (rows.Read())
-        {
-            if (rows.IsDBNull(1)) throw RetryIntentCodec.Invalid();
-            pairs.Add((Guid.ParseExact(rows.GetString(0), "D"), Guid.ParseExact(rows.GetString(1), "D")));
-        }
-        foreach (var pair in pairs)
-        {
-            var retry = ExecutionRetryRows.Read(connection, transaction, pair.Retry);
-            var source = StartSourceRows.Read(connection, transaction, retry.PreviousOperationId);
-            Require(retry, source, retry.Frozen.RunId, retry.Frozen.PreviousAttemptId, retry.SubjectId);
-            RequireCompleted(connection, transaction, Identity(pair.Operation, retry), retry);
-        }
-    }
-
     private static void Require(ExecutionRetryIntent retry, FrozenStartSource source,
         Guid runId, Guid attemptId, string subject)
     {

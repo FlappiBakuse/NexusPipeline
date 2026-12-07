@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -73,9 +73,9 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
             VerifyWriterRefusal(fixture, sessionId, point, request, initial, originals, stopped);
             return;
         }
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "restart-diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "restart-diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(fixture.Instance, new(), database, owner, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var recovered = index.Current;
         var store = new ConfigurationEditStore(fixture.Instance, database, new());
         var session = store.LookupBegin(ConfigurationEditStore.BeginIdentity(sessionId, "fixture", request), request);
@@ -113,7 +113,7 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
         else Assert.Empty(recovered.ResourceHolds);
         var isolationIds = isolated ? session.Resources.Select(resource => resource.JournalId).Order() : Enumerable.Empty<Guid>();
         Assert.Equal(isolationIds, recovered.Isolations.Select(item => item.JournalId).Distinct().Order());
-        var repeated = recovery.Recover(lease);
+        var repeated = recovery(lease);
         Assert.Equal(recovered.Isolations, repeated.Current.Isolations);
         Assert.Equal(recovered.ResourceHolds, repeated.Current.ResourceHolds);
         if (point is ConfigurationEditBoundary.OutputSealed or ConfigurationEditBoundary.Restored or ConfigurationEditBoundary.Completed)
@@ -159,7 +159,7 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         for (var repetition = 0; repetition < 2; repetition++)
             Assert.Equal("startup_journal_writer_stop_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-                Path.Combine(fixture.Root, "refused-" + repetition), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
+                Path.Combine(fixture.Root, "refused-" + repetition), new DomainDatabaseInspection(fixture.Instance, new()), null)).Message);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         var inspection = DatabaseInspector.Inspect(fixture.Database.DatabasePath, fixture.Instance.InstanceId, Path.Combine(fixture.Root, "readonly-copy"));
         var snapshot = OperationRecoveryStore.ReadInspectedSnapshot(inspection);

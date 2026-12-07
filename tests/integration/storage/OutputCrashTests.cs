@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -49,9 +49,9 @@ public sealed class OutputCrashTests(ITestOutputHelper output)
         var stopped = await owner.StopAsync(); Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(Path.Combine(fixture.Root, "stopped-editor-owner.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(fixture.Instance, new(), database, owner, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var recovered = index.Current;
         var session = new ConfigurationEditStore(fixture.Instance, database, new()).LookupBegin(operation, request);
         Assert.NotNull(session);
@@ -94,7 +94,7 @@ public sealed class OutputCrashTests(ITestOutputHelper output)
             Assert.Equal(1, saved.Revision); Assert.Equal(change.Contract, saved.Contract);
             Assert.Equal(change.Tree.Shape, saved.Tree.Shape); Assert.Equal(change.Tree.Entries, saved.Tree.Entries);
         }
-        var repeated = recovery.Recover(lease);
+        var repeated = recovery(lease);
         Assert.Equal(recovered.Isolations, repeated.Current.Isolations);
         Assert.Equal(recovered.ResourceHolds, repeated.Current.ResourceHolds);
         output.WriteLine(JsonSerializer.Serialize(new { point, ordinal, stopped, sourceSession = session.SessionId,

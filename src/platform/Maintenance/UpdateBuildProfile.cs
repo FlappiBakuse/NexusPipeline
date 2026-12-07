@@ -7,26 +7,6 @@ namespace NexusPipeline.Platform.Maintenance;
 
 internal static class UpdateBuildProfile
 {
-    internal static void Require(UpdatePayloadManifest manifest, ArchivedFileTree contents, RuntimePayloadStore blobs, string profile)
-    {
-        if (manifest.Profile != profile) throw Invalid();
-        var host = manifest.Files.SingleOrDefault(file => file.RelativePath == manifest.HostEntry) ?? throw Invalid();
-        foreach (var (entry, assembly) in new[] { (manifest.HostEntry, "NexusPipeline.Host.dll"),
-            (manifest.MaintenanceEntry, "NexusPipeline.Maintenance.dll") })
-        {
-            var file = manifest.Files.SingleOrDefault(file => file.RelativePath == entry) ?? throw Invalid();
-            var reference = contents.Contents.SingleOrDefault(blob => blob.Sha256 == file.Sha256 && blob.SizeBytes == file.SizeBytes) ?? throw Invalid();
-            using var input = blobs.OpenVerified(reference);
-            if (entry == manifest.MaintenanceEntry) RequireWindow(input, profile, host.Sha256);
-            else RequireBundle(input, assembly, profile);
-        }
-        var launcher = manifest.Files.Single(file => file.RelativePath == manifest.LauncherEntry);
-        var launcherReference = contents.Contents.SingleOrDefault(blob => blob.Sha256 == launcher.Sha256 && blob.SizeBytes == launcher.SizeBytes)
-            ?? throw Invalid();
-        using var launcherInput = blobs.OpenVerified(launcherReference);
-        RequireBundle(launcherInput, "NexusPipeline.Launcher.dll", profile);
-    }
-
     internal static void RequireBundle(Stream input, string assembly, string profile)
     {
         try

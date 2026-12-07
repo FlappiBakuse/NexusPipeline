@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -33,9 +34,8 @@ public sealed class AdmissionPublicationTests
         Assert.Empty(admission.Index.Current.SnapshotCompletions); Assert.Equal(0, admission.Count("attempt_receipts"));
         Assert.Equal(configuration, File.ReadAllBytes(source.Configuration)); Assert.Equal(log, File.ReadAllBytes(source.Log));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(source.Configuration));
-        var startup = new StartupJournalRecovery(source.Instance, new(), source.Database, fixture.Roots, null);
-        startup.InspectBindings(snapshot, true, false);
-        Assert.Throws<IOException>(() => startup.VerifyReadOnly(snapshot));
+        fixture.Evidence().VerifyAll(snapshot.Journals);
+        Assert.Throws<IOException>(() => new OperationRecoveryOwnership(source.Database).VerifyRecoverable(snapshot.Journals));
         Assert.Throws<IOException>(() => new OperationStateRecoveryEvidence(source.Instance, new(source.Instance, new()), null).VerifyAll(snapshot.Journals));
         Assert.Equal(ConfigurationEditPhase.Prepared, fixture.Store.Read(fixture.Edit.SessionId, "admission-edit")!.Phase);
     }

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -84,8 +83,8 @@ public sealed class RunBindingTests
         var journals = new OperationRecoveryStore(database).ReadSnapshot().Journals;
         Assert.Contains(journals, item => item.JournalId == fixture.Attempt.JournalId && item.Kind == JournalKind.RunAttempt);
         Assert.DoesNotContain(journals, item => item.JournalId == fixture.Child.JournalId);
-        var candidates = new CleanupPlanCodec(instance, new(), blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [source]);
-        var candidate = Assert.Single(candidates.Items);
+        using var lease = InstanceLease.Acquire(fixture.Attempt.Instance, new());
+        RuntimePayloadReclamation.AfterRecovery(fixture.Attempt.Instance, fixture.Attempt.Database, lease);
         blobs.Verify(source);
         Assert.Equal(fixture.OriginalTarget, Fingerprints(fixture.Attempt.Configuration.TargetPath));
     }

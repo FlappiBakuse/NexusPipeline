@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
@@ -226,7 +225,7 @@ public sealed class EditStoreTests
         var fixture = new ConfigurationEditFixture();
         var resource = fixture.Session.Resources[0];
         using var writer = new OwnedWorkerJob();
-        new JournalWriterStore(fixture.Base.Database).RegisterJob(resource.JournalId, writer);
+        new OperationWriterStore(fixture.Base.Database).RegisterJob(resource.JournalId, writer);
         var report = Path.Combine(fixture.Base.Root, "worker-ready.json");
         writer.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!, [report, "config-edit-writer"], fixture.Base.Root,
             fixture.Base.Instance.InstanceId, resource.JournalId, _ => { }, null);
@@ -244,7 +243,7 @@ public sealed class EditStoreTests
     {
         var fixture = new ConfigurationEditFixture();
         var resource = fixture.Session.Resources[0];
-        using (var writer = new OwnedWorkerJob()) new JournalWriterStore(fixture.Base.Database).RegisterJob(resource.JournalId, writer);
+        using (var writer = new OwnedWorkerJob()) new OperationWriterStore(fixture.Base.Database).RegisterJob(resource.JournalId, writer);
         Assert.Equal("configuration_writer_stop_unconfirmed", Assert.Throws<IOException>(() => fixture.Exchange.Install(resource.JournalId, default)).Message);
         Assert.Equal(ConfigurationRecoveryResult.Quarantined, fixture.Exchange.Restore(resource.JournalId));
         Assert.Equal(ConfigurationEditPhase.Prepared, fixture.Store.Read(fixture.SessionId, "fixture")!.Phase);
@@ -268,7 +267,7 @@ public sealed class EditStoreTests
         var before = Capture();
         Assert.Contains(before, file => file.StartsWith("configuration.db:", StringComparison.Ordinal));
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance,
-            Path.Combine(fixture.Base.Root, "diagnostic-copy"), new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null));
+            Path.Combine(fixture.Base.Root, "diagnostic-copy"), new DomainDatabaseInspection(fixture.Base.Instance, new()), null));
         Assert.Equal(field == "instance" ? "configuration_edit_metadata_unrecognized" : "configuration_edit_baseline_unbound", error.Message);
         Assert.Equal(before, Capture());
         fixture.VerifyOriginals();

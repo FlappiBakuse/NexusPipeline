@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
@@ -63,7 +63,7 @@ internal sealed class PlanBuilderFixture : IDisposable
         Lease = InstanceLease.Acquire(Instance, new());
         try
         {
-            var index = new StartupJournalRecovery(Instance, new(), Database, PayloadRoots, null).Recover(Lease);
+            var index = RuntimeOperationRecovery.Recover(Instance, new(), Database, Lease, PayloadRoots);
             Resources = new(new(index, TimeProvider.System));
             var service = new AutomationImportService(Instance, new(), Database, Lease, Resources, null);
             var catalog = Seed(main, other, external, specialized, otherExtensionId);

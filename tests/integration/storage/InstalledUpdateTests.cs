@@ -5,7 +5,6 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Installation;
-using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -21,7 +20,6 @@ public sealed class InstalledUpdateTests
 
     private static async Task VerifyAsync(bool failure)
     {
-        using var origin = MaintenanceStartupOrigin.CaptureUnjobbedProcess();
         using var inputs = new PublishedUpdateInputs();
         using var installed = new InstalledMaintenanceScope(inputs);
         var seal = Path.Combine(installed.Paths.ManagerRoot, InstallationAnchor.IdentityFile);
@@ -29,15 +27,14 @@ public sealed class InstalledUpdateTests
         using (var fixture = new MaintenanceBinaryFixture(failCandidateStartup: failure, published: inputs, installed: installed))
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-            var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
+            var source = fixture.Update;
             Assert.NotNull(source.Installation);
             var old = fixture.Start();
             var line = await old.StandardOutput.ReadLineAsync(deadline.Token);
             Assert.False(string.IsNullOrWhiteSpace(line), old.HasExited ? await fixture.HostErrors : "Installed Host not ready");
             using var client = new HttpClient { BaseAddress = fixture.Address, Timeout = TimeSpan.FromSeconds(60) };
             var account = await CreateAccountAsync(client, deadline.Token);
-            await fixture.AwaitStartupSchedulingAsync(deadline.Token);
-            var path = $"control/v1/maintenance/operations/{fixture.Plan.OperationId:D}";
+            var path = $"control/v1/maintenance/operations/{fixture.OperationId:D}";
             using var started = await client.PostAsync(path + "/start", null, deadline.Token);
             Assert.True((int)started.StatusCode == 202, await started.Content.ReadAsStringAsync(deadline.Token));
             using var helper = await fixture.AwaitHelperAsync(deadline.Token);
@@ -78,14 +75,14 @@ public sealed class InstalledUpdateTests
             else
             {
                 Assert.NotEqual(installed.Original.ManifestSha256, identity.ManifestSha256);
-                Assert.Equal(source.PayloadManifest.Sha256, identity.ManifestSha256);
+                Assert.Equal(source.Manifest, identity.ManifestSha256);
                 Assert.NotEqual(originalObject, PhysicalObjectIdentity.Read(seal));
                 Assert.Equal("Controlled installed maintenance target", File.ReadAllText(Path.Combine(installed.Target, "README.md")));
             }
             File.WriteAllText(Path.Combine(installed.Root, "owned-update.json"), JsonSerializer.Serialize(new
             {
                 scope = "Actual current published programs and native Setup; signed derived Test archive changes README or candidate startup only",
-                failure, account, original = installed.Original, identity, source, fixture.Plan.OperationId,
+                failure, account, original = installed.Original, identity, source, fixture.OperationId,
                 helperExitCode = helper.ExitCode, outcome = operation.RootElement.Clone()
             }));
         }
@@ -111,7 +108,7 @@ public sealed class InstalledUpdateTests
         }
         File.WriteAllText(Path.Combine(fixture.Root, "handoff-" + stage + ".json"), JsonSerializer.Serialize(new
         {
-            stage, fixture.Plan.OperationId, parentId = parent.Id, parentExited = parent.HasExited,
+            stage, fixture.OperationId, parentId = parent.Id, parentExited = parent.HasExited,
             helperId = helper.Id, helperExited = helper.HasExited, helperExit = helper.HasExited ? helper.ExitCode : (int?)null,
             members, recordedAt = DateTimeOffset.UtcNow
         }));

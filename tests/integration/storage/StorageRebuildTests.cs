@@ -1,6 +1,5 @@
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Execution;
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -92,8 +91,7 @@ public sealed class StorageRebuildTests
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var database = RuntimeStorage.Initialize(instance, lease);
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(instance.RuntimeRoot, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(instance.RuntimeRoot, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
             var service = new NotificationCatalogService(instance, database, lease, new(new(index, TimeProvider.System)), null);
             Assert.False(database.CheckpointPassive().Busy);
             File.Copy(layout.Database, backup);
@@ -190,8 +188,7 @@ public sealed class StorageRebuildTests
         RemoveDatabase(new(instance));
         using var lease = InstanceLease.Acquire(instance, new());
         var database = RuntimeStorage.Initialize(instance, lease);
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var preparation = new ConfigurationRunPreparation(instance, database, new(), lease, resources);
         using var owner = Assert.IsType<ResourceOperationLease>(resources.TryAcquire(fixture.Owner,

@@ -111,7 +111,7 @@ public sealed class OwnedWorkerJob : IDisposable
     internal OwnedWorkerIdentity StartDesktop(string executable, IReadOnlyList<string> arguments, string workingDirectory,
         Guid instanceId, Guid launchId, Action<OwnedWorkerIdentity>? beforeStart, ProcessIdentityLease? imageProtection)
     {
-        using var environment = MaintenanceStartupEnvironment.Freeze(MaintenanceStartupRole.DesktopRoot);
+        using var environment = OwnedProcessEnvironment.Freeze(desktop: true);
         return _targetLifetime.UseOwned(() => StartOwnedCore(executable, arguments, workingDirectory, instanceId,
             launchId, beforeStart ?? (_ => { }), null, CommandLineSyntax.ArgumentVector, frozenEnvironment: environment, imageProtection: imageProtection, actualParent: null, actualPreview: null, newConsole: false));
     }
@@ -146,7 +146,7 @@ public sealed class OwnedWorkerJob : IDisposable
     private OwnedWorkerIdentity StartOwnedCore(string executable, IReadOnlyList<string> arguments, string workingDirectory,
         Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output,
         CommandLineSyntax syntax, OwnedWorkerJob? actualParent, OwnedPreviewJob? actualPreview,
-        MaintenanceStartupEnvironment? frozenEnvironment, ProcessIdentityLease? imageProtection, bool newConsole)
+        OwnedProcessEnvironment? frozenEnvironment, ProcessIdentityLease? imageProtection, bool newConsole)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         ArgumentNullException.ThrowIfNull(persistBeforeExecution);

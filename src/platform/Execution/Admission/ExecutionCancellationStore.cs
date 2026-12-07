@@ -122,29 +122,6 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, Nexus
         ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId), false, null, null, null);
     }
 
-    internal static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, int pageSize)
-    {
-        if (pageSize is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        VerifyTargets(database);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        const string targets = "(c.operation_kind IN ('execution.cancel','execution.close') OR j.operation_kind='runAttempt' AND c.operation_id<>j.operation_id AND c.operation_kind<>'execution.retry.cancel')";
-        var after = "";
-        while (true)
-        {
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT DISTINCT c.initial_journal_id FROM main.operations c LEFT JOIN main.operation_journals j ON j.journal_id=c.initial_journal_id WHERE " +
-                targets + " AND c.initial_journal_id>$after ORDER BY c.initial_journal_id LIMIT $limit;";
-            command.Parameters.AddWithValue("$after", after); command.Parameters.AddWithValue("$limit", pageSize);
-            var parents = new List<Guid>();
-            using (var row = command.ExecuteReader()) while (row.Read()) parents.Add(Guid.Parse(row.GetString(0)));
-            foreach (var parent in parents) _ = AttemptWriterState.Read(instance, database, contracts, parent);
-            if (parents.Count < pageSize) break;
-            after = parents[^1].ToString("D");
-        }
-        transaction.Commit();
-    }
-
     internal static void VerifyTargets(NexusStateDatabase database)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);

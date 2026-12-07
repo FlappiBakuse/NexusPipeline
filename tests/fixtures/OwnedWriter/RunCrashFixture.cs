@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -33,9 +34,8 @@ internal static class RunCrashFixture
             var owner = Guid.Parse(parent.OperationId); var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "run-owner-diagnostics"),
-                new JournalStartupAdmission(instance, new(), null, null, null), null);
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")), null).Recover(lease);
+                new DomainDatabaseInspection(instance, new()), null);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")));
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var codec = new ExecutionPlanCodec(instance, new(), new(instance, new()));
             var reference = parent.ExecutionPlan;

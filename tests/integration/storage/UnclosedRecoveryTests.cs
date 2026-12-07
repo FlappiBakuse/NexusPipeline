@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
@@ -54,9 +54,9 @@ public sealed class UnclosedRecoveryTests
         File.WriteAllBytes(input + ".stopped", JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(source.Instance, new());
         var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "recovery-inspection"),
-            new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
+            new DomainDatabaseInspection(source.Instance, new()), null);
         var roots = new PayloadApplyRoots(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"));
-        var index = new StartupJournalRecovery(source.Instance, new(), database, roots, null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(source.Instance, new(), database, lease, roots);
         Assert.True(index.Current.IsReady); Assert.NotEmpty(index.Current.Isolations);
         Assert.Equal(JournalPhase.Quarantined, new OperationRecoveryStore(database).ReadJournal(journalId).Phase);
         Assert.Null(new AttemptReceiptStore(database).Read(binding.AttemptId));
@@ -64,7 +64,7 @@ public sealed class UnclosedRecoveryTests
             binding.WriterId, binding.JobName, binding.SessionId, null));
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
         var before = new OperationStateStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
-        _ = new StartupJournalRecovery(source.Instance, new(), database, roots, null).Recover(lease);
+        _ = RuntimeOperationRecovery.Recover(source.Instance, new(), database, lease, roots);
         var after = new OperationStateStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
         Assert.Equal(before.Length, after.Length);
         for (var i = 0; i < before.Length; i++) Assert.Equal(before[i], after[i]);

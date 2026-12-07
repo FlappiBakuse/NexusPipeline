@@ -21,13 +21,6 @@ public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEff
     internal EffectGateSnapshot EnterVerified(RegisteredJournal expected, long expectedGateRevision,
         Action<SqliteConnection, SqliteTransaction> verify) => Move(expected, expectedGateRevision, EffectGateState.Entered, verify);
 
-    internal EffectGateSnapshot EnterMaintenance(RegisteredJournal expected, long expectedGateRevision,
-        Action<SqliteConnection, SqliteTransaction> verify)
-    {
-        if (expected.Kind != JournalKind.UpdateApply) throw new IOException("maintenance_effect_kind_unbound");
-        return EnterVerified(expected, expectedGateRevision, verify);
-    }
-
     internal static void Require(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, EffectGateState expected,
         bool requireApplying)
     {

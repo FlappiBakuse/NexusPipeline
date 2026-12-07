@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
@@ -130,7 +130,7 @@ public sealed class ResourceClaimsTests
         Execute(fixture.Database, sql);
         var before = DatabaseBytes(fixture.Database); var site = TreeBytes(fixture.Configuration.TargetPath);
         Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-            Path.Combine(fixture.Root, "claims-diagnostic"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
+            Path.Combine(fixture.Root, "claims-diagnostic"), new DomainDatabaseInspection(fixture.Instance, new()), null)).Message);
         AssertDatabaseBytes(fixture.Database, before); Assert.Equal(site, TreeBytes(fixture.Configuration.TargetPath));
         Assert.True(Directory.Exists(Path.Combine(fixture.Root, "claims-diagnostic")));
     }
@@ -177,7 +177,8 @@ public sealed class ResourceClaimsTests
             Assert.Equal(totalBytes, fixture.Source.Codec.Read(fixture.Execution.Reference).Export());
             var codec = new AttemptPlanCodec(fixture.Source.Instance, new(), fixture.Source.Blobs);
             Assert.Equal(parent.OperationId, codec.Read(accepted.Plan).ReadWire().OperationId);
-            JournalClaimInventory.VerifyInventory(fixture.Source.Instance, fixture.Source.Database, new(), null);
+            AttemptResourceClaims.VerifyScope(fixture.Source.Instance, fixture.Source.Database, new(),
+                new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals);
             var replay = fixture.Accept(parent);
             Assert.False(replay.Acceptance.IsNew); Assert.Equal(accepted.Plan, replay.Plan);
             Assert.Equal(modes, ReadClaims(fixture.Source.Database, Guid.Parse(parent.JournalId)));
@@ -256,8 +257,7 @@ public sealed class ResourceClaimsTests
 
     private static (ResourceLeaseManager Manager, RecoveryIndex Index) Ready(PlanBuilderFixture fixture)
     {
-        var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-            new(Path.Combine(fixture.Root, "host"), Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(fixture.Lease);
+        var index = RuntimeOperationRecovery.Recover(fixture.Instance, new(), fixture.Database, fixture.Lease, new(Path.Combine(fixture.Root, "host"), Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
         return (new(new(index, TimeProvider.System)), index);
     }
 

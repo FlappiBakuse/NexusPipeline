@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -49,7 +48,7 @@ internal sealed class PreviewDomainSession
     {
         var state = ReadFresh(null);
         if (Current(state) is not null) throw PreviewDomainCodec.Invalid();
-        _ = new JournalWriterStore(_database).RequireRegisteredExecutor(state.Journal.JournalId, null);
+        _ = new OperationWriterStore(_database).RequireRegisteredExecutor(state.Journal.JournalId, null);
         Append(state, "open", null, null); return true;
     }));
 

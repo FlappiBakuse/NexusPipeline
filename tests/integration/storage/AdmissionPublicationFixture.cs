@@ -51,7 +51,7 @@ internal sealed class AdmissionPublicationFixture : IDisposable
         catch { _prepared?.Dispose(); _root?.Dispose(); Admission.Dispose(); throw; }
     }
 
-    internal AdmissionPublicationEvidence Evidence() => new(Admission.Source.Instance, Admission.Source.Database, new(), Roots, default);
+    internal AdmissionPublicationEvidence Evidence() => new(Admission.Source.Instance, Admission.Source.Database, new());
 
     internal void DamageInitialPlan(string fault)
     {

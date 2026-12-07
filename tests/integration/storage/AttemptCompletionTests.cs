@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -99,7 +98,7 @@ public sealed class AttemptCompletionTests
     {
         using var fixture = new AttemptCompletionFixture(); fixture.Seal();
         using (var job = new OwnedWorkerJob())
-            new JournalWriterStore(fixture.Source.Source.Database).RegisterJob(fixture.Group.Resources.Select(item => item.JournalId).ToArray(), job, null, null);
+            new OperationWriterStore(fixture.Source.Source.Database).RegisterJob(fixture.Group.Resources.Select(item => item.JournalId).ToArray(), job, null, null);
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,
             fixture.Source.Source.Database, new(), fixture.ParentJournalId));
         Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover());
@@ -127,7 +126,7 @@ public sealed class AttemptCompletionTests
             fixture.Source.Source.Database, new(), null).Materialize(child);
         new ConfigurationRecoverySession(fixture.Source.Source.Instance, child, new(), fixture.Source.Source.Database, () =>
         {
-            var observed = new JournalWriterStore(fixture.Source.Source.Database).ObserveForCurrentExecutor(child, null);
+            var observed = new OperationWriterStore(fixture.Source.Source.Database).ObserveForCurrentExecutor(child, null);
             return new(fixture.Source.Source.Instance.InstanceId, child, observed.IsComplete, observed.State);
         }, null).Quarantine("fixture_configuration_unknown");
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,

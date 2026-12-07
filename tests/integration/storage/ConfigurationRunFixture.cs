@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -123,8 +123,7 @@ internal sealed class ConfigurationRunFixture : IDisposable
         Request = new(1, true, resources) { SyncAtFinish = updateAtFinish };
         Saved = new(resources[0].Target.Address, 1, Guid.Parse(plan.Steps[0].UserId!), Guid.Parse(plan.Steps[0].ScriptId), contract, tree);
         Lease = InstanceLease.Acquire(Source.Instance, new());
-        Index = new StartupJournalRecovery(Source.Instance, new(), Source.Database,
-            new(Source.Root, Path.Combine(Source.Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
+        Index = RuntimeOperationRecovery.Recover(Source.Instance, new(), Source.Database, Lease, new(Source.Root, Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
         Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
         Preparation = new(Source.Instance, Source.Database, new(), Lease, Resources);
     }

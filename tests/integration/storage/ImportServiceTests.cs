@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -405,7 +405,7 @@ public sealed class ImportServiceTests
         var definitions = AutomationEdits.Apply(AutomationCatalog.Empty, AutomationDefinitionSeed.Create(root));
         var roots = definitions.Roots.ToDictionary(value => value.Id, value => value.Path);
         var lease = InstanceLease.Acquire(instance, new());
-        var index = new StartupJournalRecovery(instance, new(), database, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         return new(root, instance, database, definitions, roots, lease, index, resources, new(instance, new(), database, lease, resources, null));
     }

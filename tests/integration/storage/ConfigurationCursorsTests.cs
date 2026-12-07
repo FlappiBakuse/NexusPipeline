@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
@@ -196,8 +196,7 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
             Draft = Source.Builder.Prepare(request, PlanBuilderFixture.CreatedAt);
             Total = Source.Builder.Freeze(Draft, null);
             var total = Total.Plan.ReadWire(); var step = total.Steps.Single();
-            var index = new StartupJournalRecovery(Source.Instance, new(), Source.Database,
-                new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions")), null).Recover(Source.Lease);
+            var index = RuntimeOperationRecovery.Recover(Source.Instance, new(), Source.Database, Source.Lease, new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             Root = Assert.IsType<ResourceOperationLease>(resources.TryAcquire(Identity.OperationId, ExecutionPlanResources.Claims(total)).Lease);
             var slot = Assert.Single(total.ConfigurationSlots);

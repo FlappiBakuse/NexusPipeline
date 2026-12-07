@@ -21,7 +21,6 @@ using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Security;
@@ -170,7 +169,7 @@ public sealed class HostRestartTests
         var transition = new HostServiceRestart(null);
         var roots = new PayloadApplyRoots(fixture.Instance.RuntimeRoot, fixture.Instance.RuntimeRoot);
         await using var controller = new HostMaintenanceController(fixture.Instance, fixture.Database, fixture.Lease, fixture.Contracts,
-            roots, fixture.Lifecycle, fixture.Resources, app.Lifetime, null, null, null, null, null,
+            roots, fixture.Lifecycle, fixture.Resources, app.Lifetime, null, null, null, null,
             transition, null, listener.Port, null, true);
         var authority = new ControlAuthentication(fixture.Instance.InstanceId, true, null,
             () => new(0, settings), verifier, TimeProvider.System, transition.Previous, app.Lifetime.ApplicationStopping);
@@ -227,20 +226,6 @@ public sealed class HostRestartTests
         app.Use(ControlExceptionBoundary.InvokeAsync);
         app.Use(authority.InvokeAsync);
         new MaintenanceControl(authority, controller, restart).Map(app);
-    }
-
-    private sealed class HeldCleanup(OperationRecoveryStore journals, Guid cleanupId, bool unresolved) : ICleanupPersistenceObserver
-    {
-        internal TaskCompletionSource ReachedRemoval { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void Reached(CleanupPersistencePoint point, Guid journal, long revision, JournalPhase phase)
-        {
-            if (point != CleanupPersistencePoint.FileRemoved || journals.ReadJournal(journal).OperationId != cleanupId ||
-                !ReachedRemoval.TrySetResult()) return;
-            Release.Task.WaitAsync(TimeSpan.FromSeconds(45)).GetAwaiter().GetResult();
-            if (unresolved) throw new IOException("fixture_cleanup_interrupted");
-        }
     }
 
     private static async Task<string> SeedRemoteAsync(string runtime, string token)

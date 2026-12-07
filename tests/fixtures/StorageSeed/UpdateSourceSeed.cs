@@ -19,24 +19,10 @@ internal static class UpdateSourceSeed
     private const string FixtureKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgWpZv4Vh8uPyfZ4ZZezQcI9hlF9tOwjVOs9kjl7OTziahRANCAATq7KMElrKXPlb7Tx9gEcy6kPu+eMQ6w04VAaUuSyNYx340Arzn7SuseSDzOi5ubrg82NS+sxXsk6FApFVR1YMG";
     private static readonly Guid Generation = Guid.Parse("23000000-0000-4000-8000-000000000001");
 
-    internal static FrozenPayloadApply Bind(RuntimeInstance instance, NexusStateDatabase database, FrozenPayloadApply plan, string candidate,
-        bool executableTestPayload = false, HostUpdateTiming timing = HostUpdateTiming.Now,
-        UpdateWindowIntent? window = null, string hostVersion = "0.18.0")
-    {
-        if (!File.Exists(Path.Combine(plan.TargetPath, ApplicationTree.ManifestPath))) ApplicationPayloadSeed.Write(plan.TargetPath);
-        var manifest = ApplicationPayloadSeed.Write(candidate, hostVersion);
-        var sourceDirectory = Path.Combine(Path.GetDirectoryName(candidate)!, "update-source-" + plan.OperationId.ToString("N"));
-        Directory.CreateDirectory(sourceDirectory);
-        var zipPath = Path.Combine(sourceDirectory, "payload.zip");
-        ApplicationPayloadSeed.Archive(candidate, zipPath, manifest);
-        return BindArchive(instance, database, plan, candidate, zipPath, manifest, StoreBinding(), hostVersion,
-            executableTestPayload ? "test" : "production", timing,
-            window ?? new(executableTestPayload ? UpdateWindowMode.Headless : UpdateWindowMode.Desktop, false, "/"));
-    }
+    internal sealed record SignedSource(UpdateFeedIdentity Identity, string HostVersion, byte[] Feed, byte[] Signature, byte[] Archive);
 
-    internal static FrozenPayloadApply BindArchive(RuntimeInstance instance, NexusStateDatabase database, FrozenPayloadApply plan,
-        string candidate, string zipPath, byte[] manifest, object binding, string hostVersion, string profile,
-        HostUpdateTiming timing, UpdateWindowIntent window)
+    internal static SignedSource Register(RuntimeInstance instance, NexusStateDatabase database, string zipPath, byte[] manifest,
+        object binding, string hostVersion, string profile = "test")
     {
         var contracts = new ContractReader(); var blobs = new RuntimePayloadStore(instance, contracts);
         var zipBytes = File.ReadAllBytes(zipPath);
@@ -66,15 +52,7 @@ internal static class UpdateSourceSeed
             if (command.ExecuteNonQuery() != 1) throw new IOException("fixture_feed_acceptance_failed");
             UpdateFeedRows.Accept(connection, transaction, saved, 1, identity.OperationId); return true;
         }, false);
-        var archive = blobs.PersistContent(zipPath, new("payload.zip", FileObjectKind.File, zipBytes.Length, Digest(zipBytes)), default);
-        var source = new HostUpdateSource(UpdateSourceCodec.Format, 1, instance.InstanceId, plan.OperationId, plan.JournalId,
-            saved, hostVersion, blobs.PersistPlan(manifest), archive, timing, window);
-        var archiveTree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
-        var before = archiveTree.CaptureApplication(plan.TargetPath, default);
-        source = source with { Installation = new MaintenanceInstallation(instance, contracts).Capture(plan.TargetPath, before, profile) };
-        return plan with { Before = before,
-            Candidate = archiveTree.CaptureApplication(candidate, default),
-            MaintenanceSource = new UpdateSourceCodec(instance, contracts).Persist(source) };
+        return new(accepted.Feed.Identity, hostVersion, feed, signature, zipBytes);
     }
 
     internal static object StoreBinding() => new { channel = "stable", generationId = Generation, sequence = 1,

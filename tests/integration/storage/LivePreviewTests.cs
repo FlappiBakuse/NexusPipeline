@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Net;
@@ -49,14 +49,14 @@ public sealed class LivePreviewTests
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-startup-inspection"),
-                new JournalStartupAdmission(instance, new(), roots, null, null), null);
+                new DomainDatabaseInspection(instance, new()), null);
             var settingsStore = new HostSettingsStore(database); var savedSettings = settingsStore.Read();
             var enabled = new HostSettingsChange(savedSettings.Revision, savedSettings.Values with
             { Extensions = [new("fixture-plugin", true)], Service = savedSettings.Values.Service with { AllowRemoteAccess = true } });
             settingsStore.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", enabled), enabled, DateTimeOffset.UtcNow);
             settingsRevision = settingsStore.Read().Revision;
             binding = Seed(database, marker);
-            var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, roots);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             var secrets = new SecretFieldService(instance, database, lease, resources, index, new());
             using var value = new SecretValue(token);

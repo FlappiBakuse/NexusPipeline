@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -90,7 +89,7 @@ internal static class AttemptPreparedBinding
         var inputs = heldInputs ?? openedInputs!;
         var plan = inputs.Plan; var total = inputs.Total;
         RequireRegistration(registered, plan);
-        JournalClaimInventory.VerifyAttempt(registered, plan, total, sql.Claims);
+        AttemptResourceClaims.VerifyAttempt(registered, plan, total, sql.Claims);
         var journals = protectedHistory ?? new OperationStateStore(instance, contracts);
         var history = journals.ReadAllRevisions(journalId);
         using var parsedHistory = new AttemptReadScope(history, total, database.AttemptReads?.Find(journalId)?.ParsedHistory);

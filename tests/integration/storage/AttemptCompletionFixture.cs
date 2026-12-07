@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -45,7 +44,7 @@ internal sealed class AttemptCompletionFixture : IDisposable
         var parent = new OperationRecoveryStore(Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == ParentJournalId);
         return new PreparedRecoveryHandler(Source.Source.Instance, new(), Source.Source.Database, id =>
         {
-            var observed = new JournalWriterStore(Source.Source.Database).ObserveForCurrentExecutor(id, null);
+            var observed = new OperationWriterStore(Source.Source.Database).ObserveForCurrentExecutor(id, null);
             return new(Source.Source.Instance.InstanceId, id, observed.IsComplete, observed.State);
         }, null, null).Prepare(parent).Execute();
     }

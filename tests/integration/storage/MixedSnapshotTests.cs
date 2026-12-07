@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Configuration;
 using System.Text;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -19,14 +19,14 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class MixedSnapshotTests
 {
-    [Fact(DisplayName = "A Real Backup Restores Six Prepared Kinds And Closed Secret Evidence Without Changing Its Source")]
+    [Fact(DisplayName = "A Real Backup Restores Configuration And Execution And Closed Secret Evidence Without Changing Its Source")]
     public async Task RestoresMixedKinds()
     {
-        var fixture = MixedRecoveryFixture.Create(false);
+        var fixture = MixedRecoveryFixture.Create();
         var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "credential");
         var secretOperation = Guid.NewGuid();
         var sourceFields = new SecretFieldStore(fixture.Attempt.Instance, fixture.Attempt.Database, null);
-        const string canary = "six-kind-snapshot-secret-018";
+        const string canary = "mixed-snapshot-secret-018";
         SecretFieldStatus sourceSecret;
         using (var secret = new SecretValue(canary))
             sourceSecret = await sourceFields.ApplyAsync(secretOperation, key, 0, SecretDisposition.Set, secret, default);
@@ -38,7 +38,7 @@ public sealed class MixedSnapshotTests
         var original = new FileTreeScanner(SnapshotBudget.Default).Capture(target, default);
         var objects = PhysicalTreeIdentity.Capture(target, original);
         var attemptId = Guid.Parse(fixture.Attempt.Plan.AttemptId);
-        var artifact = Path.Combine(fixture.Attempt.Root, "six-kind-snapshot");
+        var artifact = Path.Combine(fixture.Attempt.Root, "mixed-snapshot");
         var files = FixtureInstanceSnapshot.Create(fixture.Attempt.Instance, fixture.Attempt.Database, artifact);
         var restored = FixtureInstanceSnapshot.Restore(artifact, Path.Combine(fixture.Attempt.Root, "restored-runtime"), files);
         Assert.Equal(fixture.Attempt.Instance.InstanceId, restored.InstanceId);
@@ -55,18 +55,16 @@ public sealed class MixedSnapshotTests
         var index = new RecoveryIndex();
         var results = new RecoveryCoordinator(registry, evidence, index, null).RecoverAndPublish(evidence, recoveredFixture.Handlers());
         var prepared = before.Journals.Where(journal => journal.Phase == JournalPhase.Prepared).ToArray();
-        Assert.Equal(new[] { JournalKind.ConfigExchange, JournalKind.ConfigEdit, JournalKind.FileCleanup,
-            JournalKind.RunAttempt, JournalKind.UpdateApply }.Order(), prepared.Select(item => item.Kind).Order());
+        Assert.Equal(new[] { JournalKind.ConfigExchange, JournalKind.ConfigEdit, JournalKind.RunAttempt }.Order(),
+            prepared.Select(item => item.Kind).Order());
         Assert.Equal(prepared.Select(item => item.JournalId).Order(), results.Keys.Order());
-        var cleanup = Assert.Single(prepared, journal => journal.Kind == JournalKind.FileCleanup);
         foreach (var journal in prepared)
         {
-            var quarantined = journal.JournalId == cleanup.JournalId;
-            Assert.Equal(quarantined ? JournalRecoveryResult.Quarantined : JournalRecoveryResult.NotExecuted, results[journal.JournalId]);
-            AssertRegistration(registry, journal, quarantined ? JournalPhase.Quarantined : JournalPhase.Committed);
+            Assert.Equal(JournalRecoveryResult.NotExecuted, results[journal.JournalId]);
+            AssertRegistration(registry, journal, JournalPhase.Committed);
         }
         Assert.True(index.Current.IsReady);
-        AssertCleanupIsolation(restored, blobs, cleanup, index.Current.Isolations);
+        Assert.Empty(index.Current.Isolations);
         var receipt = receipts.Read(attemptId);
         Assert.NotNull(receipt);
         Assert.Equal(fixture.Attempt.JournalId, receipt.JournalId);
@@ -90,11 +88,11 @@ public sealed class MixedSnapshotTests
         Assert.Equal(original.Shape, unchanged.Shape);
         Assert.Equal(original.Entries, unchanged.Entries);
         Assert.Equal(objects, PhysicalTreeIdentity.Capture(target, unchanged));
-        File.WriteAllBytes(Path.Combine(fixture.Attempt.Root, "six-kind-snapshot-proof.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        File.WriteAllBytes(Path.Combine(fixture.Attempt.Root, "mixed-snapshot-proof.json"), JsonSerializer.SerializeToUtf8Bytes(new
         {
             status = "PASS", files, sourceInstanceId = fixture.Attempt.Instance.InstanceId, restoredInstanceId = restored.InstanceId,
             before, after = registry.ReadSnapshot(), sourceAfter,
-            scope = "Actual SQLite backup plus six prepared kinds, closed secret evidence and DPAPI ciphertext; explicit fixture-only path rebind; five no-effect closures, GC isolation for copied identities and historical secret proof validation; no Host or engine launch",
+            scope = "SQLite backup restores configuration and execution journals alongside closed secret evidence and DPAPI ciphertext.",
             productionBackupAndRestore = "NOT_IMPLEMENTED"
         }));
     }
@@ -116,19 +114,4 @@ public sealed class MixedSnapshotTests
         return actual;
     }
 
-    private static void AssertCleanupIsolation(RuntimeInstance instance, RuntimePayloadStore blobs, RegisteredJournal cleanup,
-        IReadOnlyList<ResourceIsolation> isolations)
-    {
-        Assert.All(isolations, isolation => Assert.Equal(cleanup.JournalId, isolation.JournalId));
-        Assert.Equal(cleanup.ResourceKeys.Order(StringComparer.Ordinal), isolations.Select(item => item.ResourceKey).Order(StringComparer.Ordinal));
-        var journal = new OperationStateStore(instance, new()).Read(cleanup.JournalId);
-        Assert.Equal(JournalPhase.Quarantined, journal.Phase);
-        Assert.Equal("cleanup_prepared_no_effect_unverified", journal.Root.GetProperty("receipts").EnumerateArray().Last().GetProperty("detailCode").GetString());
-        var reference = new BlobReference(journal.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, journal.PlanPath)).Length, journal.PlanDigest);
-        foreach (var item in new CleanupPlanCodec(instance, new(), blobs, null, null).Read(reference).Items)
-        {
-            blobs.Verify(item.Blob);
-            Assert.NotEqual(item.Identity, PhysicalObjectIdentity.Read(Path.Combine(instance.RuntimeRoot, item.Blob.RelativePath)));
-        }
-    }
 }

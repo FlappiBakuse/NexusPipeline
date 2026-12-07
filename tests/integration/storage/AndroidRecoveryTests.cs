@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -27,10 +27,9 @@ public sealed class AndroidRecoveryTests
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(instance, new(), database, owner, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
@@ -41,7 +40,7 @@ public sealed class AndroidRecoveryTests
         Assert.Empty(fixture.ObservedCommands());
         Assert.False(File.Exists(fixture.Fixture.Marker + ".main"));
         Assert.Empty(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        var repeated = recovery.Recover(lease);
+        var repeated = recovery(lease);
         Assert.True(repeated.IsBlocked(state.Journal.ResourceKeys.ToHashSet(StringComparer.Ordinal), out _));
         Assert.Equal(before, File.ReadAllBytes(source.Configuration));
         Assert.Empty(fixture.ObservedCommands());
@@ -60,10 +59,9 @@ public sealed class AndroidRecoveryTests
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(instance, new(), database, owner, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
@@ -85,7 +83,7 @@ public sealed class AndroidRecoveryTests
         var raw = reader.Observation(state, command, commandClosure.Observation, false).Parts[0].Content;
         blobs.Verify(raw);
         Assert.Equal(observed, fixture.ObservedCommands());
-        _ = recovery.Recover(lease);
+        _ = recovery(lease);
         Assert.Equal(receipt, new AttemptReceiptStore(database).Read(fixture.Attempt));
         Assert.Equal(observed, fixture.ObservedCommands());
     }

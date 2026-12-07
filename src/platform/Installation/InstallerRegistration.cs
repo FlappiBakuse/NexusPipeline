@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -125,8 +126,8 @@ internal sealed class InstallerRegistration(InstallerPaths paths, string profile
         if (plan.Original is null && initialExtensions is not null)
             InstallerInitialExtensions.InstallAsync(runtime, lease, database, root, initialExtensions).GetAwaiter().GetResult();
         else if (plan.Original is null || database.Recovery.Reason is not null)
-            _ = new StartupJournalRecovery(runtime, new(), database,
-                new(root, Path.Combine(runtime.RuntimeRoot, "extensions")), null).Recover(lease);
+            _ = RuntimeOperationRecovery.Recover(runtime, new(), database, lease,
+                new(root, Path.Combine(runtime.RuntimeRoot, "extensions")));
 
         var engine = InstallationAnchor.ReadFile(PathGuard.Resolve(root, InstallationAnchor.EngineEntry));
         var installedWorker = PublishWorker(worker);
@@ -205,7 +206,7 @@ internal static class InstallerInitialExtensions
         var contracts = new ContractReader();
         var roots = new PayloadApplyRoots(application, Path.Combine(instance.RuntimeRoot, "extensions"));
         Directory.CreateDirectory(roots.ExtensionPayloadRoot);
-        var recovery = new StartupJournalRecovery(instance, contracts, database, roots, null).Recover(lease);
+        var recovery = RuntimeOperationRecovery.Recover(instance, contracts, database, lease, roots);
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, contracts, roots, resources,
             recovery, new ExecutionProviderRegistry(), ExtensionReleaseTrust.Configured());

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -147,7 +146,7 @@ public sealed class AndroidCaptureTests
             source.Lease.Dispose();
             using var reopened = InstanceLease.Acquire(source.Instance, new());
             var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "generic-image-reopen"),
-                new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
+                new DomainDatabaseInspection(source.Instance, new()), null);
             var cold = new ImageCatalogReader(source.Instance, database);
             Assert.Equal(RecordContentAvailability.Retired, Assert.Single(cold.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)).Items).ContentAvailability);
             Assert.Throws<RetiredContentException>(() => cold.OpenOriginal(image.Key, image.ResultSha256));

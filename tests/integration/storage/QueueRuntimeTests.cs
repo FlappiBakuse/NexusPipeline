@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
@@ -118,8 +118,7 @@ public sealed class QueueRuntimeTests
         var first = Assert.Single(original.Commit().Occurrences);
         fixture.Source.Lease.Dispose();
         using var nextLease = InstanceLease.Acquire(fixture.Source.Instance, new());
-        var index = new StartupJournalRecovery(fixture.Source.Instance, new(), fixture.Source.Database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(nextLease);
+        var index = RuntimeOperationRecovery.Recover(fixture.Source.Instance, new(), fixture.Source.Database, nextLease, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")));
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
         var next = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, nextLease, resources, TimeProvider.System);
         next.RetirePriorOwners(); var second = Assert.Single(next.Commit().Occurrences);

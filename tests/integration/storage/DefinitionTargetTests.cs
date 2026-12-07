@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using AutomationTarget = NexusPipeline.Core.Automation.AutomationTarget;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -28,7 +28,7 @@ public sealed class DefinitionTargetTests
         var catalog = fixture.Store.Read();
         var target = fixture.Target;
         Assert.Equal(JsonSerializer.Serialize(target), JsonSerializer.Serialize(Assert.Single(catalog.Scripts).Target));
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "inspection"), new DomainDatabaseInspection(fixture.Instance, new()), null);
         Assert.Equal(JsonSerializer.Serialize(target), JsonSerializer.Serialize(Assert.Single(new AutomationDefinitionStore(reopened).Read().Scripts).Target));
         var codec = new AutomationBundleCodec(new());
         var bytes = codec.Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id, null);
@@ -49,8 +49,7 @@ public sealed class DefinitionTargetTests
             return selected;
         });
         using var lease = InstanceLease.Acquire(instance, new());
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(destination, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(destination, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var importer = new AutomationImportService(instance, new(), database, lease, resources, null);
         var operation = Guid.Parse("65421823-9708-45a5-91c6-0028818760dc");

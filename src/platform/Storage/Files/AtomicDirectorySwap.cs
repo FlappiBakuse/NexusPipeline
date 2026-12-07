@@ -83,20 +83,31 @@ internal static class AtomicDirectorySwap
     {
         var staging = StagingPath(root, name);
         var backup = SidePath(root, name, ".bak");
-        if (Directory.Exists(backup) && !published)
-        {
-            foreach (var entry in entries)
-            {
-                var original = PathGuard.Resolve(backup, entry);
-                if (!File.Exists(original) && !Directory.Exists(original)) continue;
-                var target = PathGuard.Resolve(root, entry);
-                if (File.Exists(target) || Directory.Exists(target))
-                    Move(target, PathGuard.Resolve(staging, entry));
-                Move(original, target);
-            }
-        }
+        if (!published) RestoreOwned(root, name, entries);
         if (Directory.Exists(backup)) OwnedDirectoryTree.DeleteDirectory(backup);
         if (Directory.Exists(staging)) OwnedDirectoryTree.DeleteDirectory(staging);
+    }
+
+    internal static void RestoreOwned(string root, string name, IReadOnlyList<string> entries)
+    {
+        var backup = BackupPath(root, name);
+        if (!Directory.Exists(backup)) return;
+        var staging = StagingPath(root, name);
+        foreach (var entry in entries)
+        {
+            var original = PathGuard.Resolve(backup, entry);
+            var target = PathGuard.Resolve(root, entry);
+            if (File.Exists(original))
+            {
+                if (File.Exists(target)) File.Replace(original, target, null);
+                else File.Move(original, target);
+            }
+            else if (Directory.Exists(original))
+            {
+                if (Directory.Exists(target)) Directory.Move(target, PathGuard.Resolve(staging, entry));
+                Directory.Move(original, target);
+            }
+        }
     }
 
     private static void Move(string source, string destination)

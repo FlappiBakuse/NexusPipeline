@@ -37,7 +37,7 @@ internal static class DesktopStartup
 {
     [SupportedOSPlatform("windows")]
     public static async Task<int> RunAsync(string runtimeRoot, int? requestedPort, int? nativeClientProcessId,
-        InstanceLease? startupLease, NexusPipeline.Platform.Processes.MaintenanceStartupOrigin? maintenanceOrigin,
+        InstanceLease? startupLease, bool maintenanceRestart,
         bool launchDesktop, UpdateWindowIntent? resumeWindow, (string Directory, ExtensionStoreChannel Channel)? installationBundle,
         bool showStartupProgress)
     {
@@ -71,7 +71,7 @@ internal static class DesktopStartup
                 try
                 {
                     var result = await ApplicationHost.RunCoreAsync(previous?.Reply.Port ?? requestedPort,
-                        nativeClientProcessId, lease, maintenanceOrigin, resumeWindow, installationBundle,
+                        nativeClientProcessId, lease, maintenanceRestart, resumeWindow, installationBundle,
                         showStartupProgress && previous is null, progress, restart, debugStorage, debugSession, desktopRequested);
                     if (restart.Next is not { } next) return result;
                     lease.BeginServiceGeneration();

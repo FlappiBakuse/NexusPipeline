@@ -36,15 +36,13 @@ public sealed class ShortcutJobTests
         }
         var bytes = File.ReadAllBytes(path);
         var identity = PhysicalObjectIdentity.Read(path);
-        using var origin = MaintenanceStartupOrigin.CaptureUnjobbedProcess();
-        using var job = new MaintenanceStartupJob(origin, _ => { });
+        using var job = new OwnedWorkerJob();
         var report = Path.Combine(root, "shortcut-read.json");
         var fixture = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         if (longImage) fixture = CopyImage(root, fixture);
         var child = job.Start(fixture, ["installer-shortcut-native", path, root, report], Path.GetPathRoot(fixture)!,
-            Guid.NewGuid(), Guid.NewGuid(), job.RequirePersistingRoot, null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
-        var exit = await job.AwaitRootAsync(child, TimeSpan.FromSeconds(25));
-        Assert.True(await job.StopAsync(TimeSpan.FromSeconds(5)));
+            Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
+        var exit = await job.AwaitRootAsync(child, TimeSpan.FromSeconds(25), default);
         using var result = JsonDocument.Parse(File.ReadAllBytes(report));
         Assert.True(exit == 0, result.RootElement.GetRawText());
         Assert.True(result.RootElement.GetProperty("accepted").GetBoolean());

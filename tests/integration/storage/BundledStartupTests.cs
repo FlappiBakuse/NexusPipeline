@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -356,8 +356,8 @@ public sealed class BundledStartupTests
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(host, Path.Combine(instance.RuntimeRoot, "extensions"));
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"),
-            new JournalStartupAdmission(instance, new(), roots, null, null), lease);
-        var recovery = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
+            new DomainDatabaseInspection(instance, new()), lease);
+        var recovery = RuntimeOperationRecovery.Recover(instance, new(), database, lease, roots);
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources,
             recovery, new(), ExtensionReleaseTrust.Configured());

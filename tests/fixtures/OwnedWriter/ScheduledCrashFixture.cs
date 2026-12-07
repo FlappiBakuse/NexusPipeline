@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility;
@@ -24,7 +24,7 @@ internal static class ScheduledCrashFixture
             var database = NexusStateDatabase.CreateFresh(instance, null);
             using var lease = InstanceLease.Acquire(instance, new());
             var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-            var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, roots);
             var lifecycle = new HostLifecycle(index, TimeProvider.System);
             var resources = new ResourceLeaseManager(lifecycle);
             var execution = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, new(), new(5, 6, 7), null, null, null, null);

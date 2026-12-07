@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
@@ -215,7 +215,7 @@ public sealed class PatchServiceTests
             Original = original; Source = Path.Combine(_root, "source.json"); File.WriteAllText(Source, original);
             SaveManual(original, 0);
             Lease = InstanceLease.Acquire(Instance, new());
-            Index = new StartupJournalRecovery(Instance, new(), database, new(_root, Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
+            Index = RuntimeOperationRecovery.Recover(Instance, new(), database, Lease, new(_root, Path.Combine(Instance.RuntimeRoot, "extensions")));
             Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
             Service = new(Instance, database, new(), Lease, Resources);
         }

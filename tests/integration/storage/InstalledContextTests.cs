@@ -170,13 +170,4 @@ public sealed class InstalledContextTests
         }
     }
 
-    private sealed class BeforeSqlCommit(Action action) : IPayloadPersistenceObserver
-    {
-        internal bool Fired;
-        public void Reached(PayloadPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
-        {
-            if (Fired || point != PayloadPersistencePoint.JournalFlushed || phase != JournalPhase.Committed) return;
-            Fired = true; action();
-        }
-    }
 }

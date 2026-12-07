@@ -170,8 +170,7 @@ internal sealed record StorageRuntimeServices(
     Action<ProcessIdentity> RequireInstallerCaller,
     Func<RuntimeInstance, BlobReference, FileStream?> OpenPackage,
     Action<SqliteConnection, SqliteTransaction, OperationIdentity> OperationAccepted,
-    Action<SqliteConnection, SqliteTransaction, Guid> RequireDispatchOpen,
-    string PendingRecoveryJournalsQuery)
+    Action<SqliteConnection, SqliteTransaction, Guid> RequireDispatchOpen)
 {
     private static StorageRuntimeServices? _current;
 

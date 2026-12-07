@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Win32;
@@ -30,8 +30,7 @@ internal sealed class InstallerRetainedFixture : IDisposable
         {
             using var lease = InstanceLease.Acquire(Runtime, new());
             var database = NexusStateDatabase.OpenCurrent(Runtime, lease);
-            _ = new StartupJournalRecovery(Runtime, new(), database,
-                new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions")), null).Recover(lease);
+            _ = RuntimeOperationRecovery.Recover(Runtime, new(), database, lease, new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions")));
             File.WriteAllBytes(Marker, "Retained account and configuration fixture"u8.ToArray());
         }
         Identity = identity with { State = "retained-data" };

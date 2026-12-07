@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
@@ -63,7 +62,7 @@ public sealed class RunHistoryTests
         var suffixes = new[] { "", "-wal", "-shm", "-journal" }; var path = source.Database.DatabasePath;
         var before = suffixes.Where(suffix => File.Exists(path + suffix)).ToDictionary(suffix => suffix, suffix => File.ReadAllBytes(path + suffix));
         Assert.Equal(reason, Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(source.Instance,
-            Path.Combine(source.Root, "intermediate-" + field), new JournalStartupAdmission(source.Instance, new(), null, null, null), null)).Message);
+            Path.Combine(source.Root, "intermediate-" + field), new DomainDatabaseInspection(source.Instance, new()), null)).Message);
         Assert.Equal(before.Keys.Order(), suffixes.Where(suffix => File.Exists(path + suffix)).Order());
         foreach (var pair in before) Assert.Equal(pair.Value, File.ReadAllBytes(path + pair.Key));
         fixture.Base.VerifyOriginal();

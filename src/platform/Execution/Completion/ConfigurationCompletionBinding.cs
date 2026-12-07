@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -75,7 +74,7 @@ internal static class ConfigurationCompletionBinding
             gate.OperationId != parent.OperationId || gate.PlanDigest != parent.PlanDigest)
             throw new IOException("attempt_configuration_gate_unverified");
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
-        JournalClaimInventory.VerifyScope(instance, database, contracts, registry.Journals, null, null);
+        AttemptResourceClaims.VerifyScope(instance, database, contracts, registry.Journals);
         var references = ExecutionInvocationCodec.Plans(physical.Root, bound.Total, bound.Plan)
             .Select(item => (item.StepId, Reference: AttemptPlanCodec.Reference(item.Plan)));
         var groups = ConfigurationRunInventory.ReadCompletion(instance, database, contracts, parent, registry.Journals, references);

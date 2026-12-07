@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -335,7 +335,7 @@ internal sealed class ControlHttpFixture : IAsyncDisposable
         using (var lease = InstanceLease.Acquire(instance, contracts))
         {
             var roots = new PayloadApplyRoots(Path.GetDirectoryName(hostExecutable)!, Path.Combine(runtime, "extensions"));
-            var index = new StartupJournalRecovery(instance, contracts, database, roots, null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, contracts, database, lease, roots);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             await prepare(instance, database, contracts, lease, index, resources);
             if (new HostSettingsStore(database).Read().Values.Service.AllowRemoteAccess &&

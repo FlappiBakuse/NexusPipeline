@@ -52,26 +52,32 @@ public sealed class OwnedDownloadTests
 
     private static async Task UpdateDownload(string fault)
     {
-        using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
-        using var lease = InstanceLease.Acquire(fixture.Instance, new());
+        var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "update-download-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, "installed");
+        var candidate = Path.Combine(root, "candidate");
+        var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(target, "runtime"));
+        using var lease = InstanceLease.Acquire(instance, new());
+        var database = lease.OpenState();
+        ApplicationPayloadSeed.Prepare(target);
+        ApplicationPayloadSeed.Write(target);
+        ApplicationPayloadSeed.Prepare(candidate);
+        var manifest = ApplicationPayloadSeed.Write(candidate);
+        var archive = Path.Combine(root, "candidate.zip");
+        ApplicationPayloadSeed.Archive(candidate, archive, manifest);
+        var feed = UpdateSourceSeed.Register(instance, database, archive, manifest, UpdateSourceSeed.StoreBinding(), "0.18.0");
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, []);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
-        var bytes = File.ReadAllBytes(ExtensionReceiptFiles.PackagePath(fixture.Instance, source.Archive));
         using var stop = new CancellationTokenSource();
-        var body = new DownloadBodyFixture(bytes, fixture.Instance.RuntimeRoot, fault, stop);
-        using var signer = UpdateSourceSeed.CreateSigner();
-        var trust = new UpdateReleaseTrust(new Dictionary<string, byte[]> { ["fixture-only"] = signer.ExportSubjectPublicKeyInfo() },
-            new("https://updates.example.test/metadata/update/1/"), new("https://store.example.test/metadata/store/1/"),
-            [new("https://assets.example.test/releases/download/")], 1, 1);
-        await using var service = new HostUpdateService(fixture.Instance, fixture.Database, lease, resources, new(), fixture.Roots,
-            trust, () => new HttpClient(new DownloadHandler(body)), null);
-        var request = new HostUpdateRequest(Guid.NewGuid(), "download-fixture", source.Feed.Identity,
-            source.HostVersion, source.Timing, source.Window);
+        var body = new DownloadBodyFixture(feed.Archive, instance.RuntimeRoot, fault, stop);
+        var roots = new PayloadApplyRoots(target, Path.Combine(instance.RuntimeRoot, "extensions"));
+        await using var service = new HostUpdateService(instance, database, lease, resources, new(), roots,
+            UpdateReleaseTrust.Configured(), () => new HttpClient(new DownloadHandler(body)), null);
+        var request = new HostUpdateRequest(Guid.NewGuid(), "download-fixture", feed.Identity,
+            "0.18.0", HostUpdateTiming.Now, new(UpdateWindowMode.Headless, false, "/"));
         var error = await Record.ExceptionAsync(() => service.PrepareAsync(request, stop.Token, null));
         RequireTransferResult(body, fault, error, update: true);
         body.RequireReleased(resources);
-        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(database).ReadSnapshot().Journals);
     }
 
     private static void RequireTransferResult(DownloadBodyFixture body, string fault, Exception? error, bool update)
@@ -83,7 +89,7 @@ public sealed class OwnedDownloadTests
         else
         {
             Assert.True(body.ReadComplete);
-            if (update) Assert.Equal("update_payload_profile_invalid", Assert.IsType<IOException>(error).Message);
+            if (update) _ = Assert.IsType<IOException>(error);
             else Assert.Null(error);
             if (fault == "replace") Assert.True(body.ReplacementBlocked);
         }

@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
@@ -18,8 +18,7 @@ internal static class DocumentCrashFixture
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
             var database = NexusStateDatabase.CreateFresh(instance, null);
             using var lease = InstanceLease.Acquire(instance, new());
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var operation = Guid.NewGuid(); var subject = Guid.NewGuid();
             var service = new SecretDocumentService(instance, database, lease, resources, new(), null, null);

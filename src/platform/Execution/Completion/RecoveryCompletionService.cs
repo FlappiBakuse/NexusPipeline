@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Collections.Immutable;
 using NexusPipeline.Core.Configuration;
@@ -61,7 +60,7 @@ public sealed class RecoveryCompletionService(RuntimeInstance instance, NexusSta
                     _ = terminal.CommitPreparedStop(journalId, LifecycleOutcome.Interrupted, reason!, null, null);
                 else _ = new EnteredAttemptRecovery(new EnteredRecoverySession(instance, database, contracts, lease, journalId, () =>
                 {
-                    var actual = new JournalWriterStore(database).ObserveForCurrentExecutor(journalId, null);
+                    var actual = new OperationWriterStore(database).ObserveForCurrentExecutor(journalId, null);
                     return new(instance.InstanceId, journalId, actual.IsComplete, actual.State);
                 })).Recover(false);
                 var committed = new AttemptReceiptStore(database).Read(Guid.Parse(state.Attempt.AttemptId))

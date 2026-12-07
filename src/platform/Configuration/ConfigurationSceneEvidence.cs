@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
@@ -106,7 +105,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
             throw new IOException("configuration_edit_journal_not_settled");
         var binding = installed ? ConfigurationJournalBinding.Read(instance, physical, contracts, database, opened) :
             ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database, opened, false);
-        var observed = new JournalWriterStore(database).ObserveForCurrentExecutor(resource.JournalId, null);
+        var observed = new OperationWriterStore(database).ObserveForCurrentExecutor(resource.JournalId, null);
         if (!observed.IsComplete || observed.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
         var plan = binding.Plan;
         if (installed)

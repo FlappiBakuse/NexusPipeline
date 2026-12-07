@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
@@ -115,7 +114,7 @@ public sealed class AutomationProfileTests
         var before = fixture.Store.Read();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "owned"),
-            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), lease);
+            new DomainDatabaseInspection(fixture.Instance, new()), lease);
         var migrated = new AutomationDefinitionStore(database).Read();
         Assert.Equal(before.Revision, migrated.Revision);
         Assert.Equal(before.Bindings.ToArray(), migrated.Bindings.ToArray());

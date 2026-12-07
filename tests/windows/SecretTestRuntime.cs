@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
@@ -20,8 +20,7 @@ internal sealed record SecretTestRuntime(RuntimeInstance Instance, NexusStateDat
         var lease = InstanceLease.Acquire(instance, new());
         try
         {
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
             var lifecycle = new HostLifecycle(index, TimeProvider.System);
             var resources = new ResourceLeaseManager(lifecycle);
             return new(instance, database, lease, index, lifecycle, resources, new(instance, database, null),

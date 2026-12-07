@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -58,9 +58,9 @@ public sealed class EditCrashTests(ITestOutputHelper output)
         var stopped = await executing.StopAsync(); Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(Path.Combine(fixture.Root, "stopped-edit-family.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(fixture.Instance, new(), database, owner, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var store = new ConfigurationEditStore(fixture.Instance, database, new());
         var session = store.LookupBegin(operation, request)!;
         var quarantined = point == "WorkspaceCreated"; var editing = point == "editing";
@@ -76,7 +76,7 @@ public sealed class EditCrashTests(ITestOutputHelper output)
             Assert.Equal(pair.Value.Objects, PhysicalTreeIdentity.Capture(pair.Key, actual));
         }
         Assert.All(initial.Changes, change => Assert.Equal(1, fixture.Revisions.Read(change.Address)!.Revision));
-        var repeated = recovery.Recover(lease);
+        var repeated = recovery(lease);
         Assert.Equal(session.Phase, store.Read(session.SessionId, "fixture")!.Phase);
         Assert.Equal(quarantined || editing, repeated.Current.ResourceHolds.Count != 0);
         ConfigurationEditInventory.VerifyReadOnly(database);

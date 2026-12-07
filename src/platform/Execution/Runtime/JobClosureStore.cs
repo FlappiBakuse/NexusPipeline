@@ -184,46 +184,6 @@ internal sealed class JobClosureStore(RuntimeInstance instance, NexusStateDataba
         return reference;
     }
 
-    internal static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, int pageSize)
-        => VerifyInventory(instance, database, contracts, pageSize, configurationsOnly: false);
-
-    internal static void VerifyConfigurations(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
-        => VerifyInventory(instance, database, contracts, 128, configurationsOnly: true);
-
-    private static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, int pageSize, bool configurationsOnly)
-    {
-        if (pageSize is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, null);
-        var store = new JobClosureStore(instance, database, contracts);
-        var after = (Journal: "", Writer: "", Job: "");
-        while (true)
-        {
-            var keys = new List<(Guid Journal, Guid Writer, string Job, int Session)>();
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-            using (var transaction = DatabaseConnections.BeginRead(connection))
-            {
-                using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "SELECT c.journal_id,c.writer_id,c.job_name,j.session_id FROM main.journal_writer_job_closures c LEFT JOIN main.journal_writer_jobs j " +
-                    "ON j.journal_id=c.journal_id AND j.writer_id=c.writer_id AND j.job_name=c.job_name " +
-                    "WHERE (c.journal_id,c.writer_id,c.job_name)>($journal,$writer,$job) " +
-                    (configurationsOnly ? "AND c.journal_id NOT IN (SELECT journal_id FROM main.operation_journals WHERE operation_kind='runAttempt') " : "") +
-                    "ORDER BY c.journal_id,c.writer_id,c.job_name LIMIT $limit;";
-                command.Parameters.AddWithValue("$journal", after.Journal); command.Parameters.AddWithValue("$writer", after.Writer);
-                command.Parameters.AddWithValue("$job", after.Job); command.Parameters.AddWithValue("$limit", pageSize);
-                using (var row = command.ExecuteReader()) while (row.Read())
-                {
-                    if (row.IsDBNull(3)) throw new IOException("writer_job_closure_unbound");
-                    keys.Add((Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)), row.GetString(2), row.GetInt32(3)));
-                }
-                transaction.Commit();
-            }
-            foreach (var key in keys) _ = store.ReadCore(key.Journal, key.Writer, key.Job, key.Session, null, null, null)
-                ?? throw new IOException("writer_job_closure_missing");
-            if (keys.Count < pageSize) break;
-            var last = keys[^1]; after = (last.Journal.ToString("D"), last.Writer.ToString("D"), last.Job);
-        }
-    }
-
     internal void VerifyAttempt(AttemptWriterState state)
     {
         _ = state.RequireValidatedRead();

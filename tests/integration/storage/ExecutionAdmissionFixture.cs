@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -28,8 +28,7 @@ internal sealed class ExecutionAdmissionFixture : IDisposable
         Source = new(specialized, saved, otherExtensionId);
         try
         {
-            Index = new StartupJournalRecovery(Source.Instance, new(), Source.Database,
-                new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions")), null).Recover(Source.Lease);
+            Index = RuntimeOperationRecovery.Recover(Source.Instance, new(), Source.Database, Source.Lease, new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
             Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
             Service = NewService(observer);
         }

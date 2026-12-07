@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -79,7 +78,7 @@ internal static class AttemptTerminalEvidence
     internal static void RequireStopped(NexusStateDatabase database, Guid journalId)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var observed = new JournalWriterStore(database).ObserveForCurrentExecutor(journalId, null);
+        var observed = new OperationWriterStore(database).ObserveForCurrentExecutor(journalId, null);
         if (!observed.IsComplete || observed.State != WriterState.Stopped) throw new IOException("attempt_writer_stop_unconfirmed");
     }
 

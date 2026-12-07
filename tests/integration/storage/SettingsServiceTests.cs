@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
@@ -191,8 +191,7 @@ public sealed class SettingsServiceTests
         var lease = InstanceLease.Acquire(instance, new());
         try
         {
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
             var lifecycle = new HostLifecycle(index, TimeProvider.System);
             var resources = new ResourceLeaseManager(lifecycle);
             var value = HostSettings.Default;

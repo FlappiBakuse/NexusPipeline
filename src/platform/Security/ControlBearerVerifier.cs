@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
@@ -204,7 +203,7 @@ public sealed class ControlBearerVerifier : IDisposable
             if (group.Any(item => item.ReasonCode != "recovery_pending"))
                 throw new IOException("control_credential_recovery_unverified");
             // An active journal owned by this Host is a resource hold, not an abandoned or quarantined writer.
-            new JournalWriterStore(_database).RequireRegisteredExecutor(group.Key, null);
+            new OperationWriterStore(_database).RequireRegisteredExecutor(group.Key, null);
         }
     }
 

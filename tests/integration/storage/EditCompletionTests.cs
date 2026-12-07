@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
@@ -27,7 +27,7 @@ public sealed class EditCompletionTests
     {
         var edit = new ConfigurationEditFixture(shape); edit.InstallAll(); edit.RestoreAll();
         using var lease = InstanceLease.Acquire(edit.Base.Instance, new());
-        var reopened = NexusStateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new JournalStartupAdmission(edit.Base.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new DomainDatabaseInspection(edit.Base.Instance, new()), null);
         var (index, lifecycle, resources, service) = Ready(edit, lease, reopened);
         AssertSessionHolds(index, edit.Session);
         Assert.Equal(ResourceLeaseDenial.HostUnavailable, resources.TryAcquire(Guid.NewGuid(),
@@ -173,7 +173,7 @@ public sealed class EditCompletionTests
         await fixture.WriteAsync(edit.Request.Targets.Select(target => (object)new { target = target.TargetPath, kind = "file", value = "continued-" + target.Address.ResourceId }).ToArray());
         var stopped = await fixture.Editor.StopAsync(TimeSpan.FromSeconds(5)); fixture.Editor.Dispose();
         var completion = fixture.Seal(stopped); edit.RestoreAll(); edit.VerifyOriginals();
-        var reopened = NexusStateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new JournalStartupAdmission(edit.Base.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new DomainDatabaseInspection(edit.Base.Instance, new()), null);
         var (index, _, _, service) = Ready(edit, fixture.Lease, reopened);
         var operation = ConfigurationEditStore.SaveIdentity(Guid.NewGuid(), "fixture", completion);
         var saved = service.Save(operation, completion, DateTimeOffset.UtcNow);
@@ -226,8 +226,7 @@ public sealed class EditCompletionTests
         Ready(ConfigurationEditFixture edit, InstanceLease lease, NexusStateDatabase? database = null)
     {
         database ??= edit.Base.Database;
-        var index = new StartupJournalRecovery(edit.Base.Instance, new(), database,
-            new(edit.Base.Root, Path.Combine(edit.Base.Instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(edit.Base.Instance, new(), database, lease, new(edit.Base.Root, Path.Combine(edit.Base.Instance.RuntimeRoot, "extensions")));
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
         return (index, lifecycle, resources, new(edit.Base.Instance, database, new(), lease, resources, index));
     }

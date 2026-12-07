@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
@@ -31,10 +31,9 @@ public sealed class LauncherRecoveryTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "launcher-restart-diagnostics"),
-            new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+            new DomainDatabaseInspection(instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(instance, new(), database, owner, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var registry = new ExecutionProviderRegistry();
@@ -76,7 +75,7 @@ public sealed class LauncherRecoveryTests
             Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(fixture.LauncherRoot));
             Assert.Null(ProviderLauncherRows.Ended(database, launcher.Binding, launcher.Artifact!));
             Assert.Null(resources.TryAcquire(Guid.NewGuid(), [new("extension:provider-fixture", ResourceClaimMode.Mutation)]).Lease);
-            _ = recovery.Recover(lease);
+            _ = recovery(lease);
             registry.RestoreSavedReferences(instance, database, new(), lease, resources);
             Assert.Equal(1, registry.RetainedCount);
             Assert.Equal(receipt, new AttemptReceiptStore(database).Read(fixture.Attempt));

@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Recovery;
@@ -71,7 +70,7 @@ internal static class ExecutionAttemptProjection
                 {
                     if (registered.Phase != next.Phase || registered.Phase is not (JournalPhase.Prepared or JournalPhase.Applying))
                         throw new IOException("execution_writer_registration_closed");
-                    JournalWriterStore.RegisterAttemptJobInside(connection, transaction, registered, added, state, before);
+                    OperationWriterStore.RegisterAttemptJobInside(connection, transaction, registered, added, state, before);
                 }
                 var close = DispatchIntentCodec.Read(next.Root, state.Total);
                 if (close is not null && previousClose is null) ExecutionCancellationRows.CompleteInside(connection, transaction, close);

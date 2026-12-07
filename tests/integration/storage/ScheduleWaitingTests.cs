@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -414,8 +414,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.Null(saved.JournalId); Assert.Equal(0, fixture.Base.Inbox.PendingCount);
         fixture.Source.Lease.Dispose();
         using var lease = InstanceLease.Acquire(fixture.Source.Instance, new());
-        var index = new StartupJournalRecovery(fixture.Source.Instance, new(), fixture.Source.Database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(fixture.Source.Instance, new(), fixture.Source.Database, lease, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var inbox = new ExecutionAdmissionInbox();
         var service = new ExecutionAdmissionService(fixture.Source.Instance, fixture.Source.Database, new(), lease,

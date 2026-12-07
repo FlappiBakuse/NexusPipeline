@@ -21,9 +21,7 @@ if (args is ["console-stop-fixture", var stopPid, var stopImage, var stopCreated
 if (args is ["list2"] && File.Exists(Path.Combine(AppContext.BaseDirectory, "emulator-command-fixture.json")))
     return await EmulatorCommandFixture.RunAsync();
 if (args is ["provider-device-probe", var deviceInput, var deviceReport]) return await DeviceReaderFixture.ProbeAsync(deviceInput, deviceReport);
-if (args is ["maintenance-successor-native", .. var successorArgs]) return await MaintenanceSuccessorFixture.RunAsync(successorArgs);
 if (args is ["control-bearer-seed", .. var controlSeedArgs]) return await BearerSeedFixture.RunAsync(controlSeedArgs);
-if (args is ["maintenance-startup-native", .. var maintenanceStartupArgs]) return await MaintenanceStartupFixture.RunAsync(maintenanceStartupArgs);
 if (args is ["preview-domain-owner", .. var previewDomainArgs]) return await PreviewOwnerFixture.RunAsync(previewDomainArgs);
 if (args is ["capture-window-fixture", .. var windowCaptureArgs]) return WindowCaptureFixture.Run(windowCaptureArgs);
 if (args is ["--window-capture-worker"]) return await PreviewCaptureGate.RunAsync();
@@ -69,12 +67,10 @@ if (args is ["native-engine-harness", .. var engineHarnessArgs]) return await Na
 if (args is ["configuration", .. var configurationArgs]) return await ConfigurationCrashFixture.RunAsync(configurationArgs);
 if (args is ["startup-journal", .. var startupArgs]) return await StartupJournalFixture.RunAsync(startupArgs);
 if (args is ["startup-recovery-owner", .. var recoveryOwnerArgs]) return await StartupJournalFixture.OwnRecoveryAsync(recoveryOwnerArgs);
-if (args is ["file-cleanup", .. var cleanupArgs]) return CleanupCrashFixture.Run(cleanupArgs);
 if (args is ["secret-preparation", .. var secretPrepareArgs]) return SecretCrashFixture.Run(secretPrepareArgs);
 if (args is ["secret-document", .. var secretDocumentArgs]) return DocumentCrashFixture.Run(secretDocumentArgs);
 if (args is ["manual-work", .. var manualWorkArgs]) return await ManualCrashFixture.RunAsync(manualWorkArgs);
 if (args is ["effect-gate", .. var gateArgs]) return EffectCrashFixture.Run(gateArgs);
-if (args is ["payload", .. var payloadArgs]) return PayloadCrashFixture.Run(payloadArgs);
 if (args is ["run-attempt", .. var attemptArgs]) return AttemptCrashFixture.Run(attemptArgs);
 if (args is ["desktop-exit", .. var exitArgs]) return await DesktopExitFixture.RunAsync(exitArgs);
 if (args is ["desktop-http", var address, var requestPath, var resultPath, var forgedPid, .. var desktopOptions] &&

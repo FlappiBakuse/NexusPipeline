@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -62,7 +61,7 @@ public sealed class StepWriterTests
         var original = Assert.Single(fixture.Scope.VerifyReadOnly().Steps);
         Assert.Throws<IOException>(() => new StepWriterScope(source.Instance, source.Database, new(), source.Lease, fixture.JournalId, fixture.StepId, "process", default, null));
         using var extra = new OwnedWorkerJob();
-        Assert.Throws<IOException>(() => new JournalWriterStore(source.Database).RegisterJob(fixture.JournalId, extra));
+        Assert.Throws<IOException>(() => new OperationWriterStore(source.Database).RegisterJob(fixture.JournalId, extra));
         var state = fixture.Scope.VerifyReadOnly();
         Assert.Equal(original, Assert.Single(state.Steps));
         AttemptWriterState.VerifySql(source.Database, state.Journal, state.Latest, state.Total, state.Attempt.ExecutionPlan.Sha256, state.Gate);

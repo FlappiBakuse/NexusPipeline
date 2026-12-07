@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -39,7 +38,7 @@ internal sealed class RunStopEvidence(RuntimeInstance instance, NexusStateDataba
             StepWritersEvidence.RequireConfigurationStopped(instance, database, contracts, item.Resource.JournalId, null);
             var physical = new OperationStateStore(instance, contracts).Read(item.Resource.JournalId);
             if (requireRestored && physical.Phase != JournalPhase.Committed) throw new IOException("configuration_run_restoration_required");
-            var observed = new JournalWriterStore(database).ObserveForCurrentExecutor(item.Resource.JournalId, null);
+            var observed = new OperationWriterStore(database).ObserveForCurrentExecutor(item.Resource.JournalId, null);
             if (!observed.IsComplete || observed.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
             if (noJobs)
             {

@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Sqlite;
 using Microsoft.Data.Sqlite;
 using System.Security.Principal;
 using NexusPipeline.Core.Execution;
@@ -8,9 +7,9 @@ using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Recovery;
 
-namespace NexusPipeline.Platform.Maintenance;
+namespace NexusPipeline.Platform.Storage.Sqlite;
 
-public sealed class JournalWriterStore(NexusStateDatabase database)
+public sealed class OperationWriterStore(NexusStateDatabase database)
 {
     public void RegisterJob(Guid journalId, OwnedWorkerJob job) => RegisterJob([journalId], job, null, null);
 
@@ -88,10 +87,6 @@ public sealed class JournalWriterStore(NexusStateDatabase database)
 
     public WriterStopObservation Observe(Guid journalId) => Observe(journalId, null);
 
-    internal Guid RequireCurrentExecutor(Guid journalId, ProcessIdentityLease? executor) =>
-        RequireCurrentWriter(journalId, requireNoWorkers: true, executor);
-    internal Guid RequireRegisteredExecutor(Guid journalId, ProcessIdentityLease? executor) =>
-        RequireCurrentWriter(journalId, requireNoWorkers: false, executor);
 
     internal static void RegisterAttemptJobInside(SqliteConnection connection, SqliteTransaction transaction,
         RegisteredJournal expected, StepWriterState step, AttemptWriterState? context, JournalDocument? before)
@@ -124,14 +119,7 @@ public sealed class JournalWriterStore(NexusStateDatabase database)
     internal WriterStopObservation ObserveForCurrentExecutor(Guid journalId, ProcessIdentityLease? identity)
     {
         using var timing = StartupProfile.Measure("writer.executor");
-        return Observe(journalId, null, RequireExecutor(identity), null, false);
-    }
-
-    internal WriterStopObservation ObserveWithExecutor(SqliteConnection connection, SqliteTransaction transaction,
-        Guid journalId, ProcessIdentityLease? identity)
-    {
-        using var timing = StartupProfile.Measure("writer.executor");
-        return ObserveInside(connection, transaction, journalId, null, RequireExecutor(identity), null, false);
+        return Observe(journalId, null, RequireExecutor(identity), false);
     }
 
     private ProcessIdentity RequireExecutor(ProcessIdentityLease? identity)
@@ -143,7 +131,7 @@ public sealed class JournalWriterStore(NexusStateDatabase database)
         return current.Process;
     }
 
-    private Guid RequireCurrentWriter(Guid journalId, bool requireNoWorkers, ProcessIdentityLease? executor)
+    internal Guid RequireRegisteredExecutor(Guid journalId, ProcessIdentityLease? executor)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var writer = JournalWriterRegistration.CurrentWriter;
@@ -152,9 +140,7 @@ public sealed class JournalWriterStore(NexusStateDatabase database)
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writers WHERE journal_id=$journal AND writer_id=$writer " +
-            "AND process_id=$pid AND created_file_time=$created AND image_path=$path AND image_sha256=$hash AND user_sid=$sid AND elevated=$elevated) " +
-            "AND ($noWorkers=0 OR NOT EXISTS(SELECT 1 FROM main.journal_writer_jobs WHERE journal_id=$journal AND writer_id=$writer));";
-        command.Parameters.AddWithValue("$noWorkers", requireNoWorkers);
+            "AND process_id=$pid AND created_file_time=$created AND image_path=$path AND image_sha256=$hash AND user_sid=$sid AND elevated=$elevated);";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         command.Parameters.AddWithValue("$writer", writer.WriterId.ToString("D"));
         command.Parameters.AddWithValue("$pid", writer.Process.ProcessId);
@@ -177,40 +163,29 @@ public sealed class JournalWriterStore(NexusStateDatabase database)
         return (long)command.ExecuteScalar()! == 1;
     }
 
-    internal WriterStopObservation Observe(Guid journalId, Guid? executingRecovery) => Observe(journalId, executingRecovery, null, null, false);
+    internal WriterStopObservation Observe(Guid journalId, Guid? executingRecovery) => Observe(journalId, executingRecovery, null, false);
 
     internal WriterStopObservation ObserveCreators(Guid journalId, Guid? executingRecovery) =>
-        Observe(journalId, executingRecovery, null, creatorsOnly: true, maintenanceActor: null);
-
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    internal bool AreOthersStopped(Maintenance.MaintenanceRegisteredActor actualActor, InstanceLease lease,
-        Guid journalId)
-    {
-        actualActor.RequireCurrent(lease);
-        var others = Observe(journalId, null, null, actualActor, false);
-        actualActor.RequireCurrent(lease);
-        return others is { IsComplete: true, State: WriterState.Stopped };
-    }
+        Observe(journalId, executingRecovery, null, creatorsOnly: true);
 
     private WriterStopObservation Observe(Guid journalId, Guid? executingRecovery, ProcessIdentity? executingProcess,
-        Maintenance.MaintenanceRegisteredActor? maintenanceActor, bool creatorsOnly)
+        bool creatorsOnly)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var result = ObserveInside(connection, transaction, journalId, executingRecovery, executingProcess, maintenanceActor, creatorsOnly);
+        var result = ObserveInside(connection, transaction, journalId, executingRecovery, executingProcess, creatorsOnly);
         transaction.Commit();
         return result;
     }
 
     private WriterStopObservation ObserveInside(SqliteConnection connection, SqliteTransaction transaction,
         Guid journalId, Guid? executingRecovery, ProcessIdentity? executingProcess,
-        Maintenance.MaintenanceRegisteredActor? maintenanceActor, bool creatorsOnly)
+        bool creatorsOnly)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        maintenanceActor?.RequireRegisteredInside(connection, transaction, journalId);
         command.CommandText = "SELECT writer_id,process_id,created_file_time,image_path,image_sha256,user_sid,elevated FROM main.journal_writers WHERE journal_id=$journal LIMIT 1025;";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         var writers = new List<JournalWriter>();
@@ -221,11 +196,6 @@ public sealed class JournalWriterStore(NexusStateDatabase database)
         var state = WriterState.Stopped;
         foreach (var writer in writers)
         {
-            if (maintenanceActor is not null && writer.WriterId == maintenanceActor.Writer.WriterId)
-            {
-                if (writer.Process != maintenanceActor.Writer.Process) return new(false, WriterState.Unknown);
-                continue;
-            }
             var observed = writer.WriterId == executingRecovery || writer.Process == executingProcess
                 ? WriterState.Stopped : WriterStopEvidence.ObserveProcess(writer.Process);
             if (observed == WriterState.Unknown) return new(false, WriterState.Unknown);

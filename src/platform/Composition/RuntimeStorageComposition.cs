@@ -4,7 +4,6 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Installation;
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
@@ -27,8 +26,7 @@ internal static class RuntimeStorageComposition
         {
             if (identity.Kind == "execution.start") ScheduleWaitingCapacity.RetireStart(connection, transaction, identity.OperationId);
         },
-        ExecutionCancellationRows.RequireDispatchOpen,
-        MaintenancePendingInventory.ActiveJournalIdsQuery));
+        ExecutionCancellationRows.RequireDispatchOpen));
 }
 
 internal static class RuntimeLeaseExtensions

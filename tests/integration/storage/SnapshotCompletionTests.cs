@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -220,7 +219,7 @@ internal sealed class SnapshotCompletionFixture : IDisposable
         var source = Run.Source;
         new PreparedRecoverySession(source.Instance, ParentId, new(), source.Database, () =>
         {
-            var observed = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(ParentId, null);
+            var observed = new OperationWriterStore(source.Database).ObserveForCurrentExecutor(ParentId, null);
             return new(source.Instance.InstanceId, ParentId, observed.IsComplete, observed.State);
         }, null).Quarantine("attempt_prepared_no_effect_unverified");
         Publish();

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
@@ -135,7 +134,7 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         fixture.Take(operation).Dispose();
         var recovery = new PreparedRecoverySession(source.Instance, accepted.JournalId, new(), source.Database, () =>
         {
-            var observed = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(accepted.JournalId, null);
+            var observed = new OperationWriterStore(source.Database).ObserveForCurrentExecutor(accepted.JournalId, null);
             return new(source.Instance.InstanceId, accepted.JournalId, observed.IsComplete, observed.State);
         }, null);
         Assert.Equal(NexusPipeline.Core.Configuration.JournalRecoveryResult.NotExecuted, new PreparedAttemptRecovery(recovery).Recover());

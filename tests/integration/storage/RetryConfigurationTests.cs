@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
@@ -138,7 +137,7 @@ public sealed class RetryConfigurationTests
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration);
         Assert.Contains(before, member => member.StartsWith("configuration.db:", StringComparison.Ordinal));
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
-            Path.Combine(fixture.Source.Root, "retry-configuration-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new(), null, null, null), null));
+            Path.Combine(fixture.Source.Root, "retry-configuration-diagnostic"), new DomainDatabaseInspection(fixture.Source.Instance, new()), null));
         Assert.Equal(damage == "previous-publication" ? "configuration_run_resource_cursor_unbound" : "configuration_run_baseline_unbound", error.Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration));
     }

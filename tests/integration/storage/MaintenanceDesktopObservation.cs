@@ -15,7 +15,7 @@ internal sealed record MaintenanceDesktopObservation(Process Process, ProcessIde
     internal static async Task<MaintenanceDesktopObservation> WaitAsync(MaintenanceBinaryFixture fixture, int hostPid,
         bool requireSettingsRoute, CancellationToken cancellation)
     {
-        var image = Path.Combine(fixture.Plan.TargetPath, "resources", "desktop", "NexusPipeline.Desktop.exe");
+        var image = Path.Combine(fixture.Target, "resources", "desktop", "NexusPipeline.Desktop.exe");
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();

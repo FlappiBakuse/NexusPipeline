@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -215,7 +214,7 @@ public sealed class RetryRuntimeTests
         });
         var before = RuntimeFingerprint.CaptureDatabaseFiles(fixture.Source.Database.DatabasePath, DatabaseDomain.All);
         var rejected = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
-            Path.Combine(fixture.Source.Root, "retry-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new(), null, null, null), fixture.Source.Lease));
+            Path.Combine(fixture.Source.Root, "retry-diagnostic"), new DomainDatabaseInspection(fixture.Source.Instance, new()), fixture.Source.Lease));
         Assert.Equal("execution_retry_source_unbound", rejected.Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(fixture.Source.Database.DatabasePath, DatabaseDomain.All));
         Assert.Equal(first, new AttemptReceiptStore(fixture.Source.Database).Read(first.Facts.AttemptId));

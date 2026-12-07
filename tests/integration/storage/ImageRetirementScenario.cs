@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
@@ -39,7 +38,7 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             new ExecutionRecordProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
                 new(fixture.Source.Instance, fixture.Source.Database, new())).OnCommitted(receipt);
-            var observed = new JournalWriterStore(fixture.Source.Database).ObserveForCurrentExecutor(receipt.JournalId, null);
+            var observed = new OperationWriterStore(fixture.Source.Database).ObserveForCurrentExecutor(receipt.JournalId, null);
             Assert.True(observed.IsComplete); Assert.Equal(WriterState.Stopped, observed.State);
             await action(new(fixture, receipt));
         });

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Storage;
@@ -159,7 +158,7 @@ public sealed class ExecutionSequentialTests
         var result = new EnteredAttemptRecovery(new EnteredRecoverySession(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
             fixture.ParentId, () =>
             {
-                var observed = new JournalWriterStore(fixture.Source.Database).ObserveForCurrentExecutor(fixture.ParentId, null);
+                var observed = new OperationWriterStore(fixture.Source.Database).ObserveForCurrentExecutor(fixture.ParentId, null);
                 return new(fixture.Source.Instance.InstanceId, fixture.ParentId, observed.IsComplete, observed.State);
             })).Recover(false);
         var recovered = fixture.State;

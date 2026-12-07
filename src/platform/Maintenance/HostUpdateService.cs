@@ -77,40 +77,35 @@ internal sealed class HostUpdateService : IAsyncDisposable
     {
         _lease.RequireReal();
         RequireAvailable();
-        var identity = UpdateRequestIdentity.Create(request);
+        var identity = UpdateOperations.Identity(request);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _stopping.Token);
         await _serial.WaitAsync(linked.Token);
         try
         {
             RequireAvailable();
-            var pending = new MaintenancePendingStore(_instance, _database, _lease, _resources, _contracts, _roots, _verifier);
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
-            using (var transaction = DatabaseConnections.BeginRead(connection))
-            {
-                if (OperationRows.ReadExisting(connection, transaction, identity) is not null)
-                {
-                    var row = MaintenanceOperationRows.ReadOwned(connection, transaction, request.OperationId, request.Subject)
-                        ?? throw new IOException("maintenance_operation_unbound");
-                    var result = pending.Snapshot(row); transaction.Commit(); return result;
-                }
-                transaction.Commit();
-            }
-            using var root = _resources.TryAcquire(request.OperationId, PreparedHostUpdate.PreparationClaims).Lease
+            var operations = new UpdateOperations(_database);
+            if (operations.Existing(identity) is { } existing) return existing;
+            using var root = _resources.TryAcquire(request.OperationId, UpdateFeedStore.ReadClaims).Lease
                 ?? throw new IOException("maintenance_preparation_unavailable");
-            var artifact = _feeds!.RequireRelease(root, request.Feed, request.HostVersion).Release.Artifact;
-            if (request.OperationId == Guid.Empty || artifact.SizeBytes is < 1 or > 1073741824 ||
-                artifact.Sha256.Length != 64 || artifact.Sha256.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
-                throw new IOException("maintenance_download_staging_unbound");
+            var accepted = _feeds!.RequireRelease(root, request.Feed, request.HostVersion);
+            var artifact = accepted.Release.Artifact;
             using var download = await OwnedDownloadStaging.Receive(_instance, _lease, _resources,
                 "host-update-" + request.OperationId.ToString("N"), artifact.SizeBytes, artifact.Sha256,
                 "maintenance_download_staging_unbound", "maintenance_download_cleanup_pending",
                 (destination, token) => _transport!.Artifact(artifact, destination, token, received), linked.Token);
-            using var candidate = VerifiedUpdateCandidate.Prepare(_instance, _feeds, root, request.Feed,
-                request.HostVersion, _contracts, linked.Token);
-            using var prepared = PreparedHostUpdate.Prepare(_instance, _lease, _database, _resources, root, request,
-                candidate, _roots, _contracts, linked.Token);
-            linked.Token.ThrowIfCancellationRequested();
-            return pending.Accept(prepared, DateTimeOffset.UtcNow);
+            using var input = download.OpenRead();
+            var update = HostPayloadExchange.Stage(_instance, _roots.HostPayloadRoot, _contracts, _verifier!.PayloadProfile,
+                request, accepted.Feed, accepted.Release, input, linked.Token);
+            try
+            {
+                linked.Token.ThrowIfCancellationRequested();
+                return operations.Accept(identity, update);
+            }
+            catch
+            {
+                HostPayloadExchange.Discard(_roots.HostPayloadRoot, update);
+                throw;
+            }
         }
         finally { _serial.Release(); }
     }

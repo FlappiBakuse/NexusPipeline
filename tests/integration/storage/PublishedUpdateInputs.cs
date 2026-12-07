@@ -96,8 +96,7 @@ internal sealed class PublishedUpdateInputs : IDisposable
         VerifyPayload(target);
     }
 
-    internal FrozenPayloadApply BindOwnedCandidate(RuntimeInstance instance, NexusStateDatabase database, FrozenPayloadApply plan, string candidate,
-        HostUpdateTiming timing, bool desktop)
+    internal UpdateSourceSeed.SignedSource BindOwnedCandidate(RuntimeInstance instance, NexusStateDatabase database, string candidate)
     {
         var readme = Path.Combine(candidate, "README.md");
         File.WriteAllText(readme, "Controlled installed maintenance target");
@@ -109,8 +108,7 @@ internal sealed class PublishedUpdateInputs : IDisposable
         File.WriteAllBytes(path, bytes);
         var archive = Path.Combine(Path.GetDirectoryName(candidate)!, "owned-derived-update.zip");
         ApplicationPayloadSeed.Archive(candidate, archive, bytes);
-        return UpdateSourceSeed.BindArchive(instance, database, plan, candidate, archive, bytes, UpdateSourceSeed.StoreBinding(),
-            "0.18.0", "test", timing, new(desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Headless, desktop, desktop ? "/settings" : "/"));
+        return UpdateSourceSeed.Register(instance, database, archive, bytes, UpdateSourceSeed.StoreBinding(), "0.18.0");
     }
 
     internal void ExtractCandidate(string target)
@@ -130,16 +128,18 @@ internal sealed class PublishedUpdateInputs : IDisposable
         }
     }
 
-    internal FrozenPayloadApply Bind(RuntimeInstance instance, NexusStateDatabase database, FrozenPayloadApply plan, string candidate,
-        HostUpdateTiming timing, bool desktop)
+    internal UpdateSourceSeed.SignedSource Bind(RuntimeInstance instance, NexusStateDatabase database, string candidate)
     {
-        Assert.Empty(_derived);
         var bytes = File.ReadAllBytes(Path.Combine(candidate, ApplicationTree.ManifestPath));
         using var manifest = JsonDocument.Parse(bytes);
         Assert.Equal(1, manifest.RootElement.GetProperty("schemaVersion").GetInt32());
-        return UpdateSourceSeed.BindArchive(instance, database, plan, candidate, _archive, bytes,
-            UpdateSourceSeed.StoreBinding(), "0.18.0", "test", timing,
-            new(desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Headless, desktop, desktop ? "/settings" : "/"));
+        var archive = _archive;
+        if (_derived.Count != 0)
+        {
+            archive = Path.Combine(Path.GetDirectoryName(candidate)!, "derived-update.zip");
+            ApplicationPayloadSeed.Archive(candidate, archive, bytes);
+        }
+        return UpdateSourceSeed.Register(instance, database, archive, bytes, UpdateSourceSeed.StoreBinding(), "0.18.0");
     }
 
     internal void VerifyPayload(string root, bool derived = true)

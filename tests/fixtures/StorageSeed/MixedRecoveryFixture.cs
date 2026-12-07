@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
@@ -17,7 +16,7 @@ namespace NexusPipeline.StorageTests;
 
 internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadApplyRoots Roots, OperationRecoveryStore Registry)
 {
-    internal static MixedRecoveryFixture Create(bool unknownLast)
+    internal static MixedRecoveryFixture Create()
     {
         var attempt = AttemptTestFixture.Create();
         attempt = attempt with { Plan = attempt.Plan with { JournalId = Id(4).ToString("D") } };
@@ -26,18 +25,14 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         var fixture = new MixedRecoveryFixture(attempt, roots, new(attempt.Database));
         fixture.Configuration(JournalKind.ConfigExchange, 1);
         fixture.Configuration(JournalKind.ConfigEdit, 2);
-        fixture.Cleanup();
         attempt.Accept();
-        fixture.Update(unknownLast);
         return fixture;
     }
 
     internal IReadOnlyList<IJournalRecoveryHandler> Handlers() => [
         new ConfigurationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, JournalKind.ConfigExchange, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null),
         new ConfigurationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, JournalKind.ConfigEdit, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null),
-        new CleanupRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), payloadRoots: Roots, observer: null, executionLease: null, recoveryOwnership: null),
         new PreparedRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null),
-        new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.UpdateApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null, null, null),
     ];
 
     private void Configuration(JournalKind kind, int ordinal)
@@ -54,42 +49,6 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         Registry.AcceptPrepared(new(plan.OperationId, "fixture", prepared.Reference.Sha256, "fixture.configuration"), registered,
             [new(plan.JournalId, "install-candidate", FileEffectAction.InstallCandidate, FileEffectState.Pending, prepared.Reference.Sha256, null)], DateTimeOffset.UtcNow, null);
         Initial(registered);
-    }
-
-    private void Cleanup()
-    {
-        var source = Path.Combine(Attempt.Root, "unused-content");
-        File.WriteAllBytes(source, [222, 111]);
-        var snapshot = new FileTreeScanner(SnapshotBudget.Default).Capture(source, default);
-        var blob = Attempt.Source.Blobs.PersistContent(source, snapshot.Entries.Single(), default);
-        var plan = new CleanupPlanCodec(Attempt.Instance, new(), Attempt.Source.Blobs, null, null).Capture(Guid.NewGuid(), Id(3), [blob]);
-        new FileCleanupAcceptance(Attempt.Instance, new(), Attempt.Database, null, null).Accept(
-            new(plan.OperationId, "fixture", new string('c', 64), "fixture.cleanup"), plan, DateTimeOffset.UtcNow);
-    }
-
-    private void Update(bool unknown)
-    {
-        var target = Roots.HostPayloadRoot;
-        Directory.CreateDirectory(target);
-        File.WriteAllBytes(Path.Combine(target, "payload.bin"), [30, 5]);
-        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Attempt.Source.Blobs);
-        var before = archive.Capture(target, default);
-        var plan = new FrozenPayloadApply(Attempt.Instance.InstanceId, Guid.NewGuid(), Id(5), JournalKind.UpdateApply,
-            PayloadAction.Upgrade, null, target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), before, before,
-            ["maintenance:host-payload"]);
-        plan = UpdateSourceSeed.Bind(Attempt.Instance, Attempt.Database, plan, Path.Combine(Attempt.Root, "host-update-candidate"));
-        if (unknown)
-        {
-            var reference = Attempt.Source.Blobs.PersistPlan("""{"version":19}"""u8.ToArray());
-            var registered = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1,
-                reference.RelativePath, reference.Sha256, plan.ResourceKeys);
-            Registry.AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "fixture.payload"), registered,
-                [], DateTimeOffset.UtcNow, null);
-            Initial(registered);
-            return;
-        }
-        new PayloadApplyAcceptance(Attempt.Instance, new(), Attempt.Database, Roots, null).Accept(
-            new(plan.OperationId, "fixture", new string('d', 64), "fixture.payload"), plan, DateTimeOffset.UtcNow);
     }
 
     private void Initial(RegisteredJournal journal)

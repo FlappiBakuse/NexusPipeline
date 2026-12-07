@@ -1,7 +1,6 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Execution;
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -36,7 +35,7 @@ public sealed class RecordRetirementTests
         source.Lease.Dispose();
         using var reopened = InstanceLease.Acquire(source.Instance, new());
         var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "retirement-reopen"),
-            new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
+            new DomainDatabaseInspection(source.Instance, new()), null);
         var saved = new LogCatalogReader(source.Instance, database).ReadPage(new(run, fixture.Receipt.Facts.AttemptId, -1, 50));
         Assert.Equal(after, saved.Items.ToArray());
     }

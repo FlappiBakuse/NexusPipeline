@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -50,7 +49,7 @@ public sealed class InterfacePreferenceTests
         using var reopenedLease = InstanceLease.Acquire(source.Instance, new());
         Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease).InstanceId);
         Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-reopen"),
-            new JournalStartupAdmission(source.Instance, new(), null, null, null), reopenedLease).InstanceId);
+            new DomainDatabaseInspection(source.Instance, new()), reopenedLease).InstanceId);
         var reopened = new InterfacePreferences(reopenedLease, fixture.Resources);
         AssertSnapshot(next, reopened.Read());
         Assert.Equal(savedBytes, File.ReadAllBytes(path));

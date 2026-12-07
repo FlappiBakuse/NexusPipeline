@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -45,7 +44,7 @@ internal static class InitialLogLease
                     registered.PlanDigest != item.Plan.Sha256 || registered.OperationId != child.OperationId) throw Invalid();
                 var bound = ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database, null, false);
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                var observed = new JournalWriterStore(database).ObserveForCurrentExecutor(child.JournalId, null);
+                var observed = new OperationWriterStore(database).ObserveForCurrentExecutor(child.JournalId, null);
                 if (!observed.IsComplete || observed.State != WriterState.Stopped) throw Invalid();
                 if (bound.Prepared is not { } prepared)
                 {

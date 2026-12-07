@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -144,8 +144,7 @@ public sealed class InstallerOwnedTests
             if (!initialized) return;
             using var lease = InstanceLease.Acquire(Runtime, new());
             var database = NexusStateDatabase.OpenCurrent(Runtime, lease);
-            _ = new StartupJournalRecovery(Runtime, new(), database,
-                new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions")), null).Recover(lease);
+            _ = RuntimeOperationRecovery.Recover(Runtime, new(), database, lease, new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions")));
             File.WriteAllBytes(Path.Combine(Runtime.RuntimeRoot, "user-data.bin"), "Keep owned accounts and configuration"u8.ToArray());
         }
 

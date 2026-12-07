@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
@@ -138,7 +138,7 @@ public sealed class SettingsStartupTests
         var path = fixture.Database.DatabasePath;
         var before = File.ReadAllBytes(path);
         Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-            System.IO.Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
+            System.IO.Path.Combine(fixture.Root, "diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null)).Message);
         Assert.Equal(before, File.ReadAllBytes(path));
         Assert.Equal(result.StartupEffect, fixture.Service.Read().StartupEffect);
         Assert.Equal(task, PhysicalObjectIdentity.Read(fixture.Effects.Path));
@@ -194,7 +194,7 @@ public sealed class SettingsStartupTests
             Instance = new InstanceRoot(new()).OpenOrCreate(System.IO.Path.Combine(Root, "runtime"));
             Database = NexusStateDatabase.CreateFresh(Instance, null);
             Lease = InstanceLease.Acquire(Instance, new());
-            Index = new StartupJournalRecovery(Instance, new(), Database, new(Root, System.IO.Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
+            Index = RuntimeOperationRecovery.Recover(Instance, new(), Database, Lease, new(Root, System.IO.Path.Combine(Instance.RuntimeRoot, "extensions")));
             Lifecycle = new(Index, TimeProvider.System);
             Resources = new(Lifecycle);
             Effects = new(System.IO.Path.Combine(Root, "controlled-task.xml"));

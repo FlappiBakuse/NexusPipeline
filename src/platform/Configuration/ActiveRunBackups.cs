@@ -7,6 +7,15 @@ namespace NexusPipeline.Platform.Configuration;
 
 internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease lease)
 {
+    internal static bool HasIncomplete(RuntimeInstance instance, InstanceLease lease)
+    {
+        lease.VerifyHeld(instance);
+        using var connection = lease.OpenState().Open();
+        using var incomplete = DatabaseConnections.Command(connection, null,
+            "SELECT 1 FROM active_backups WHERE backup_complete=0 LIMIT 1;");
+        return incomplete.ExecuteScalar() is not null;
+    }
+
     private readonly RuntimeLayout _layout = new(instance);
     private NexusStateDatabase State => lease.OpenState();
 

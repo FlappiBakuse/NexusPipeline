@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -55,9 +55,8 @@ public sealed class HooksRecoveryTests
         var backupBytes = File.ReadAllBytes(backup); var backupIdentity = PhysicalObjectIdentity.Read(backup);
         var installed = File.ReadAllBytes(source.Configuration); var installedIdentity = PhysicalObjectIdentity.Read(source.Configuration);
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new(), null, null, null), lease);
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            new DomainDatabaseInspection(instance, new()), lease);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         Assert.Equal(installed, File.ReadAllBytes(source.Configuration));
         Assert.Equal(installedIdentity, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.Equal(backupBytes, File.ReadAllBytes(backup)); Assert.Equal(backupIdentity, PhysicalObjectIdentity.Read(backup));
@@ -105,9 +104,8 @@ public sealed class HooksRecoveryTests
 
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var state = AttemptWriterState.Read(instance, database, new(), parent);

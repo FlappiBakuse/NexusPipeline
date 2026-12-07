@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -80,7 +79,7 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         if (physical.Kind != JournalKind.ConfigEdit && !run || physical.Phase != JournalPhase.Applied ||
             !run && prepared.Plan.OperationId != closure.OperationId)
             throw new IOException("configuration_edit_output_phase_invalid");
-        var writers = new JournalWriterStore(database).ObserveForCurrentExecutor(journalId, null);
+        var writers = new OperationWriterStore(database).ObserveForCurrentExecutor(journalId, null);
         if (!writers.IsComplete || writers.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
         if (binding.Document["participants"]!.AsArray().Count == 2) return prepared.Plan.Candidate.Snapshot;
         if (!recovering) new ActiveRunBackups(instance, lease).RequireStoppedScene(journalId, prepared.Plan.TargetPath);

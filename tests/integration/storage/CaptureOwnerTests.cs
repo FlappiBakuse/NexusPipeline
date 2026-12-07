@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -63,7 +63,7 @@ public sealed class CaptureOwnerTests
             var installed = File.ReadAllBytes(source.Configuration);
             var identity = PhysicalObjectIdentity.Read(source.Configuration);
             var refusal = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-                Path.Combine(source.Root, "capture-restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null));
+                Path.Combine(source.Root, "capture-restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", refusal.Message);
             var unchanged = AttemptWriterState.Read(instance, source.Database, new(), fixture.Parent);
             Assert.Equal(before.Latest.Export(), unchanged.Latest.Export());
@@ -78,9 +78,8 @@ public sealed class CaptureOwnerTests
             return;
         }
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "capture-restart-diagnostics"),
-            new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            new DomainDatabaseInspection(instance, new()), null);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var completion = new RecoveryCompletionService(instance, database, new(), lease, resources, index);
         completion.ReconcilePending();

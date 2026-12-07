@@ -10,7 +10,6 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Maintenance;
 
 namespace NexusPipeline.Platform.Configuration;
 
@@ -226,7 +225,7 @@ internal sealed class SnapshotCompletionEvidence(RuntimeInstance instance, Nexus
     public void VerifyAll(IReadOnlyList<RegisteredJournal> registered)
     {
         if (admissionRoots is null) new OperationStateRecoveryEvidence(instance, new(instance, contracts), database).VerifyAll(registered);
-        else new AdmissionPublicationEvidence(instance, database, contracts, admissionRoots, default).VerifyAll(registered);
+        else new AdmissionPublicationEvidence(instance, database, contracts).VerifyAll(registered);
     }
 
     public void VerifyRecognizedAll(IReadOnlyList<RegisteredJournal> registered)

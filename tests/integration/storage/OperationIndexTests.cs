@@ -46,7 +46,7 @@ public sealed class OperationIndexTests
         Assert.Equal("execution_cancel_operation_unbound", Assert.Throws<IOException>(() =>
             ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction, default)).Message);
         Assert.Equal("execution_cancel_operation_unbound", Assert.Throws<IOException>(() =>
-            NexusPipeline.Platform.Execution.ExecutionCancellationStore.VerifyInventory(instance, database, new(), 128)).Message);
+            NexusPipeline.Platform.Execution.ExecutionCancellationStore.VerifyTargets(database)).Message);
     }
 
     private static RuntimeInstance CreateInstance() => new InstanceRoot(new()).OpenOrCreate(Path.Combine(

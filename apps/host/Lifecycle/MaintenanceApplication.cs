@@ -1,176 +1,246 @@
-using NexusPipeline.Core.Configuration;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.Versioning;
+using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Recovery;
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
-using System.Runtime.Versioning;
 
 namespace NexusPipeline.Host.Lifecycle;
-
-[SupportedOSPlatform("windows")]
-internal static class RestoredHostStart
-{
-    internal static async Task<int> RunAsync(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        PayloadApplyRoots roots, UpdateFeedVerifier verifier, InstanceLease lease,
-        HelperBootstrapConnection parent, MaintenanceEntryArguments options, MaintenanceStartupBinding binding)
-    {
-        lease.VerifyHeld(instance);
-        using var inputs = MaintenanceStartupInputs.Hold(instance, database, contracts, roots, verifier, binding, CancellationToken.None);
-        if (inputs.Restored is not { } restored) throw new IOException("maintenance_original_not_restored");
-        parent.Actor.RequireRestoredBound(inputs);
-        using var startup = new MaintenanceStartupServer(binding);
-        using var successor = new MaintenanceStartupJob(parent.Origin, _ => { });
-        // The restored Host validates its complete payload before connecting and preparing its receipt.
-        using var preparation = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        var entry = PhysicalPathPolicy.NormalizeWithoutLinks(restored.OriginalHost.ImagePath);
-        var next = options with { PipeName = startup.PipeName, JobName = successor.Name };
-        OwnedWorkerIdentity? root = null;
-        try
-        {
-            root = successor.Start(entry, next.ToArguments("maintenance-start"), Path.GetPathRoot(entry)!,
-                instance.InstanceId, options.HandoffId,
-                actual => parent.Actor.RegisterRestoredSuspended(inputs, database, lease, successor, actual), role: MaintenanceStartupRole.HostRoot, output: null);
-            lease.Dispose();
-            var identity = new ProcessIdentity(root.ProcessId, root.CreatedAtUtc, root.ImagePath, root.ImageSha256, root.UserSid, root.IsElevated);
-            var reply = await startup.ReceivePreparedAsync(successor, identity, parent.Actor, preparation.Token, inputs);
-            using var verification = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            using var receipt = new StartupReceiptStore(instance, database, contracts, roots, verifier)
-                .ReadPrepared(startup.Challenge, reply, identity, successor.Name, verification.Token);
-            await startup.ReleasePreparedAsync(successor, reply, receipt, database, verification.Token);
-            return 0;
-        }
-        catch
-        {
-            if (root is not null && !await successor.StopAsync(TimeSpan.FromSeconds(10)))
-                throw new IOException("maintenance_restored_host_stop_pending");
-            throw;
-        }
-    }
-}
 
 [SupportedOSPlatform("windows")]
 internal static class MaintenanceApplication
 {
     internal static async Task<int> RunAsync(string[] args)
     {
-        InstanceLease? lease = null;
-        RuntimeInstance? observedInstance = null;
-        var operationId = Guid.Empty;
-        var failureExit = 1;
+        RuntimeInstance? instance = null;
+        var operation = Guid.Empty;
+        var failure = 11;
         try
         {
-            var options = MaintenanceEntryArguments.Parse(args, "maintenance-apply");
-            var trust = UpdateReleaseTrust.Configured() ?? throw new IOException("maintenance_release_trust_unavailable");
-            var contracts = new ContractReader(); var verifier = new UpdateFeedVerifier(contracts, trust.Policy);
-            var instance = new InstanceRoot(contracts).OpenExisting(options.RuntimeRoot);
-            observedInstance = instance; operationId = options.OperationId;
-            MaintenanceDiagnostic.Record(instance, operationId, "helper", "opened", null, null, default);
-            var roots = new PayloadApplyRoots(options.InstalledRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
-            var observed = NexusStateDatabase.ObserveMaintenancePeer(instance);
-            failureExit = 11;
-            using var initial = MaintenanceBootstrapPayload.OpenExisting(instance, observed, contracts, roots, verifier,
-                options.OperationId, options.HandoffId, CancellationToken.None);
-            using var bootstrapDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            failureExit = 12;
-            using var parent = await HelperBootstrapConnection.ConnectAsync(initial, options.PipeName, options.JobName, bootstrapDeadline.Token);
-            MaintenanceDiagnostic.Record(instance, operationId, "helper", "parent-bound", null, null, default);
-            try
-            {
-                failureExit = 13;
-                await parent.AwaitParentAsync(bootstrapDeadline.Token);
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", "parent-stopped", null, null, default);
-                lease = InstanceLease.Acquire(instance, contracts);
-                var binding = MaintenanceHelperFrames.Binding(initial.Inputs);
-                failureExit = 14;
-                using var effectDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-                var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(instance.RuntimeRoot, "diagnostics", "maintenance-inspection"),
-                    new MaintenanceDatabaseAdmission(instance, contracts, roots, trust, binding, JournalPhase.Prepared,
-                        parent.Actor.RequireNativeBound,
-                        (connection, transaction) => parent.Actor.RequireRegisteredInside(connection, transaction, binding.JournalId)), lease);
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", "database-admitted", null, null, default);
-                using var payload = MaintenanceBootstrapPayload.OpenExisting(instance, database, contracts, roots, verifier,
-                    options.OperationId, options.HandoffId, effectDeadline.Token);
-                var effects = MaintenanceEffectSession.Prepare(payload.Inputs, parent.Actor, lease);
-                failureExit = 15;
-                try { _ = effects.Apply(effectDeadline.Token, null); }
-                catch (MaintenanceApplyException failure)
-                {
-                    var restored = new MaintenancePayloadRestoration(instance, database, contracts, roots, lease,
-                        new(database), verifier, null).RecoverFailedApply(failure.Failure);
-                    if (restored != JournalRecoveryResult.Completed) throw;
-                    return await RestoredHostStart.RunAsync(instance, database, contracts, roots, verifier, lease, parent, options, binding);
-                }
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", "payload-applied", null, null, default);
-                failureExit = 16;
-                var startupLease = lease;
-                lease = null;
-                return await StartCandidateAsync(payload.Inputs, effects, parent, options, startupLease, verifier);
-            }
-            catch (Exception error)
-            {
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", failureExit.ToString(System.Globalization.CultureInfo.InvariantCulture), error, null, default);
-                throw;
-            }
-        }
-        catch (Exception error) when (error is IOException or ArgumentException or System.Text.Json.JsonException or
-            System.ComponentModel.Win32Exception or UnauthorizedAccessException or OperationCanceledException or InvalidOperationException)
-        {
-            MaintenanceDiagnostic.Record(observedInstance, operationId, "helper", failureExit.ToString(System.Globalization.CultureInfo.InvariantCulture), error, null, default);
-            Console.Error.WriteLine("maintenance_handoff_rejected");
-            return failureExit;
-        }
-        finally { lease?.Dispose(); }
-    }
+            var entry = MaintenanceEntry.Parse(args, "maintenance-apply");
+            operation = entry.OperationId;
+            var contracts = new ContractReader();
+            instance = new InstanceRoot(contracts).OpenExisting(entry.RuntimeRoot);
+            var observed = new UpdateOperations(NexusStateDatabase.ObserveMaintenancePeer(instance));
+            var update = entry.RequireOperation(observed, HostUpdateState.Starting);
+            var helper = PathGuard.Resolve(HostPayloadExchange.WorkerDirectory(entry.InstalledRoot, update), ApplicationTree.HostEntry);
+            if (!MaintenanceEntry.SamePath(PhysicalPathPolicy.RuntimeProcessPath(), helper)) throw MaintenanceEntry.Invalid();
 
-    private static async Task<int> StartCandidateAsync(MaintenanceHandoffInputs inputs, MaintenanceEffectSession effects,
-        HelperBootstrapConnection parent, MaintenanceEntryArguments options, InstanceLease lease, UpdateFeedVerifier verifier)
-    {
-        InstanceLease? activeLease = lease;
-        try
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            using var startup = new MaintenanceStartupServer(MaintenanceHelperFrames.Binding(inputs));
-            using var candidate = new MaintenanceStartupJob(parent.Origin, _ => { });
-            var entry = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(inputs.Plan.TargetPath, inputs.Manifest.HostEntry));
-            var next = options with { PipeName = startup.PipeName, JobName = candidate.Name };
-            OwnedWorkerIdentity? root = null;
-            try
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            using var pipe = entry.Connect();
+            failure = 12;
+            await pipe.ConnectAsync(deadline.Token);
+            using var parent = MaintenanceEntry.BindPeer(UpdateWindowPipe.ServerProcess(pipe),
+                PathGuard.Resolve(entry.InstalledRoot, ApplicationTree.HostEntry));
+            await MaintenanceEntry.SignalAsync(pipe, deadline.Token);
+            await MaintenanceEntry.ExpectSignalAsync(pipe, deadline.Token);
+            failure = 13;
+            await parent.WaitForExitAsync(deadline.Token);
+            parent.Dispose();
+            pipe.Dispose();
+
+            failure = 14;
+            using var lease = InstanceLease.Acquire(instance, contracts);
+            var database = lease.OpenState();
+            var operations = new UpdateOperations(database);
+            update = entry.RequireOperation(operations, HostUpdateState.Starting);
+            if (HostPayloadExchange.HostDisplaced(entry.InstalledRoot, update))
             {
-                var heldLease = activeLease;
-                root = candidate.Start(entry, next.ToArguments("maintenance-start"), Path.GetPathRoot(entry)!,
-                    inputs.Instance.InstanceId, options.HandoffId,
-                    actual => parent.Actor.RegisterCandidateSuspended(inputs, heldLease, candidate, actual),
-                    role: MaintenanceStartupRole.HostRoot, output: null);
-                activeLease.Dispose(); activeLease = null;
-                var reply = await startup.ReceivePreparedAsync(candidate, Identity(root), parent.Actor, deadline.Token, null);
-                MaintenanceDiagnostic.Record(inputs.Instance, options.OperationId, "helper", "candidate-prepared", null, null, default);
-                using var verification = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-                using var receipt = new StartupReceiptStore(inputs.Instance, inputs.Database, inputs.Contracts,
-                    new(inputs.Plan.TargetPath, Path.Combine(inputs.Instance.RuntimeRoot, "extensions")), verifier)
-                    .ReadPrepared(startup.Challenge, reply, Identity(root), candidate.Name, verification.Token);
-                await startup.ReleasePreparedAsync(candidate, reply, receipt, inputs.Database, verification.Token);
-                MaintenanceDiagnostic.Record(inputs.Instance, options.OperationId, "helper", "candidate-released", null, null, default);
+                HostPayloadExchange.RollBack(instance, entry.InstalledRoot, operations, operation, update);
+                await StartSuccessorAsync(entry, lease, static () => { });
                 return 0;
             }
-            catch
+            var published = false;
+            try
             {
-                if (root is null || !await candidate.StopAsync(TimeSpan.FromSeconds(10))) throw;
-                startup.Dispose();
-                activeLease ??= InstanceLease.Acquire(inputs.Instance, inputs.Contracts);
-                var failure = effects.FailStoppedStartup(activeLease, candidate, root);
-                var roots = new PayloadApplyRoots(inputs.Plan.TargetPath, Path.Combine(inputs.Instance.RuntimeRoot, "extensions"));
-                var restored = new MaintenancePayloadRestoration(inputs.Instance, inputs.Database, inputs.Contracts, roots,
-                    activeLease, new(inputs.Database), verifier, null).RecoverFailedApply(failure);
-                if (restored != JournalRecoveryResult.Completed) throw;
-                return await RestoredHostStart.RunAsync(inputs.Instance, inputs.Database, inputs.Contracts, roots,
-                    verifier, activeLease, parent, options, MaintenanceHelperFrames.Binding(inputs));
+                failure = 15;
+                var trust = UpdateReleaseTrust.Configured() ?? throw MaintenanceEntry.Invalid();
+                var verifier = new UpdateFeedVerifier(contracts, trust.Policy);
+                HostPayloadExchange.Apply(instance, entry.InstalledRoot, contracts, database, verifier, update);
+                failure = 16;
+                await StartSuccessorAsync(entry, lease, () =>
+                {
+                    HostPayloadExchange.Publish(entry.InstalledRoot, update);
+                    operations.Change(operation, update, update with { State = HostUpdateState.Completed, Outcome = HostUpdateOutcome.Updated });
+                    published = true;
+                });
+                return 0;
+            }
+            catch (Exception error) when (!published && UpdateWindowPipe.IsFailure(error))
+            {
+                MaintenanceDiagnostic.Record(instance, operation, "helper", "rollback", error, null, failure);
+                HostPayloadExchange.RollBack(instance, entry.InstalledRoot, operations, operation, update);
+                await StartSuccessorAsync(entry, lease, static () => { });
+                return 0;
             }
         }
-        finally { activeLease?.Dispose(); }
+        catch (Exception error) when (UpdateWindowPipe.IsFailure(error) || error is System.Security.Cryptography.CryptographicException)
+        {
+            MaintenanceDiagnostic.Record(instance, operation, "helper", "failed", error, null, failure);
+            Console.Error.WriteLine(UpdateWindowPipe.Reason(error));
+            return failure;
+        }
     }
 
-    private static ProcessIdentity Identity(OwnedWorkerIdentity value) => new(value.ProcessId, value.CreatedAtUtc,
-        value.ImagePath, value.ImageSha256, value.UserSid, value.IsElevated);
+    internal static async Task<Process> LaunchWorkerAsync(RuntimeInstance instance, string root, Guid operation,
+        StagedHostUpdate update, bool recovering, CancellationToken cancellation)
+    {
+        var oldHost = PathGuard.Resolve(root, ApplicationTree.HostEntry);
+        if (!MaintenanceEntry.SamePath(PhysicalPathPolicy.RuntimeProcessPath(), oldHost)) throw MaintenanceEntry.Invalid();
+        var worker = HostPayloadExchange.WorkerDirectory(root, update);
+        if (recovering && Directory.Exists(worker)) OwnedDirectoryTree.DeleteDirectory(worker);
+        var helper = PathGuard.Resolve(worker, ApplicationTree.HostEntry);
+        ExclusiveDirectory.Create(worker);
+        using (var output = new FileStream(helper, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var input = File.OpenRead(oldHost))
+            await input.CopyToAsync(output, cancellation);
+        using var image = ProcessIdentityLease.HoldImage(helper);
+        var entry = new MaintenanceEntry(instance.RuntimeRoot, root, operation, update.HandoffId!.Value, MaintenanceEntry.NewPipeName());
+        using var pipe = entry.Listen();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        var child = entry.Start(helper, "maintenance-apply");
+        try
+        {
+            await MaintenanceEntry.AwaitPeerAsync(pipe, child, helper, deadline.Token);
+            await MaintenanceEntry.ExpectSignalAsync(pipe, deadline.Token);
+            await MaintenanceEntry.SignalAsync(pipe, deadline.Token);
+            return child;
+        }
+        catch
+        {
+            try { await MaintenanceEntry.StopAsync(child); }
+            finally { child.Dispose(); }
+            throw;
+        }
+    }
+
+    private static async Task StartSuccessorAsync(MaintenanceEntry entry, InstanceLease lease, Action publish)
+    {
+        var next = entry with { PipeName = MaintenanceEntry.NewPipeName() };
+        using var pipe = next.Listen();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var path = PathGuard.Resolve(entry.InstalledRoot, ApplicationTree.HostEntry);
+        using var child = next.Start(path, "maintenance-start");
+        var committed = false;
+        try
+        {
+            await MaintenanceEntry.AwaitPeerAsync(pipe, child, path, deadline.Token);
+            await MaintenanceEntry.ExpectSignalAsync(pipe, deadline.Token);
+            publish();
+            committed = true;
+            lease.Dispose();
+            await MaintenanceEntry.SignalAsync(pipe, deadline.Token);
+        }
+        catch
+        {
+            if (!committed) await MaintenanceEntry.StopAsync(child);
+            throw;
+        }
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed record MaintenanceEntry(string RuntimeRoot, string InstalledRoot, Guid OperationId, Guid HandoffId, string PipeName)
+{
+    private const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
+    internal static string NewPipeName() => "NexusMaintenance-" + Guid.NewGuid().ToString("N");
+
+    internal static MaintenanceEntry Parse(string[] args, string command)
+    {
+        if (args is not [var verb, "--runtime-root", var runtime, "--installed-root", var installed,
+            "--operation-id", var operation, "--handoff-id", var handoff, "--pipe", var pipe] || verb != command ||
+            !Guid.TryParseExact(operation, "D", out var operationId) || operationId == Guid.Empty ||
+            !Guid.TryParseExact(handoff, "D", out var handoffId) || handoffId == Guid.Empty ||
+            !pipe.StartsWith("NexusMaintenance-", StringComparison.Ordinal) ||
+            !Guid.TryParseExact(pipe.AsSpan("NexusMaintenance-".Length), "N", out _)) throw Invalid();
+        return new(PhysicalPathPolicy.NormalizeWithoutLinks(runtime), PhysicalPathPolicy.NormalizeWithoutLinks(installed), operationId, handoffId, pipe);
+    }
+
+    internal StagedHostUpdate RequireOperation(UpdateOperations updates, params HostUpdateState[] states)
+    {
+        var update = updates.Read(OperationId, subject: null);
+        if (update is null || update.HandoffId != HandoffId || !states.Contains(update.State) ||
+            PhysicalObjectIdentity.Read(InstalledRoot) != update.RootIdentity) throw Invalid();
+        return update;
+    }
+
+    internal Process Start(string path, string command)
+    {
+        var arguments = new[] { command, "--runtime-root", RuntimeRoot, "--installed-root", InstalledRoot,
+            "--operation-id", OperationId.ToString("D"), "--handoff-id", HandoffId.ToString("D"), "--pipe", PipeName };
+        var commandLine = WindowsCommandLine.Build(path, arguments, CommandLineSyntax.ArgumentVector);
+        using var environment = OwnedProcessEnvironment.Freeze(desktop: false);
+        var startup = new JobNative.StartupInfo { Size = (uint)Marshal.SizeOf<JobNative.StartupInfo>() };
+        const uint detachedProcess = 0x00000008, unicodeEnvironment = 0x00000400, breakawayFromJob = 0x01000000;
+        if (!JobNative.CreateProcessW(PhysicalPathPolicy.NativePath(path), commandLine, IntPtr.Zero, IntPtr.Zero, false,
+                detachedProcess | unicodeEnvironment | breakawayFromJob, environment.Pointer, Path.GetPathRoot(path)!, ref startup, out var created))
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        using var process = new SafeKernelHandle(created.Process);
+        using var thread = new SafeKernelHandle(created.Thread);
+        return Process.GetProcessById(checked((int)created.ProcessId));
+    }
+
+    internal NamedPipeServerStream Listen() => new(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, Options);
+    internal NamedPipeClientStream Connect() => new(".", PipeName, PipeDirection.InOut, Options);
+
+    internal static NativeClientBinding BindPeer(int pid, string path)
+    {
+        var self = ProcessIdentityReader.ReadMetadata(Environment.ProcessId);
+        var actual = ProcessIdentityReader.ReadMetadata(pid);
+        if (actual.UserSid != self.UserSid) throw new IOException("maintenance_peer_user_unbound");
+        if (actual.IsElevated != self.IsElevated)
+            throw new IOException(self.IsElevated ? "maintenance_peer_elevation_required" : "maintenance_peer_elevation_unexpected");
+        if (!SamePath(actual.ImagePath, path)) throw new IOException("maintenance_peer_image_unbound");
+        return new NativeClientBinding(pid);
+    }
+
+    internal static async Task AwaitPeerAsync(NamedPipeServerStream pipe, Process child, string path, CancellationToken cancellation)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var connection = pipe.WaitForConnectionAsync(wait.Token);
+        var exited = child.WaitForExitAsync(wait.Token);
+        try
+        {
+            if (await Task.WhenAny(connection, exited) == exited)
+            {
+                await exited;
+                throw new IOException($"maintenance_peer_exit_{unchecked((uint)child.ExitCode):x8}");
+            }
+            await connection;
+            if (UpdateWindowPipe.ClientProcess(pipe) != child.Id) throw new IOException("maintenance_pipe_client_unbound");
+            using var peer = BindPeer(child.Id, path);
+        }
+        finally { wait.Cancel(); }
+    }
+
+    internal static async Task ExpectSignalAsync(Stream pipe, CancellationToken cancellation)
+    {
+        var signal = new byte[1];
+        await pipe.ReadExactlyAsync(signal, cancellation);
+        if (signal[0] != 1) throw Invalid();
+    }
+
+    internal static async Task SignalAsync(Stream pipe, CancellationToken cancellation)
+    {
+        await pipe.WriteAsync(new byte[] { 1 }, cancellation);
+        await pipe.FlushAsync(cancellation);
+    }
+
+    internal static async Task StopAsync(Process child)
+    {
+        if (!child.HasExited) child.Kill();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await child.WaitForExitAsync(deadline.Token);
+    }
+
+    internal static bool SamePath(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    internal static IOException Invalid() => new("maintenance_handoff_unavailable");
 }

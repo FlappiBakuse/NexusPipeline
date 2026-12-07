@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Core.Configuration;
@@ -132,7 +131,7 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Nexu
             PhysicalObjectIdentity.Read(path) != prepared.WorkIdentity)
             throw new IOException("configuration_cleanup_workspace_unbound");
         StepWritersEvidence.RequireConfigurationStopped(instance, database, contracts, journalId, null);
-        var stopped = new JournalWriterStore(database).ObserveForCurrentExecutor(journalId, null);
+        var stopped = new OperationWriterStore(database).ObserveForCurrentExecutor(journalId, null);
         if (!stopped.IsComplete || stopped.State != Core.Execution.WriterState.Stopped)
             throw new IOException("configuration_cleanup_stop_unverified");
         var planned = HasReceipt(instance, binding);

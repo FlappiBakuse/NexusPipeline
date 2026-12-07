@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Execution;
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -108,7 +107,7 @@ public sealed class RunWriterTests
         Assert.Equal(stopped.Closure.JobName, current.PrimaryJobName);
         Assert.False(stopped.WasExecuted);
         AssertStoredClosure(fixture, stopped);
-        var writers = new JournalWriterStore(source.Database);
+        var writers = new OperationWriterStore(source.Database);
         foreach (var resource in current.Resources)
         {
             var observed = writers.ObserveForCurrentExecutor(resource.JournalId, null);
@@ -151,7 +150,7 @@ public sealed class RunWriterTests
         var entry = output.Values.First().Entries.Single(item => item.Kind == FileObjectKind.File);
         var blob = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         var instance = fixture.Base.Source.Instance; var blobs = fixture.Base.Source.Blobs;
-        var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [blob]).Items);
+        RuntimePayloadReclamation.AfterRecovery(instance, fixture.Base.Source.Database, fixture.Base.Lease);
         blobs.Verify(blob);
     }
 

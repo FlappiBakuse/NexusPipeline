@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
@@ -197,7 +196,7 @@ public sealed class DefinitionStoreTests
         var result = fixture.Store.Commit(Identity(request), request, DateTimeOffset.UtcNow);
         Assert.True(result.IsNew);
         Assert.Equal(1, result.CatalogRevision);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null);
         var current = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(request.Roots[0].Path, Assert.Single(current.Roots).Path);
         Assert.Equal("--fixture", Assert.Single(current.Scripts).Arguments.Single());

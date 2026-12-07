@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -50,7 +50,7 @@ public sealed class RunRecoveryTests
         File.WriteAllBytes(Path.Combine(fixture.Source.Root, "run-recovery-owner-stopped.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
         var store = new ConfigurationRunStore(instance, database, new()); var pending = store.Read(sessionId, ConfigurationRunFixture.Subject)!;
         AssertExactChildren(parent, fault, pending, instance);
         var raw = AssertNativeEvidence(fixture, instance, database, pending, fault, identity, point);
@@ -65,7 +65,7 @@ public sealed class RunRecoveryTests
             Assert.Equal(alreadyRestored.HasValue ? 1 : 0, row.GetInt32(1));
         }
         AssertSaved(fixture, 1, Initial);
-        var index = new StartupJournalRecovery(instance, new(), database, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")));
         fixture.VerifyOriginal();
         using (var backupState = lease.OpenState().Open())
         using (var count = DatabaseConnections.Command(backupState, null, "SELECT count(*) FROM active_backups;"))

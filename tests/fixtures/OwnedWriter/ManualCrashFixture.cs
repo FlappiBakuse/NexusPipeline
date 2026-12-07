@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
@@ -19,8 +19,7 @@ internal static class ManualCrashFixture
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
             var database = NexusStateDatabase.CreateFresh(instance, null);
             using var lease = InstanceLease.Acquire(instance, new());
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var registry = new ScheduledWorkRegistry(new Policy());
             var activation = new ExtensionActivation("fixture"); activation.Publish(); var source = new Source();

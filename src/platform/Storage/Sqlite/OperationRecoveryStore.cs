@@ -245,26 +245,6 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         }
     }
 
-    internal IEnumerable<RecoveryRegistrySnapshot> ReadCompleted()
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var after = "";
-        while (true)
-        {
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = ActiveRoots + "SELECT j.journal_id FROM main.operation_journals j WHERE j.journal_id>$after AND " +
-                CompletedRoots + " ORDER BY j.journal_id LIMIT 128;";
-            command.Parameters.AddWithValue("$after", after);
-            var owners = new List<Guid>();
-            using (var rows = command.ExecuteReader()) while (rows.Read()) owners.Add(Guid.ParseExact(rows.GetString(0), "D"));
-            foreach (var owner in owners) yield return ReadSnapshot(connection, transaction, owner, false);
-            if (owners.Count < 128) break;
-            after = owners[^1].ToString("D");
-        }
-        transaction.Commit();
-    }
-
     private static void InsertPrepared(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal journal)
     {
         if (journal.Phase != JournalPhase.Prepared || journal.Revision != 1) throw new IOException("journal_initial_state_invalid");
@@ -448,8 +428,6 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         WITH active_work(journal_id) AS (
             SELECT journal_id FROM operation_journals INDEXED BY journals_unfinished_read WHERE phase<>'committed'
             UNION SELECT journal_id FROM file_effects INDEXED BY file_effects_pending_read WHERE state='pending'
-            UNION
-        """ + " " + StorageRuntimeServices.Current.PendingRecoveryJournalsQuery + " " + """
         ), active_roots(root) AS (
             SELECT DISTINCT coalesce(c.parent_id,w.journal_id)
             FROM active_work w LEFT JOIN operation_state_children c ON c.journal_id=w.journal_id

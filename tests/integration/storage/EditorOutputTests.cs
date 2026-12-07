@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Execution;
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -244,7 +243,7 @@ public sealed class EditorOutputTests
         var fixture = new ConfigurationEditFixture(); using var lease = InstanceLease.Acquire(fixture.Base.Instance, new());
         Assert.Equal("configuration_editor_write_policy_required", Assert.Throws<IOException>(() =>
             new ConfigurationEditorProcess(fixture.Base.Instance, fixture.Base.Database, new(), lease, fixture.SessionId, "fixture")).Message);
-        var writers = new JournalWriterStore(fixture.Base.Database);
+        var writers = new OperationWriterStore(fixture.Base.Database);
         foreach (var resource in fixture.Session.Resources)
         {
             var observed = writers.ObserveForCurrentExecutor(resource.JournalId, null);

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -212,7 +211,8 @@ public sealed class RunStateTests
         var entry = fixture.State.Source.Tree.Entries.Single();
         var content = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         Assert.DoesNotContain(plan.Before.Contents.Concat(plan.Candidate.Contents), item => item.Sha256 == content.Sha256);
-        var candidates = new CleanupPlanCodec(fixture.Instance, new(), fixture.Blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [content]);
+        using var lease = InstanceLease.Acquire(fixture.Instance, new());
+        RuntimePayloadReclamation.AfterRecovery(fixture.Instance, fixture.Database, lease);
         fixture.Blobs.Verify(content);
         Assert.Equal("external original", File.ReadAllText(fixture.Target));
     }

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -64,7 +63,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             HookCommand(step, role);
         CommandLineSyntax = ExecutionBindingRoles.IsHook(role) && ExecutionBindingRoles.Hook(step, role).LaunchKind == "command"
             ? CommandLineSyntax.CommandInterpreter : CommandLineSyntax.ArgumentVector;
-        _ = new JournalWriterStore(database).RequireRegisteredExecutor(parentJournalId, lease.ExecutorIdentity);
+        _ = new OperationWriterStore(database).RequireRegisteredExecutor(parentJournalId, lease.ExecutorIdentity);
     }
 
     public void RequirePrepared()

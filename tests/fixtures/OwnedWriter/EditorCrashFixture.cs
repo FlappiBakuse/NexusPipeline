@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -23,7 +23,7 @@ internal static class EditorCrashFixture
             foreach (var target in request.Targets) OwnedFixtureEvidence.RequirePath(target.TargetPath);
             var operation = root.GetProperty("operation").Deserialize<OperationIdentity>()!;
             var instance = new InstanceRoot(new()).OpenExisting(runtime); using var lease = InstanceLease.Acquire(instance, new());
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "writer-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "writer-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
             var store = new ConfigurationEditStore(instance, database, new()); using var prepared = store.Prepare(operation.OperationId, request);
             var session = store.Begin(operation, prepared, DateTimeOffset.UtcNow);
             using var editor = new ConfigurationEditorProcess(instance, database, new(), lease, session.SessionId, operation.SubjectId);

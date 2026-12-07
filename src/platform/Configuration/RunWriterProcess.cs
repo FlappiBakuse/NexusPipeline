@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
@@ -65,7 +64,7 @@ internal sealed class RunWriterScope : IConfigurationWriterScope
     private readonly ConfigurationRunStore _runs;
     private readonly JobClosureStore _closures;
     private readonly WriterAdmissionStore _admission;
-    private readonly JournalWriterStore _writers;
+    private readonly OperationWriterStore _writers;
     private readonly string _subject;
     private string? _jobName;
     private readonly IConfigurationWriterScope? _parentScope;

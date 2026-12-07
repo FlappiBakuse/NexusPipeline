@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -39,9 +39,8 @@ public sealed class SequentialRecoveryTests
         Assert.All(stopped.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "sequential-restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "sequential-restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         Assert.True(index.Current.IsReady);
         var state = AttemptWriterState.Read(instance, database, new(), parentId);
         Assert.Equal(JournalPhase.Committed, state.Journal.Phase); Assert.Equal(state.Journal.Revision, state.Latest.Revision);

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -83,7 +82,7 @@ internal static class ConfigurationRunInventory
             return (item.StepId, Plan: child, item.Reference);
         }).ToDictionary(item => item.Plan.JournalId);
         var covered = new HashSet<Guid>();
-        var writers = new JournalWriterStore(database);
+        var writers = new OperationWriterStore(database);
         foreach (var group in groups)
         {
             var binding = ConfigurationRunBinding.Read(instance, database, contracts, group, null);

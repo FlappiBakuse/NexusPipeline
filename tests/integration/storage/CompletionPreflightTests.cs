@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
@@ -25,12 +25,11 @@ public sealed class CompletionPreflightTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Run.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-            Path.Combine(fixture.Run.Source.Root, "intent-rejected-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null));
+            Path.Combine(fixture.Run.Source.Root, "intent-rejected-diagnostics"), new DomainDatabaseInspection(instance, new()), null));
         Assert.Contains("configuration_snapshot_completion", error.Message, StringComparison.Ordinal);
         Assert.Equal(before, fixture.PersistentBytes());
-        var recovery = new StartupJournalRecovery(instance, new(), fixture.Run.Source.Database,
-            new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null);
-        Assert.Throws<IOException>(() => recovery.Recover(lease));
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(instance, new(), fixture.Run.Source.Database, owner, new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")));
+        Assert.Throws<IOException>(() => recovery(lease));
         Assert.Equal(before, fixture.PersistentBytes()); fixture.Run.VerifyOriginal();
     }
 
@@ -50,10 +49,9 @@ public sealed class CompletionPreflightTests
             var instance = new InstanceRoot(new()).OpenExisting(fixture.Run.Source.Instance.RuntimeRoot);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Run.Source.Root, "intent-valid-diagnostics"),
-                new JournalStartupAdmission(instance, new(), null, null, null), null);
+                new DomainDatabaseInspection(instance, new()), null);
             Assert.Equal(before, fixture.PersistentBytes());
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")));
             var session = new ConfigurationRunStore(instance, database, new()).Read(fixture.SessionId, ConfigurationRunFixture.Subject)!;
             var parent = Assert.Single(new OperationRecoveryStore(database).ReadSnapshot().Journals, item => item.JournalId == fixture.ParentId);
             Assert.Equal(JournalPhase.Prepared, parent.Phase); Assert.Equal(2, parent.Revision);

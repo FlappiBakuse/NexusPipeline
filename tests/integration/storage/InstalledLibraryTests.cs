@@ -68,17 +68,6 @@ public sealed class InstalledLibraryTests
     }
 
 
-    private sealed class UnownedNativeMapping(string path) : IPayloadPersistenceObserver
-    {
-        internal nint Module;
-        public void Reached(PayloadPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
-        {
-            if (point == PayloadPersistencePoint.PhysicalTreeMoved && Module == 0 && File.Exists(path))
-                Module = NativeLibrary.Load(path, typeof(UnownedNativeMapping).Assembly,
-                    DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32);
-        }
-    }
-
     private static string[] Modules()
     {
         using var process = Process.GetCurrentProcess();

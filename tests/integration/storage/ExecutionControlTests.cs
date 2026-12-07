@@ -47,7 +47,6 @@ public sealed class ExecutionControlTests
             Assert.Equal("retry_run_cancelled", new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new())
                 .ReadDecision(receipt).DeclineReasonCode);
             Assert.Null(retries.ReadWaiting(run));
-            ExecutionRetryCancellation.VerifyInventory(fixture.Source.Database);
         }
         else
         {

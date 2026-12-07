@@ -64,28 +64,6 @@ public sealed class RuntimeTreeTransfer(FileTreeScanner scanner, RuntimePayloadS
                 new BlobReference($"blobs/content/{item.Sha256}.bin", item.SizeBytes, item.Sha256!)).Distinct().ToArray());
     }
 
-    internal ArchivedFileTree CaptureApplication(string requestedSource, CancellationToken cancellation)
-    {
-        var root = PhysicalPathPolicy.NormalizeWithoutLinks(requestedSource);
-        using var held = StableDirectoryLease.Acquire(root);
-        var entries = new List<FileTreeEntry> { new("", FileObjectKind.Directory, 0, null) };
-        var objects = new List<PhysicalTreeObject> { new("", PhysicalObjectIdentity.Read(root)) };
-        var files = new HashSet<BlobReference>();
-        foreach (var name in ApplicationTree.Roots)
-        {
-            var child = Capture(Path.Combine(root, name), cancellation);
-            entries.AddRange(child.Snapshot.Entries.Select(item => item with { RelativePath = Within(name, item.RelativePath) }));
-            objects.AddRange(child.OriginalObjects.Select(item => item with { RelativePath = Within(name, item.RelativePath) }));
-            files.UnionWith(child.Contents);
-        }
-        var snapshot = new FileTreeSnapshot(FileObjectKind.Directory,
-            entries.OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray());
-        ApplicationTree.Validate(snapshot, complete: false);
-        return new(snapshot, objects.OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray(), files.ToArray());
-
-        static string Within(string parent, string child) => child.Length == 0 ? parent : parent + "/" + child;
-    }
-
     public PhysicalObjectIdentity? MaterializeNew(ArchivedFileTree archive, string requestedDestination, CancellationToken cancellationToken)
 
     {

@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -23,7 +22,7 @@ public sealed class ConfigurationEditExchange
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
-    private readonly JournalWriterStore _writers;
+    private readonly OperationWriterStore _writers;
     private readonly OperationStateStore _journals;
     private readonly OperationRecoveryStore _registry;
     private readonly FileEffectOutbox _effects;

@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Storage;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
@@ -163,8 +163,7 @@ public sealed class ProxyClaimsTests
             source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(
                 Guid.NewGuid(), "host-proxy-claim-fixture", change), change, PlanBuilderFixture.CreatedAt);
         }
-        var index = new StartupJournalRecovery(source.Instance, new(), source.Database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions")), null).Recover(source.Lease);
+        var index = RuntimeOperationRecovery.Recover(source.Instance, new(), source.Database, source.Lease, new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, resources, index, new());
         using var value = new SecretValue("actual-frozen-claim-dpapi-value");

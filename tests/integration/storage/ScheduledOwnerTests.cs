@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
@@ -40,8 +40,8 @@ public sealed class ScheduledOwnerTests
 
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
-        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), new DomainDatabaseInspection(instance, new()), null);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, roots);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
         var before = Read(database); Assert.Null(before.Result); Assert.NotNull(before.Begin);
         Assert.Equal(occurrence, before.Source.OperationId);
@@ -60,7 +60,7 @@ public sealed class ScheduledOwnerTests
         Assert.True(after.Source.Invocation.Matches(repeated.Source.Invocation)); Assert.Equal(after.Begin, repeated.Begin);
         Assert.Equal(after.Close, repeated.Close);
         Assert.Equal(after.Result, repeated.Result);
-        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
+        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"), new DomainDatabaseInspection(instance, new()), null);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true); using var count = connection.CreateCommand();
         count.CommandText = "SELECT (SELECT COUNT(*) FROM plugin_work_runs WHERE kind='scheduled' AND result_json IS NULL)+(SELECT COUNT(*) FROM main.attempt_receipts)+(SELECT COUNT(*) FROM main.notification_deliveries);";
         Assert.Equal(0L, count.ExecuteScalar());

@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Win32;
@@ -48,7 +48,7 @@ internal sealed class InstallerUninstallFixture : IDisposable
     {
         using var lease = InstanceLease.Acquire(Instance, new());
         var database = NexusStateDatabase.OpenCurrent(Instance, lease);
-        var index = new StartupJournalRecovery(Instance, new(), database, new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(Instance, new(), database, lease, new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions")));
         if (autoStart)
         {
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));

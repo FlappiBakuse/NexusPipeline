@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
@@ -59,7 +58,7 @@ internal sealed class TargetJobStore : IDisposable
             ReadJobs(state).Any(item => item.Binding.StepId == stepId || item.Binding.JobName == actualJob.Name) ||
             state.Jobs.Any(item => item.JobName == actualJob.Name)) throw new IOException("execution_target_registration_closed");
         RequireBeforeMain(state, stepId);
-        _ = new JournalWriterStore(database).RequireRegisteredExecutor(journalId, null);
+        _ = new OperationWriterStore(database).RequireRegisteredExecutor(journalId, null);
         using var process = System.Diagnostics.Process.GetCurrentProcess();
         var binding = new ExecutionTargetBinding(instance.InstanceId, journalId, state.Journal.OperationId,
             Guid.Parse(state.Attempt.AttemptId), stepId, Guid.NewGuid(), actualJob.Name, JournalWriterRegistration.CurrentWriter.WriterId,

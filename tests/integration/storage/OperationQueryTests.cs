@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
@@ -50,15 +49,4 @@ public sealed class OperationQueryTests
         Assert.Equal(result, query.Read(id, "local")); Assert.All(fixture.Runtime.ReadStates(), state => Assert.Null(state.ActivationId));
     }
 
-
-
-    private sealed class FailAfterAcceptance : IPayloadPersistenceObserver
-    {
-        internal Guid JournalId;
-        public void Reached(PayloadPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
-        {
-            if (point != PayloadPersistencePoint.AcceptanceCommitted) return;
-            JournalId = journalId; throw new IOException("fixture_after_actual_acceptance_commit");
-        }
-    }
 }

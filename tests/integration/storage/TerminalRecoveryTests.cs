@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
@@ -62,15 +62,14 @@ public sealed class TerminalRecoveryTests(ITestOutputHelper output)
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new(), null, null, null), lease);
+            new DomainDatabaseInspection(instance, new()), lease);
         var previousOutput = Console.Error;
         using var captured = new StringWriter();
         RecoveryIndex index;
         try
         {
             Console.SetError(captured);
-            index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             using var profile = StartupProfile.Begin("execution.reconcile", null);
             new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
@@ -116,8 +115,7 @@ public sealed class TerminalRecoveryTests(ITestOutputHelper output)
         Assert.Equal(originalIdentity, PhysicalObjectIdentity.Read(source.Configuration)); Assert.Equal(originalBytes, File.ReadAllBytes(source.Configuration));
         var journals = new OperationStateStore(instance, new());
         var before = journals.ReadAllRevisions(journalId).Select(revision => revision.Export()).ToArray();
-        var reopened = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var reopened = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         Assert.Equal(receipt, Assert.Single(attempts.ReadPage(new(binding.RunId, 0, 50)).Items));
         Assert.Equal(record, Assert.Single(new RunRecordStore(database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items));
         Assert.Equal(before, journals.ReadAllRevisions(journalId).Select(revision => revision.Export()).ToArray());

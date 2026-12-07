@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 using System.Runtime.Versioning;
 using System.Text;
@@ -98,7 +97,7 @@ public sealed class StartSourceTests
         var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         Assert.Equal(accepted.JournalId, receipt.JournalId);
         source.Lease.Dispose();
-        var admission = new JournalStartupAdmission(source.Instance, new(), null, null, null);
+        var admission = new DomainDatabaseInspection(source.Instance, new());
         var verified = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "valid-source-copy"), admission, null);
         Assert.Equal(source.Database.DatabasePath, verified.DatabasePath);
         using (var connection = DatabaseConnections.Open(verified.DatabasePath, readOnly: true, allowPooling: true))

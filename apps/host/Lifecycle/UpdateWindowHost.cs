@@ -255,6 +255,7 @@ internal static class UpdateWindowHost
             using var lease = InstanceLease.Acquire(instance, contracts);
             var roots = new PayloadApplyRoots(root, Path.Combine(instance.RuntimeRoot, "extensions"));
             var runtime = RuntimeReadiness.Verify(instance, contracts, lease, roots, null);
+            if (runtime is null) return 0;
             Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(roots.ExtensionPayloadRoot));
             var lifecycle = new HostLifecycle(runtime.Recovery, TimeProvider.System);
             var resources = new ResourceLeaseManager(lifecycle);
@@ -265,7 +266,7 @@ internal static class UpdateWindowHost
                 UpdateReleaseTrust.Configured(), network.CreateClient, () => settings.Read().Effective.Updates.SourceUrl);
             await using var app = WebApplication.CreateSlimBuilder().Build();
             await using var maintenance = new HostMaintenanceController(instance, runtime.Database, lease, contracts,
-                roots, lifecycle, resources, app.Lifetime, null, null, null, null, null, null, null, 0, default, false);
+                roots, lifecycle, resources, app.Lifetime, null, null, null, null, null, null, 0, default, false);
             var mode = settings.Read().Effective.Desktop.Mode == DesktopMode.Desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser;
             await ServeAsync(root, updates, maintenance, settings, new(mode, true, "/"), app.Lifetime.ApplicationStopping, caller);
             return 0;
@@ -301,25 +302,37 @@ internal sealed record ReadyRuntime(NexusStateDatabase Database, RecoveryIndex R
 
 internal static class RuntimeReadiness
 {
-    public static ReadyRuntime Verify(RuntimeInstance instance, ContractReader contracts, InstanceLease lease, PayloadApplyRoots roots,
+    [SupportedOSPlatform("windows")]
+    public static ReadyRuntime? Verify(RuntimeInstance instance, ContractReader contracts, InstanceLease lease, PayloadApplyRoots roots,
         Action<StartupStage>? reportProgress)
     {
         using var paths = DirectoryAttributeScope.Hold(instance);
         using var identity = InstanceReadScope.Hold(instance, contracts);
-        using var executor = new Platform.Processes.ProcessIdentityScope(lease.ExecutorIdentity);
-        var trust = Platform.Maintenance.UpdateReleaseTrust.Configured();
         reportProgress?.Invoke(StartupStage.CheckingDatabase);
         var database = RuntimeStorage.Initialize(instance, lease);
         reportProgress?.Invoke(StartupStage.RecoveringOperations);
-        var index = new StartupJournalRecovery(instance, contracts, database, roots, trust).Recover(lease);
+        if (!lease.IsSimulation && !database.Recovery.RequiresConfirmation)
+        {
+            if (new UpdateOperations(database).Interrupted() is { } interrupted &&
+                HostPayloadExchange.HostDisplaced(roots.HostPayloadRoot, interrupted.Update) &&
+                MaintenanceEntry.SamePath(PhysicalPathPolicy.RuntimeProcessPath(), PathGuard.Resolve(roots.HostPayloadRoot, ApplicationTree.HostEntry)))
+            {
+                using var helper = MaintenanceApplication.LaunchWorkerAsync(instance, roots.HostPayloadRoot, interrupted.Id,
+                    interrupted.Update, recovering: true, CancellationToken.None).GetAwaiter().GetResult();
+                return null;
+            }
+            HostPayloadExchange.Recover(instance, roots.HostPayloadRoot, database, lease);
+            ExtensionInstallService.Recover(database, roots.ExtensionPayloadRoot);
+        }
+        using var executor = new Platform.Processes.ProcessIdentityScope(lease.ExecutorIdentity);
+        var incomplete = !lease.IsSimulation && !database.Recovery.RequiresConfirmation &&
+            Platform.Configuration.ActiveRunBackups.HasIncomplete(instance, lease);
+        var index = incomplete ? new RecoveryIndex() : RuntimeOperationRecovery.Recover(instance, contracts, database, lease, roots);
+        if (incomplete) index.BlockUnknown("configuration_backup_incomplete");
         if (!lease.IsSimulation)
         {
             if (!database.Recovery.RequiresConfirmation)
             {
-                using var connection = database.Open();
-                using var incomplete = DatabaseConnections.Command(connection, null,
-                    "SELECT 1 FROM active_backups WHERE backup_complete=0 LIMIT 1;");
-                if (incomplete.ExecuteScalar() is not null) index.BlockUnknown("configuration_backup_incomplete");
                 new Platform.Notifications.NotificationDeliveryService(database).RecoverInterrupted(DateTimeOffset.UtcNow);
             }
             Platform.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,

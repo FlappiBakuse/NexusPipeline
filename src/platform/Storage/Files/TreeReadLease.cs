@@ -77,9 +77,6 @@ internal sealed class TreeReadLease : IDisposable
         return AcquireSnapshot(target, parentIdentity, before.Snapshot, before.OriginalObjects, application: false, verifyContents: false);
     }
 
-    internal static TreeReadLease AcquireApplication(string target, PhysicalObjectIdentity parentIdentity, ArchivedFileTree before)
-        => AcquireCore(target, parentIdentity, before, application: true);
-
     internal static TreeReadLease AcquireApplication(string target, PhysicalObjectIdentity parentIdentity, FileTreeSnapshot snapshot,
         IReadOnlyList<PhysicalTreeObject> objects, bool exclusiveRoot)
     {

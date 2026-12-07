@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
@@ -32,7 +31,7 @@ public sealed class ImageSchemaTests
         using var owner = InstanceLease.Acquire(instance, new());
         Assert.Throws<IOException>(() => InstanceLease.Acquire(instance, new()));
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "owned-image-inspection"),
-            new JournalStartupAdmission(instance, new(), null, null, null), owner);
+            new DomainDatabaseInspection(instance, new()), owner);
         var saved = Assert.Single(new ImageCatalogReader(instance, database)
             .ReadPage(new(original.Key.RunId, original.Key.AttemptId, -1, 50)).Items);
         Assert.Equal(original, saved);
@@ -40,7 +39,7 @@ public sealed class ImageSchemaTests
             .OpenOriginal(saved.Key, saved.ResultSha256))
             Assert.Equal(saved.ImageSha256, Convert.ToHexStringLower(SHA256.HashData(png)));
         var cold = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reopened-image-inspection"),
-            new JournalStartupAdmission(instance, new(), null, null, null), owner);
+            new DomainDatabaseInspection(instance, new()), owner);
         var coldReader = new ImageCatalogReader(instance, cold);
         Assert.Equal(original, Assert.Single(coldReader.ReadPage(new(original.Key.RunId, original.Key.AttemptId, -1, 50)).Items));
         using var reopened = coldReader.OpenOriginal(original.Key, original.ResultSha256);
@@ -69,7 +68,7 @@ public sealed class ImageSchemaTests
         var path = Path.Combine(instance.RuntimeRoot, "state", "nexus.db");
         using var owner = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "long-log-image-inspection"),
-            new JournalStartupAdmission(instance, new(), null, null, null), owner);
+            new DomainDatabaseInspection(instance, new()), owner);
         var migrated = new ExecutionLogReader(instance, database, new());
         Assert.Equal(snapshot, migrated.Describe(key).SnapshotSha256);
         using var stream = migrated.OpenOriginal(key, snapshot);
@@ -95,7 +94,7 @@ public sealed class ImageSchemaTests
         using var owner = InstanceLease.Acquire(instance, new());
         Assert.Equal("unsupported_database_catalog", Assert.Throws<IOException>(() =>
             NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "unknown-image-inspection"),
-                new JournalStartupAdmission(instance, new(), null, null, null), owner)).Message);
+                new DomainDatabaseInspection(instance, new()), owner)).Message);
         Assert.Equal(before, GroupHashes(path));
     }
 

@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Core.Configuration;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -22,14 +23,14 @@ public sealed class RuntimeConcurrencyTests
         _ = await fixture.Consumer.RunNextAsync(default); var source = fixture.Source;
         VerifyHistoricalClosures(source.Instance, source.Database);
         var roots = new NexusPipeline.Platform.Storage.Recovery.PayloadApplyRoots(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"));
-        Assert.True(new StartupJournalRecovery(source.Instance, new(), source.Database, roots, null).Recover(source.Lease).Current.IsReady);
+        Assert.True(RuntimeOperationRecovery.Recover(source.Instance, new(), source.Database, source.Lease, roots).Current.IsReady);
         Assert.Empty(new OperationRecoveryStore(source.Database).ReadActiveSnapshot().Journals);
         var state = fixture.State;
         var planPath = Path.Combine(source.Instance.RuntimeRoot, state.Journal.PlanPath);
         var originalPlan = File.ReadAllBytes(planPath);
         var plan = System.Text.Json.Nodes.JsonNode.Parse(originalPlan)!; plan["version"] = 999;
         var unknownPlan = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(plan); File.WriteAllBytes(planPath, unknownPlan);
-        Assert.True(new StartupJournalRecovery(source.Instance, new(), source.Database, roots, null).Recover(source.Lease).Current.IsReady);
+        Assert.True(RuntimeOperationRecovery.Recover(source.Instance, new(), source.Database, source.Lease, roots).Current.IsReady);
         Assert.Equal(unknownPlan, File.ReadAllBytes(planPath));
         Assert.Equal("journal_plan_digest_mismatch", Assert.Throws<IOException>(() =>
             AttemptWriterState.Read(source.Instance, source.Database, new(), state.Journal.JournalId)).Message);
@@ -38,13 +39,13 @@ public sealed class RuntimeConcurrencyTests
         var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!; document["version"] = 999;
         var unknown = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document); File.WriteAllBytes(path, unknown);
         var current = NexusStateDatabase.OpenCurrent(source.Instance, source.Lease);
-        Assert.True(new StartupJournalRecovery(source.Instance, new(), current, roots, null).Recover(source.Lease).Current.IsReady);
+        Assert.True(RuntimeOperationRecovery.Recover(source.Instance, new(), current, source.Lease, roots).Current.IsReady);
         Assert.Equal("unsupported_or_invalid_contract", Assert.Throws<JsonException>(() =>
             AttemptWriterState.Read(source.Instance, current, new(), state.Journal.JournalId)).Message);
         source.Lease.Dispose();
         Assert.Equal("unsupported_or_invalid_contract", Assert.Throws<JsonException>(() =>
             NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "explicit-inspection"),
-                new JournalStartupAdmission(source.Instance, new(), roots, null, null), null)).Message);
+                new DomainDatabaseInspection(source.Instance, new()), null)).Message);
         Assert.Equal(unknown, File.ReadAllBytes(path));
     }
 
@@ -99,7 +100,7 @@ public sealed class RuntimeConcurrencyTests
                 Assert.Equal(Assert.Single(state.Total.Steps).StepId, job.StepId);
                 _ = OwnedWorkerRoot.From(observed).RequireStopped(closures, receipt.JournalId, job);
             }
-            ExecutionCancellationStore.VerifyInventory(source.Instance, source.Database, new(), pageSize: 1);
+            VerifyCancellation();
             var original = source.Database.Write((connection, transaction) =>
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -109,16 +110,22 @@ public sealed class RuntimeConcurrencyTests
                 command.Parameters.AddWithValue("$digest", new string('0', 64)); command.ExecuteNonQuery(); return digest;
             }, false);
             Assert.Equal("execution_cancel_operation_unbound", Assert.Throws<IOException>(() =>
-                ExecutionCancellationStore.VerifyInventory(source.Instance, source.Database, new(), pageSize: 1)).Message);
+                VerifyCancellation()).Message);
             source.Database.Write((connection, transaction) =>
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
                 command.CommandText = "UPDATE main.operations SET request_digest=$digest WHERE operation_id=(SELECT operation_id FROM main.operations WHERE operation_kind='execution.cancel' ORDER BY initial_journal_id DESC LIMIT 1);";
                 command.Parameters.AddWithValue("$digest", original); return command.ExecuteNonQuery();
             }, false);
-            ExecutionCancellationStore.VerifyInventory(source.Instance, source.Database, new(), pageSize: 1);
+            VerifyCancellation();
         }
         finally { stopping.Cancel(); await running.WaitAsync(TimeSpan.FromSeconds(30)); }
+
+        void VerifyCancellation()
+        {
+            _ = AttemptWriterState.Read(source.Instance, source.Database, new(), first.JournalId);
+            _ = AttemptWriterState.Read(source.Instance, source.Database, new(), second.JournalId);
+        }
 
         void Cancel(AttemptAcceptanceResult accepted)
         {
@@ -139,7 +146,7 @@ public sealed class RuntimeConcurrencyTests
 
     private static void VerifyHistoricalClosures(NexusPipeline.Platform.Storage.RuntimeInstance instance, NexusStateDatabase database)
     {
-        JobClosureStore.VerifyInventory(instance, database, new(), pageSize: 1);
+        ReadClosures();
         var original = database.Write((connection, transaction) =>
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -151,14 +158,22 @@ public sealed class RuntimeConcurrencyTests
             return digest;
         }, false);
         Assert.Equal("writer_job_closure_reference_invalid", Assert.Throws<IOException>(() =>
-            JobClosureStore.VerifyInventory(instance, database, new(), pageSize: 1)).Message);
+            ReadClosures()).Message);
         database.Write((connection, transaction) =>
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
             command.CommandText = "UPDATE main.journal_writer_job_closures SET plan_digest=$digest WHERE (journal_id,writer_id,job_name)=(SELECT journal_id,writer_id,job_name FROM main.journal_writer_job_closures ORDER BY journal_id DESC,writer_id DESC,job_name DESC LIMIT 1);";
             command.Parameters.AddWithValue("$digest", original); return command.ExecuteNonQuery();
         }, false);
-        JobClosureStore.VerifyInventory(instance, database, new(), pageSize: 1);
+        ReadClosures();
+
+        void ReadClosures()
+        {
+            var store = new JobClosureStore(instance, database, new());
+            foreach (var journal in new OperationRecoveryStore(database).ReadHistory(false, ""))
+                if (journal.Kind == JournalKind.RunAttempt)
+                    store.VerifyAttempt(AttemptWriterState.Read(instance, database, new(), journal.JournalId));
+        }
     }
 
     private static async Task Until(Func<bool> condition, Task consumer)

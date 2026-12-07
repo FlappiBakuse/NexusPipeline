@@ -52,7 +52,7 @@ internal static class ApplicationHost
 {
     [SupportedOSPlatform("windows")]
     internal static async Task<int> RunCoreAsync(int? requestedPort, int? nativeClientProcessId,
-        InstanceLease startupLease, NexusPipeline.Platform.Processes.MaintenanceStartupOrigin? maintenanceOrigin,
+        InstanceLease startupLease, bool maintenanceRestart,
         UpdateWindowIntent? resumeWindow, (string Directory, ExtensionStoreChannel Channel)? installationBundle,
         bool showStartupProgress, StartupProgress? startup, HostServiceRestart serviceRestart,
         DebugRuntimeCoordinator debugStorage, DebugSessionState debugSession, bool launchDesktop)
@@ -71,6 +71,7 @@ internal static class ApplicationHost
         var progress = serviceRestart.Previous is null ? startup : null;
         var runtime = RuntimeReadiness.Verify(instance, contracts, instanceLease, payloadRoots,
             stage => progress?.Advance(stage));
+        if (runtime is null) return 0;
         using var configuration = new RuntimeConfigStore(instance, true, null);
         var storageAdmission = new StorageAdmission(configuration, runtime.Database, simulation);
         if (!NexusPipeline.Platform.Extensions.ExtensionInstalledRows.ReadIds(runtime.Database, false).Any())
@@ -101,7 +102,7 @@ internal static class ApplicationHost
         if (!simulation)
             using (StartupProfile.Begin("execution.reconcile", null))
                 new RecoveryCompletionService(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery).ReconcilePending();
-        if (!simulation && maintenanceOrigin is null && serviceRestart.Previous is null &&
+        if (!simulation && !maintenanceRestart && serviceRestart.Previous is null &&
             runtime.Recovery.Current is { IsReady: true, Isolations.Count: 0, ResourceHolds.Count: 0 })
             using (StartupProfile.Begin("storage.payload_reclamation", null))
                 NexusPipeline.Platform.Storage.Sqlite.RuntimePayloadReclamation.AfterRecovery(instance, runtime.Database, instanceLease);
@@ -216,7 +217,7 @@ internal static class ApplicationHost
             ownedDesktop is null ? null : settingsService.PublishDesktopMode, app.Lifetime.ApplicationStopping);
         await using var maintenance = new HostMaintenanceController(instance, runtime.Database, instanceLease, contracts,
             payloadRoots,
-            lifecycle, resources, app.Lifetime, nativeBinding, maintenanceOrigin, ownedDesktop, services.Scheduling,
+            lifecycle, resources, app.Lifetime, nativeBinding, ownedDesktop, services.Scheduling,
             desktop, serviceRestart, packages, port, mcpPort, controlStartup.AllowRemoteAccess);
         await using var automaticUpdates = new HostAutomaticUpdates(instance, runtime.Database, settingsService,
             updates, maintenance, packages, extensions, app.Lifetime.ApplicationStopping, null);

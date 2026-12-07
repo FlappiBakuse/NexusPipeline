@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
+using NexusPipeline.Platform.Composition;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -28,9 +29,8 @@ internal static class TerminalCrashFixture
             if (point is not ("stopped-observed" or "applied" or "terminal-ahead" or "unclosed")) throw new IOException("fixture_terminal_point_invalid");
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")), null).Recover(lease);
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")));
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
             var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7), null, null, null, null);
             ExecutionTarget target = value.TryGetProperty("queueId", out var queue) ? new QueueTarget(queue.GetGuid()) :

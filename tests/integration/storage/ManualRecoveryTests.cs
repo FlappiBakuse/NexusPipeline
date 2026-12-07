@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
@@ -37,14 +37,13 @@ public sealed class ManualRecoveryTests
         Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(pending.Source.Creator.Process));
         var before = File.ReadAllBytes(database.DatabasePath);
         Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-            Path.Combine(root, "live-startup"), new JournalStartupAdmission(instance, new(), null, null, null), null)).Message);
+            Path.Combine(root, "live-startup"), new DomainDatabaseInspection(instance, new()), null)).Message);
         Assert.Equal(before, File.ReadAllBytes(database.DatabasePath));
         Assert.True((await owner.StopAsync()).CompleteJobStopped);
         Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(pending.Source.Creator.Process));
         using var lease = InstanceLease.Acquire(instance, new());
-        database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "stopped-startup"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "stopped-startup"), new DomainDatabaseInspection(instance, new()), null);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
         if (startup)
@@ -64,6 +63,6 @@ public sealed class ManualRecoveryTests
         Assert.Equal(original, store.Lookup(operation, "fixture:caller", "fixture", "tasks", task, 7)!.Result);
         lease.Dispose();
         await lease.WhenExecutionPublicationsReleased;
-        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reconciled-startup"), new JournalStartupAdmission(instance, new(), null, null, null), null);
+        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reconciled-startup"), new DomainDatabaseInspection(instance, new()), null);
     }
 }

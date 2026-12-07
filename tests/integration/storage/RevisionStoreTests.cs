@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -29,8 +29,7 @@ public sealed class RevisionStoreTests
         var fixture = Create();
         var change = Capture(fixture, "main", "candidate");
         using var instanceLease = InstanceLease.Acquire(fixture.Instance, new());
-        var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-            new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(instanceLease);
+        var index = RuntimeOperationRecovery.Recover(fixture.Instance, new(), fixture.Database, instanceLease, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
         var service = new ConfigurationRevisionService(fixture.Instance, fixture.Database, new(), instanceLease, resources);
@@ -59,8 +58,7 @@ public sealed class RevisionStoreTests
         var activeLease = restoredLease ?? instanceLease;
         if (fault is "recovery" or "expired")
         {
-            var recovered = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-                new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(activeLease);
+            var recovered = RuntimeOperationRecovery.Recover(fixture.Instance, new(), fixture.Database, activeLease, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
             service = new(fixture.Instance, fixture.Database, new(), activeLease, new(new HostLifecycle(recovered, TimeProvider.System)));
         }
         var saved = service.Save(identity, change, DateTimeOffset.UtcNow);
@@ -95,8 +93,7 @@ public sealed class RevisionStoreTests
         var change = Capture(fixture, "main", "candidate");
         var operation = Identity(change);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-            new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(fixture.Instance, new(), fixture.Database, lease, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var service = new ConfigurationRevisionService(fixture.Instance, fixture.Database, new(), lease, new(lifecycle));
         Assert.True(service.Save(operation, change, DateTimeOffset.UtcNow).IsNew);
@@ -112,7 +109,7 @@ public sealed class RevisionStoreTests
         var main = Capture(fixture, "main", "main-one");
         var extra = Capture(fixture, "extra:settings/profile", "extra-one");
         Save(fixture, main); Save(fixture, extra);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null);
         var store = new ConfigurationRevisionStore(fixture.Instance, reopened, new());
         Assert.Equal(main.Tree.Entries, store.Read(main.Address)!.Tree.Entries);
         Assert.Equal(extra.Tree.Entries, store.Read(extra.Address)!.Tree.Entries);
@@ -261,7 +258,7 @@ public sealed class RevisionStoreTests
         var before = CaptureDatabase();
         Assert.Contains(before, file => file.StartsWith("configuration.db:", StringComparison.Ordinal));
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-            Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null));
+            Path.Combine(fixture.Root, "diagnostics"), new DomainDatabaseInspection(fixture.Instance, new()), null));
         Assert.Equal(missingPointer ? "configuration_current_missing" : "configuration_snapshot_format_unknown", error.Message);
         Assert.Equal(before, CaptureDatabase());
         if (unknownManifest is not null) Assert.Equal(unknownBytes, File.ReadAllBytes(unknownManifest));

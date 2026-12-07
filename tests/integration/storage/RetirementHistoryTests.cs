@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -25,8 +24,6 @@ public sealed class RetirementHistoryTests
         var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index);
         var logs = new LogCatalogReader(source.Instance, source.Database);
-        var registry = new OperationRecoveryStore(source.Database);
-        var cleanup = new OwnedCleanupExecutor(source.Instance, new(), source.Database, fixture.Base.Index);
         var runs = new List<(LogCatalogQuery Query, LogCatalogItem[] Retired)>();
         for (var index = 0; index < 2; index++)
         {
@@ -37,13 +34,8 @@ public sealed class RetirementHistoryTests
             var query = new LogCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50);
             var original = logs.ReadPage(query).Items;
             Assert.NotEmpty(original);
-            var page = Assert.IsType<ContentRetirementPage>(
+            _ = Assert.IsType<ContentRetirementPage>(
                 retirement.RetireLogsPage(Guid.NewGuid(), "retirement-history", query.RunId, "", 128));
-            var journal = registry.ReadJournal(page.CleanupJournalId);
-            using var lease = fixture.Base.Resources.TryAcquire(page.OperationId,
-                journal.ResourceKeys.Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray()).Lease;
-            Assert.NotNull(lease);
-            Assert.Equal(FileCleanupResult.Cleaned, cleanup.Execute(page.CleanupJournalId, source.Lease, lease, source.PayloadRoots));
             runs.Add((query, original.Select(item => item with
                 { ContentAvailability = RecordContentAvailability.Retired }).ToArray()));
         }

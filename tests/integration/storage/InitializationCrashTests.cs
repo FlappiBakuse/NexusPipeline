@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.Versioning;
@@ -66,7 +65,7 @@ public sealed class InitializationCrashTests
         for (var repetition = 0; repetition < 2; repetition++)
         {
             var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance, Path.Combine(host.Root, "crash-diagnostics"),
-                new JournalStartupAdmission(instance, new(), null, null, null), null));
+                new DomainDatabaseInspection(instance, new()), null));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", error.Message);
             Assert.Equal(frozen.Latest.Root.GetRawText(), AttemptWriterState.Read(instance, database, new(), journal).Latest.Root.GetRawText());
             Assert.Equal(installed, File.ReadAllBytes(source.ConfigurationFile!));

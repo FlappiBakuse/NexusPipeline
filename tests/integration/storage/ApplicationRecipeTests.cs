@@ -20,8 +20,10 @@ public sealed class ApplicationRecipeTests
         using var fixture = new ApplicationRecipeFixture(delta);
         using var archive = fixture.Open();
         var recipe = fixture.Read(archive);
-        var candidate = recipe.Capture(archive, fixture.Before, fixture.Payload, fixture.Feed, fixture.Blobs, fixture.Contracts, default);
-        Assert.Equal(ApplicationTree.Capture(new(SnapshotBudget.Default), fixture.Candidate, default).Entries, candidate.Snapshot.Entries);
+        recipe.Stage(archive, fixture.Original, fixture.OriginalManifest, fixture.OriginalDigest, fixture.Feed, fixture.Payload,
+            fixture.Staging, default);
+        var candidate = ApplicationTree.Capture(new(SnapshotBudget.Default), fixture.Staging, default);
+        Assert.Equal(ApplicationTree.Capture(new(SnapshotBudget.Default), fixture.Candidate, default).Entries, candidate.Entries);
         var expected = new Dictionary<string, byte[]>(StringComparer.Ordinal)
         {
             ["NexusPipeline.exe"] = [11, 17, 23],
@@ -35,7 +37,7 @@ public sealed class ApplicationRecipeTests
             ["resources/desktop/resources/app.asar"] = [53, 59],
             ["resources/payload-manifest.json"] = fixture.Manifest
         };
-        var files = candidate.Snapshot.Entries.Where(entry => entry.Kind == FileObjectKind.File).ToArray();
+        var files = candidate.Entries.Where(entry => entry.Kind == FileObjectKind.File).ToArray();
         Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), files.Select(file => file.RelativePath).Order(StringComparer.Ordinal));
         foreach (var file in files)
         {
@@ -43,12 +45,9 @@ public sealed class ApplicationRecipeTests
             var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
             Assert.Equal(bytes.LongLength, file.SizeBytes);
             Assert.Equal(digest, file.Sha256);
-            using var stored = fixture.Blobs.OpenVerified(Assert.Single(candidate.Contents, blob => blob.Sha256 == digest));
-            using var actual = new MemoryStream();
-            stored.CopyTo(actual);
-            Assert.Equal(bytes, actual.ToArray());
+            Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(fixture.Staging, file.RelativePath)));
         }
-        Assert.DoesNotContain(candidate.Snapshot.Entries, entry => entry.RelativePath.StartsWith("package-info/", StringComparison.Ordinal));
+        Assert.DoesNotContain(candidate.Entries, entry => entry.RelativePath.StartsWith("package-info/", StringComparison.Ordinal));
         Assert.Equal(delta, !recipe.Reused.IsEmpty);
         if (delta)
         {
@@ -56,8 +55,8 @@ public sealed class ApplicationRecipeTests
             Assert.Equal(expected.Keys.Where(path => path is not ("README.md" or "resources/desktop/new.bin" or "resources/payload-manifest.json"))
                 .Order(StringComparer.Ordinal), recipe.Reused.Select(file => file.RelativePath).Order(StringComparer.Ordinal));
             Assert.DoesNotContain(archive.Files, file => recipe.Reused.Any(reused => reused.RelativePath == file.RelativePath));
-            Assert.All(recipe.Reused, file => Assert.Contains(fixture.Before.Contents,
-                blob => blob.Sha256 == file.Sha256 && blob.SizeBytes == file.SizeBytes));
+            Assert.All(recipe.Reused, file => Assert.Contains(fixture.OriginalManifest.Files,
+                item => item.RelativePath == file.RelativePath && item.Sha256 == file.Sha256 && item.SizeBytes == file.SizeBytes));
         }
     }
 
@@ -79,14 +78,15 @@ public sealed class ApplicationRecipeTests
         else if (fault == "removed") recipe["removedFiles"]!.AsArray().Clear();
         using var archive = fixture.Open(recipe);
         var parsed = fixture.Read(archive);
-        var before = fixture.Before;
+        var before = fixture.OriginalManifest;
         if (fault == "reused")
         {
             var name = parsed.Reused[0].RelativePath;
-            File.WriteAllBytes(Path.Combine(fixture.Original, name), [97]);
-            before = new RuntimeTreeTransfer(new(SnapshotBudget.Default), fixture.Blobs).CaptureApplication(fixture.Original, default);
+            before = before with { Files = before.Files.RemoveAll(file => file.RelativePath == name) };
         }
-        Assert.Throws<IOException>(() => parsed.RequireBefore(before, fixture.Payload, fixture.Feed, fixture.Blobs, fixture.Contracts));
+        Assert.Throws<IOException>(() => parsed.Stage(archive, fixture.Original, before, fixture.OriginalDigest, fixture.Feed,
+            fixture.Payload, fixture.Staging, default));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Staging));
     }
 
     [Theory]

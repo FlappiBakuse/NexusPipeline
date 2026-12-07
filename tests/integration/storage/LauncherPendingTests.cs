@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -32,10 +32,9 @@ public sealed class LauncherPendingTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+            new DomainDatabaseInspection(instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(instance, new(), database, owner, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
@@ -60,7 +59,7 @@ public sealed class LauncherPendingTests
             Assert.Equal(expectedStage == "recoveredStopped", mutation is not null);
         }
         finally { await registry.StopMonitorAsync(); }
-        _ = recovery.Recover(lease);
+        _ = recovery(lease);
         Assert.Equal(receipt, new AttemptReceiptStore(database).Read(fixture.Attempt));
         Assert.Equal(launcher.Stage, Assert.Single(ProviderLauncherCodec.Read(
             AttemptWriterState.Read(instance, database, new(), fixture.Parent).Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Stage);
@@ -80,10 +79,9 @@ public sealed class LauncherPendingTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new(), null, null, null), null);
-        var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
-        var index = recovery.Recover(lease);
+            new DomainDatabaseInspection(instance, new()), null);
+        var recovery = (InstanceLease owner) => RuntimeOperationRecovery.Recover(instance, new(), database, owner, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+        var index = recovery(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
         Assert.Equal(JournalPhase.Quarantined, state.Journal.Phase);
         Assert.Equal("retentionPrepared", Assert.Single(ProviderLauncherCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Stage);
@@ -93,7 +91,7 @@ public sealed class LauncherPendingTests
         Assert.Equal(installed, File.ReadAllBytes(fixture.Source.Configuration));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
         Assert.NotEqual(fixture.OriginalIdentity, identity);
-        _ = recovery.Recover(lease);
+        _ = recovery(lease);
         Assert.Null(new AttemptReceiptStore(database).Read(fixture.Attempt));
         Assert.Equal(installed, File.ReadAllBytes(fixture.Source.Configuration));
         Assert.Equal(marker, File.ReadAllBytes(fixture.Fixture.Marker));

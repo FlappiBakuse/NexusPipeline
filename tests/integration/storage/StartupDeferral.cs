@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using Microsoft.Extensions.Hosting;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
@@ -30,7 +31,7 @@ internal static class StartupDeferral
         saved = store.Read();
         using var lease = InstanceLease.Acquire(fixture.Instance, contracts);
         var roots = new PayloadApplyRoots(Path.GetDirectoryName(fixture.HostPath)!, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"));
-        var index = new StartupJournalRecovery(fixture.Instance, contracts, fixture.Database, roots, null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(fixture.Instance, contracts, fixture.Database, lease, roots);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
         var settings = new HostSettingsService(fixture.Instance, fixture.Database, lease, resources,
@@ -44,7 +45,7 @@ internal static class StartupDeferral
         using var externalDesktop = new NativeClientBinding(Environment.ProcessId);
         var lifetime = new Lifetime();
         await using var maintenance = new HostMaintenanceController(fixture.Instance, fixture.Database, lease, contracts,
-            roots, lifecycle, resources, lifetime, externalDesktop, inheritedOrigin: null, ownedDesktop: null,
+            roots, lifecycle, resources, lifetime, externalDesktop, ownedDesktop: null,
             scheduling: null, desktopControl: null, serviceRestart: null, packages, webPort: 0, mcpPort: default, remote: false);
         await using var automatic = new HostAutomaticUpdates(fixture.Instance, fixture.Database, settings, updates,
             maintenance, packages, extensions, CancellationToken.None, null);
@@ -60,7 +61,7 @@ internal static class StartupDeferral
         Assert.False(lifetime.Stopped);
         Assert.Equal("original", File.ReadAllText(Path.Combine(roots.HostPayloadRoot, "README.md")));
         fixture.UseOperation(operation, HostAutomaticUpdates.Subject);
-        var source = new UpdateSourceCodec(fixture.Instance, contracts).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
+        var source = fixture.Update;
         Assert.Equal(UpdateWindowMode.Headless, source.Window.Mode);
         Assert.False(source.Window.Visible);
         Console.WriteLine($"startup discovery=0.18.1; handoff=desktop_family_proof_required; persisted=NextStartup; operation={operation:D}");

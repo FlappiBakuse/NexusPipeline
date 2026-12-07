@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
@@ -30,7 +29,7 @@ public sealed class RetirementGuardTests
         await using var fixture = await ProviderRuntimeFixture.CreateAsync("retry-interrupted",
             retrySafe: true, retryApproved: true, maximumAttempts: 2);
         var receipt = await fixture.RunInterruptedAsync(); var source = fixture.Source;
-        var observed = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(receipt.JournalId, null);
+        var observed = new OperationWriterStore(source.Database).ObserveForCurrentExecutor(receipt.JournalId, null);
         Assert.True(observed.IsComplete); Assert.Equal(NexusPipeline.Core.Execution.WriterState.Stopped, observed.State);
         var commits = source.Database.CommitSequence;
         var service = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);

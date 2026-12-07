@@ -4,6 +4,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Core.Maintenance;
 
 namespace NexusPipeline.Platform.Maintenance;
 
@@ -80,12 +81,6 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
             throw Invalid();
     }
 
-    internal static void RequireTree(ArchivedFileTree tree, ApplicationManifest manifest, BlobReference original, bool allowMissing)
-    {
-        RuntimeTreeTransfer.ValidateArchive(tree);
-        RequireSnapshot(tree.Snapshot, manifest, original.SizeBytes, original.Sha256, allowMissing);
-    }
-
     internal static void RequireSnapshot(FileTreeSnapshot snapshot, ApplicationManifest manifest, long manifestBytes,
         string manifestSha256, bool allowMissing)
     {
@@ -110,4 +105,16 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
     }
 
     internal static IOException Invalid() => new("update_payload_manifest_unbound");
+}
+
+internal sealed record UpdatePayloadFile(string RelativePath, long SizeBytes, string Sha256, string Kind);
+internal sealed class UpdateManifestCodec(ContractReader contracts)
+{
+    internal ApplicationManifest Read(ReadOnlyMemory<byte> original, HostUpdateRelease release, string? requiredProfile)
+    {
+        if (Convert.ToHexStringLower(SHA256.HashData(original.Span)) != release.PayloadManifestSha256) throw ApplicationManifest.Invalid();
+        var application = ApplicationManifest.Read(contracts, original, requiredProfile);
+        if (application.HostVersion != release.HostVersion) throw ApplicationManifest.Invalid();
+        return application;
+    }
 }

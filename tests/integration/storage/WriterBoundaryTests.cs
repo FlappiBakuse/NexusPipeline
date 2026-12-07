@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -74,7 +73,7 @@ public sealed class WriterBoundaryTests
         try
         {
             Assert.Equal("writer_job_closure_gate_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Source.Instance,
-                Path.Combine(fixture.Base.Source.Root, "duration-diagnostic"), new JournalStartupAdmission(fixture.Base.Source.Instance, new(), null, null, null), null)).Message);
+                Path.Combine(fixture.Base.Source.Root, "duration-diagnostic"), new DomainDatabaseInspection(fixture.Base.Source.Instance, new()), null)).Message);
             Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration));
             Assert.Equal(frozen + 1, Current(fixture).ClosedElapsedMilliseconds);
         }

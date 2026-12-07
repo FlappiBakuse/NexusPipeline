@@ -1,4 +1,3 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -105,7 +104,7 @@ public sealed class LogCatalogTests
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "log-limit-migration-inspection"),
-                new JournalStartupAdmission(instance, new(), null, null, null), lease);
+                new DomainDatabaseInspection(instance, new()), lease);
             Assert.Equal(entries, new LogCatalogReader(instance, reopened)
                 .ReadPage(new(runId, attemptId, -1, 50)).Items.ToArray());
             Assert.NotNull(new AttemptReceiptStore(reopened).Read(attemptId));

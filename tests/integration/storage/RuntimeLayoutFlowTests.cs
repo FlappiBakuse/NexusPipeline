@@ -1,5 +1,4 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
@@ -91,7 +90,7 @@ public sealed class RuntimeLayoutFlowTests
         Assert.False(database.HistoryRebuildPending);
         Assert.Equal(summaries.OrderBy(item => item.FinalAttempt.RunId),
             new RunRecordStore(database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items.OrderBy(item => item.FinalAttempt.RunId));
-        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
+        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, roots);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources, index, new(), trust);
         runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));

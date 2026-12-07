@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -26,9 +27,8 @@ internal static class HooksCrashFixture
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
-                new JournalStartupAdmission(instance, new(), null, null, null), null);
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")), null).Recover(lease);
+                new DomainDatabaseInspection(instance, new()), null);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")));
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
             var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7), null, null, null, null);
             var operation = value.GetProperty("operationId").GetGuid(); var subject = value.GetProperty("subject").GetString()!;

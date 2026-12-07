@@ -1,4 +1,5 @@
-using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -24,9 +25,8 @@ internal static class ControllerCrashFixture
             foreach (var target in request.Targets) OwnedFixtureEvidence.RequirePath(target.TargetPath);
             var id = input.GetProperty("sessionId").GetGuid(); var completion = input.GetProperty("completionId").GetGuid();
             var instance = new InstanceRoot(new()).OpenExisting(runtime); using var lease = InstanceLease.Acquire(instance, new());
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "controller-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
-            var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "controller-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
+            var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(Path.GetDirectoryName(inputPath)!, Path.Combine(instance.RuntimeRoot, "extensions")));
             var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
             using var controller = new ConfigurationEditController(instance, database, new(), lease, resources, index,
                 new Observer(input.GetProperty("point").GetString()!, editorReport, report), null);
