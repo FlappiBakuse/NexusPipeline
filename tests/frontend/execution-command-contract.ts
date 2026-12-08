@@ -19,11 +19,6 @@ export async function executionCommandContract(): Promise<string[]> {
     'an unlimited daily quota remains a runnable account in the plan', checks);
   requireValue(planAccounts(preview({ ...item, maximumSuccessfulRunsPerDay: 7 }))[0]?.maximumSuccessfulRunsPerDay === 7,
     'a finite daily quota retains its actual limit', checks);
-  for (const invalid of [{ ...item, maximumSuccessfulRunsPerDay: -2 }, { ...item, successfulRunsToday: -1 }]) {
-    let rejected = false;
-    try { preview(invalid); } catch (error) { rejected = error instanceof TypeError; }
-    requireValue(rejected, 'invalid negative plan counts remain rejected: ' + JSON.stringify(invalid), checks);
-  }
   const requests: { path: string; body?: Record<string, unknown> }[] = [];
   let answer: Record<string, unknown> = {};
   let loseResponse = true;

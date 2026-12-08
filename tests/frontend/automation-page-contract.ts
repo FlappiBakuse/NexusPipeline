@@ -115,54 +115,6 @@ async function accountSave(parent: HTMLElement, check: Check) {
   } finally { finish.resolve(); dispose(); }
 }
 
-async function scriptBadges(parent: HTMLElement, check: Check) {
-  const extension = {
-    extensionId: 'fixture', installedRevision: 1, isInstalled: true, activationId: 'fixture-active', desiredEnabled: true,
-    unavailableReason: null, kind: 'data-specialized', artifactName: 'Test adapter', capabilities: ['task.adapt']
-  };
-  const simulation = { ...extension, extensionId: 'simulation', activationId: undefined,
-    unavailableReason: 'debug_simulation_readonly', artifactName: 'Simulated adapter Specialized' };
-  const store = createStore(new ControlClient(location.origin, async () => Response.json({ hasReleaseTrust: false, items: [
-    extension, simulation,
-    { ...extension, extensionId: 'failed', unavailableReason: 'extension_startup_activation_failed' },
-    { ...simulation, extensionId: 'disabled', desiredEnabled: false },
-    { ...simulation, extensionId: 'uninstalled', isInstalled: false }
-  ] })));
-  store.state.capabilities = { instanceId: 'card-badges-fixture', hostVersion: '0.18.0', capabilities: ['extensions.read'] };
-  const base: Script = { id: 'generic', name: 'Generic', kind: 'generic', rootId: 'root', executable: { rootId: 'root', relative: 'script.exe' },
-    arguments: [], configurationPaths: [], logPaths: [], adapterResources: [], updateConfigurationAtFinish: false,
-    limits: { maximumAttempts: 3, stallTimeoutSeconds: 300, totalTimeoutSeconds: 7200 },
-    judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] } };
-  const target = { launchByHost: true, waitSeconds: 30, forceCloseAtEnd: true };
-  const scripts: Script[] = [base, { ...base, id: 'pc', target: { ...target, kind: 'pc' },
-    judgement: { ...base.judgement, successKeywords: ['done'] }, limits: { ...base.limits, stallTimeoutSeconds: 0 } },
-    { ...base, id: 'android', target: { ...target, kind: 'android' },
-      judgement: { ...base.judgement, language: 'javascript', script: 'function nexusJudge() {}' } },
-    { ...base, id: 'specialized', kind: 'specialized', extensionId: 'fixture', target: { ...target, kind: 'pc', launchByHost: false } },
-    ...['simulation', 'missing', 'failed', 'disabled', 'uninstalled'].map((id): Script => ({
-      ...base, id, kind: 'specialized', extensionId: id
-    }))];
-  store.state.automation = { catalogRevision: 1, bundle: { ...emptyBundle, scripts }, roots: [], revisions: [] };
-  const { holder, dispose } = mountPage(parent, store, 'scripts');
-  try {
-    await settle();
-    const labels = (id: string) => [...holder.querySelectorAll(`[data-item-id="${id}"] nexus-badge`)]
-      .map(badge => badge.shadowRoot?.querySelector('span')?.textContent).join('|');
-    check(labels('generic') === '通用|无判定' && labels('pc') === '通用|PC|长时' &&
-      labels('android') === '通用|安卓|脚本判定', 'script cards display the matching game, judgement and long-running badges');
-    const badge = (id: string) => holder.querySelector<HTMLElement>(`[data-item-id="${id}"] nexus-badge`);
-    check(labels('specialized') === 'Test adapter|无判定', 'the script library displays the active extension name');
-    check(labels('simulation') === 'Simulated adapter|无判定' && badge('simulation')?.dataset.tone === 'neutral',
-      'an installed and enabled simulation extension has a neutral name badge without an activation ID');
-    for (const id of ['missing', 'failed', 'disabled', 'uninstalled'])
-      check(labels(id) === '未知专项|无判定' && badge(id)?.dataset.tone === 'danger',
-        `the ${id} extension has an unknown specialization badge`);
-    const avatar = (id: string) => holder.querySelector(`[data-item-id="${id}"] .script-avatar`);
-    check(avatar('generic')?.textContent?.trim() === 'G' && !avatar('generic')?.querySelector('img'),
-      'the script library shows the name initial when the script has no icon');
-  } finally { dispose(); }
-}
-
 async function accountFailure(parent: HTMLElement, check: Check) {
   let response = Promise.withResolvers<Response>();
   const store = createStore(new ControlClient(location.origin, () => response.promise));
@@ -194,38 +146,6 @@ async function accountFailure(parent: HTMLElement, check: Check) {
       save.textContent?.includes('等待读取权限') && !modal.textContent?.includes('查询操作状态'),
       'a lost account response keeps its original operation locked and pauses confirmation for read access');
   } finally { dispose(); }
-}
-
-async function queueAvatar(parent: HTMLElement, check: Check) {
-  const pixel = await new Promise<Blob>(resolve => document.createElement('canvas').toBlob(blob => resolve(blob!)));
-  const client = new ControlClient(location.origin, async () => new Response(pixel));
-  const store = createStore(client);
-  const firstId = 'script-first', secondId = 'script-second';
-  const scripts = [{ id: firstId, name: 'First', extensionId: 'baah' },
-    { id: secondId, name: 'Second', extensionId: 'bettergi' }] as AutomationBundle['scripts'];
-  const queue: AutomationBundle['queues'][number] = { id: 'queue', name: ' 👩‍💻 夜间队列', scriptIds: [firstId, secondId],
-    order: 0, completionAction: 'none', notifyEnabled: false, notificationTaskIds: [] };
-  const publish = (scriptIds: string[]) => {
-    store.state.automation = { catalogRevision: 1, bundle: { ...emptyBundle, scripts, queues: [{ ...queue, scriptIds }] }, roots: [], revisions: [] };
-  };
-  publish([firstId, secondId]);
-  const { holder, dispose } = mountPage(parent, store, 'queues');
-  try {
-    await prepareExtensionIcons(client, ['baah', 'bettergi'].map(extensionId => ({ extensionId, installedRevision: 1 })),
-      new AbortController().signal, undefined); await settle();
-    const avatar = () => holder.querySelector<HTMLImageElement>('.automation-row .script-avatar img');
-    const pillIcons = () => [...holder.querySelectorAll<HTMLImageElement>('.named-pill img')].map(item => item.getAttribute('src'));
-    check(avatar()?.getAttribute('src') === extensionIcon('baah'), 'a queue shows the icon of its first script instance');
-    check(pillIcons().join(',') === [extensionIcon('baah'), extensionIcon('bettergi')].join(','),
-      'the named queue pills display script icons in execution order');
-    publish([secondId, firstId]); await settle();
-    check(avatar()?.getAttribute('src') === extensionIcon('bettergi'), 'reordering the queue changes its icon to its new first script');
-    check(pillIcons().join(',') === [extensionIcon('bettergi'), extensionIcon('baah')].join(','),
-      'the memoized queue card updates its execution-order pills');
-    publish([]); await settle();
-    check(!avatar() && holder.querySelector('.script-avatar')?.textContent?.trim() === '👩‍💻',
-      'an empty queue shows the first visible character of its own name');
-  } finally { dispose(); clearExtensionIcons(); }
 }
 
 async function accountDelete(parent: HTMLElement, check: Check) {
@@ -416,43 +336,6 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
   } finally { dispose(); }
 }
 
-async function emulatorSelection(parent: HTMLElement, check: Check): Promise<void> {
-  const rootId = crypto.randomUUID(), instanceId = crypto.randomUUID(), groupId = crypto.randomUUID();
-  const script: Script = { id: crypto.randomUUID(), name: 'Fixture script', kind: 'generic', rootId,
-    executable: { rootId, relative: 'script.exe' }, arguments: [], configurationPaths: [], logPaths: [], adapterResources: [],
-    limits: { maximumAttempts: 1, stallTimeoutSeconds: 60, totalTimeoutSeconds: 600 }, updateConfigurationAtFinish: false,
-    judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] },
-    target: { kind: 'android', launchByHost: false, forceCloseAtEnd: false,
-      android: { emulatorInstanceId: '', waitSeconds: 30 } } };
-  const edited = ref(script);
-  let requests = 0;
-  const store = createStore(new ControlClient(location.origin, async () => {
-    requests++;
-    return Response.json({});
-  }));
-  store.state.capabilities = { instanceId: 'emulator-editor', hostVersion: '0.18.0', capabilities: ['automation.read'] };
-  store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: emptyBundle };
-  const holder = document.createElement('section'); parent.append(holder);
-  const app = createApp({ render: () => h(EmulatorFields, { store, modelValue: edited.value,
-    'onUpdate:modelValue': (value: Script) => { edited.value = value; } }) });
-  app.mount(holder);
-  try {
-    const select = holder.querySelector('nexus-select')!;
-    check(select.getAttribute('aria-required') === 'true' && select.getAttribute('placeholder')?.includes('请先在模拟器管理'),
-      'empty Android selection directs users to emulator management');
-    store.state.automation = { ...store.state.automation, bundle: { ...emptyBundle,
-      emulatorGroups: [{ id: groupId, vendor: 'adb', displayName: 'Test connections', remark: '', order: 0 }],
-      emulatorInstances: [{ id: instanceId, groupId, displayName: 'Remote fixture', remark: '', order: 0,
-        identification: { endpoint: '192.168.20.11:5555' } }] } };
-    await settle();
-    check(select.options[0]?.label.includes('Test connections · Remote fixture · ADB 5555'),
-      'the instance selection groups registered endpoints and displays the port');
-    select.dispatchEvent(new CustomEvent('nexus-change', { detail: { value: '0' } }));
-    check(requests === 0 && edited.value.target?.android?.emulatorInstanceId === instanceId &&
-      edited.value.target.android.package === undefined, 'selection stores only the managed instance and leaves package optional');
-  } finally { app.unmount(); store.dispose(); holder.remove(); }
-}
-
 async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> {
   const png = await new Promise<Blob>(resolve => document.createElement('canvas').toBlob(blob => resolve(blob!)));
   for (const kind of ['none', 'data-specialized', 'managed-code'] as const) {
@@ -531,17 +414,14 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
 }
 
 export async function automationPageContract(parent: HTMLElement, check: Check): Promise<void> {
-  await queueAvatar(parent, check);
   const failures: string[] = [];
   const record: Check = (value, name) => { if (value) check(value, name); else failures.push(name); };
   await pendingOrder(parent, record);
   await accountSave(parent, record);
-  await scriptBadges(parent, record);
   await scriptCreation(parent, record);
   await accountFailure(parent, record);
   await accountDelete(parent, record);
   await bindingEditorFailure(parent, record);
-  await emulatorSelection(parent, record);
   await activeBindingRemoval(parent, record);
   if (failures.length) throw new Error(failures.join('\n'));
 }

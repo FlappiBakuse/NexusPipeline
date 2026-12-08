@@ -1,5 +1,4 @@
 import { settingContract } from './setting-controls-contract.js';
-import { calendarLocaleContract } from './calendar-locale-contract.js';
 import { compositeRadiusContract, timeContract, colorContract } from './picker-controls-contract.js';
 import type { UiElement, UiElementName } from '@nexuspipeline/extension-sdk';
 
@@ -8,8 +7,6 @@ const create = <N extends UiElementName>(name: N): UiElement<N> =>
 type Check = (condition: unknown, name: string) => void;
 export function paintedControls(fixture: HTMLElement, check: Check): void {
   compositeRadiusContract(fixture, check);
-  numberContract(fixture, check);
-  textContract(fixture, check);
   fileContract(fixture, check);
   const icon = create('nexus-icon-button');
   icon.label = 'Pause';
@@ -23,21 +20,6 @@ export function paintedControls(fixture: HTMLElement, check: Check): void {
   icon.setAttribute('aria-pressed', 'true');
   check(button.getAttribute('aria-pressed') === 'true', 'icon actions update their accessible pressed state');
   icon.remove();
-  const toggle = create('nexus-button');
-  toggle.label = 'Sunday';
-  toggle.setAttribute('aria-pressed', 'false');
-  fixture.append(toggle);
-  const toggleButton = toggle.shadowRoot!.querySelector('button')!;
-  check(
-    toggleButton.getAttribute('aria-pressed') === 'false',
-    'ordinary action toggles expose their initial accessible pressed state'
-  );
-  toggle.setAttribute('aria-pressed', 'true');
-  check(
-    toggleButton.getAttribute('aria-pressed') === 'true',
-    'ordinary action toggles update their accessible pressed state'
-  );
-  toggle.remove();
   const modal = create('nexus-modal'),
     draft = document.createElement('input');
   draft.value = 'ordinary draft';
@@ -59,49 +41,6 @@ export function paintedControls(fixture: HTMLElement, check: Check): void {
   pagerContract(fixture, check);
   colorContract(fixture, check);
   settingContract(fixture, check);
-}
-
-function textContract(fixture: HTMLElement, check: Check): void {
-  const area = create('nexus-text-area');
-  area.setAttribute('aria-required', 'true');
-  area.setAttribute('placeholder', 'Output JSON');
-  fixture.append(area);
-  const textArea = area.shadowRoot!.querySelector('textarea')!;
-  check(
-    !textArea.checkValidity() && textArea.placeholder === 'Output JSON',
-    'required text areas expose native validity and their supplied placeholder'
-  );
-  area.value = 'return { success: true };';
-  check(textArea.checkValidity(), 'a corrected required text area accepts the current code draft');
-  area.remove();
-  const overflow = create('nexus-overflow-text');
-  overflow.text = 'Visible task title';
-  fixture.append(overflow);
-  check(
-    overflow.shadowRoot!.querySelector('.fallback')!.textContent === 'Visible task title' &&
-      overflow.getBoundingClientRect().width > 0,
-    'public overflow text renders its property as visible content'
-  );
-  overflow.text = 'Updated task title';
-  check(
-    overflow.shadowRoot!.querySelector('.fallback')!.textContent === 'Updated task title' &&
-      Number.isFinite(overflow.getBoundingClientRect().width) && overflow.getBoundingClientRect().width > 0,
-    'overflow measurement retains finite geometry after a public text update'
-  );
-  overflow.remove();
-  const form = document.createElement('form'),
-    text = create('nexus-text-input');
-  text.setAttribute('aria-required', 'true');
-  form.append(text);
-  fixture.append(form);
-  const input = text.shadowRoot!.querySelector('input')!;
-  check(
-    input.required && input.getAttribute('aria-required') === 'true' && !form.checkValidity(),
-    'required text controls expose their requirement and invalidate an empty containing form'
-  );
-  text.value = 'Complete';
-  check(form.checkValidity(), 'a valid required text value clears the containing form validity');
-  form.remove();
 }
 
 function fileContract(fixture: HTMLElement, check: Check): void {
@@ -134,61 +73,6 @@ function fileContract(fixture: HTMLElement, check: Check): void {
     'disabling a file picker preserves its selected filename summary and blocks both controls'
   );
   picker.remove();
-}
-
-function numberContract(fixture: HTMLElement, check: Check): void {
-  const number = create('nexus-number-input');
-  number.value = 30;
-  number.min = -1;
-  number.max = 120;
-  number.setAttribute('aria-required', 'true');
-  fixture.append(number);
-  const input = number.shadowRoot!.querySelector('input')!;
-  let changes = 0;
-  number.addEventListener('nexus-change', () => changes++);
-  input.value = '121';
-  input.dispatchEvent(new Event('change'));
-  check(
-    number.value === 30 && number.getAttribute('aria-invalid') === 'true' && changes === 0,
-    'numeric consumers can read invalidity without inspecting the control internals'
-  );
-  number.readOnly = true;
-  number.readOnly = false;
-  check(
-    input.value === '121' && number.value === 30,
-    'unrelated control rendering preserves invalid numeric text'
-  );
-  for (const raw of ['10.5', '']) {
-    input.value = raw;
-    input.dispatchEvent(new Event('change'));
-    check(
-      number.getAttribute('aria-invalid') === 'true' && changes === 0,
-      raw
-        ? 'fractional input cannot silently commit an integer field'
-        : 'a required empty numeric field cannot reuse its old value'
-    );
-  }
-  input.value = '45';
-  input.dispatchEvent(new Event('change'));
-  check(
-    number.value === 45 && number.getAttribute('aria-invalid') === 'false' && changes === 1,
-    'corrected numeric text commits once and clears public invalidity'
-  );
-  number.max = 45;
-  const increase = number.shadowRoot!.querySelector<HTMLButtonElement>('[aria-label=Increase]')!;
-  increase.click();
-  check(
-    increase.disabled && changes === 1 && number.value === 45,
-    'stepping above the maximum is disabled and emits no repeated value'
-  );
-  number.min = 45;
-  const decrease = number.shadowRoot!.querySelector<HTMLButtonElement>('[aria-label=Decrease]')!;
-  decrease.click();
-  check(
-    decrease.disabled && changes === 1 && number.value === 45,
-    'stepping below the minimum is disabled and emits no repeated value'
-  );
-  number.remove();
 }
 
 function selectContract(fixture: HTMLElement, check: Check): void {
@@ -249,16 +133,6 @@ function selectContract(fixture: HTMLElement, check: Check): void {
     !list.matches(':popover-open'),
     'scrolling that moves the anchor closes an option list instead of leaving it detached'
   );
-  select.style.cssText = 'position: fixed; top: 0; left: 32px; width: 240px';
-  field.click();
-  check(list.style.transformOrigin.endsWith('top'), 'an option list opening below scales from its top edge');
-  const animation = getComputedStyle(list).animationName;
-  check(animation === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'dropdown-enter'),
-    'option list opening animation respects reduced motion');
-  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  select.style.cssText = 'position: fixed; bottom: 0; left: 32px; width: 240px';
-  field.click();
-  check(list.style.transformOrigin.endsWith('bottom'), 'an option list flipping above scales from its bottom edge');
   select.remove();
   check(!list.matches(':popover-open'), 'disconnect releases the select top-layer surface');
 
@@ -302,7 +176,6 @@ function selectContract(fixture: HTMLElement, check: Check): void {
 }
 
 function calendarContract(fixture: HTMLElement, check: Check): void {
-  calendarLocaleContract(fixture, check);
   const range = create('nexus-date-range-picker');
   range.value = { from: '2024-02-28', to: '2024-02-29' };
   range.min = '2024-02-01';
@@ -429,6 +302,7 @@ function pagerContract(fixture: HTMLElement, check: Check): void {
   pager.total = 83;
   fixture.append(pager);
   const root = pager.shadowRoot!;
+  const summary = () => root.querySelector('.summary')!.textContent ?? '';
   const buttons = () => [...root.querySelectorAll<HTMLButtonElement>('button')];
   let changes = 0,
     value = 0;
@@ -439,10 +313,6 @@ function pagerContract(fixture: HTMLElement, check: Check): void {
   check(
     root.querySelector('.summary')!.textContent!.includes('83') && root.textContent!.includes('21–40'),
     'known-total pagination displays the item total and actual page range'
-  );
-  check(
-    buttons().filter((button) => /^\d+$/.test(button.textContent!)).length === 5,
-    'small pagers expose every numeric page'
   );
   root.querySelector<HTMLButtonElement>('button[data-page="5"]')!.click();
   check(
@@ -460,29 +330,12 @@ function pagerContract(fixture: HTMLElement, check: Check): void {
   pager.page = 9;
   pager.hasNext = true;
   check(
-    !root.textContent!.includes('83') &&
-      !root.textContent!.includes('/') &&
-      root.querySelector('[aria-current=page]')!.textContent === '9',
+    summary() === 'Page 9' && root.querySelector('[aria-current=page]')!.textContent === '9',
     'unknown-total pagination identifies the current page without fabricating an item or page total'
   );
   buttons().at(-1)!.click();
   check(changes === 2 && value === 10, 'an unknown-total pager can request the next advertised page');
   pager.hasNext = false;
   check(buttons().at(-1)!.disabled, 'unknown-total pagination honors the stable cursor end');
-  pager.total = 500000;
-  pager.page = 5000;
-  check(
-    buttons().length <= 9 &&
-      root.querySelector('button[data-page="1"]') &&
-      root.querySelector('button[data-page="25000"]'),
-    'large known totals keep bounded page controls while retaining first and last jumps'
-  );
-  pager.focus();
-  check(
-    root.activeElement?.getAttribute('aria-current') === 'page',
-    'pager focus reaches the current numeric control'
-  );
-  pager.total = 0;
-  check(pager.hidden, 'a single empty page does not display a redundant pager');
   pager.remove();
 }

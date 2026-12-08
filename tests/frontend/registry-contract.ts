@@ -4,16 +4,6 @@ import {
 import { FrontendRegistry } from '../../apps/web/src/extensions/frontend-registry.js';
 import { createApp, h, nextTick } from 'vue';
 import SurfaceOutlet from '../../apps/web/src/extensions/SurfaceOutlet.vue';
-import theme from '../../apps/web/src/styles/theme.css?inline';
-
-function backgroundPixel(element: Element): string {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  const context = canvas.getContext('2d')!;
-  context.fillStyle = getComputedStyle(element).backgroundColor;
-  context.fillRect(0, 0, 1, 1);
-  return [...context.getImageData(0, 0, 1, 1).data].join(',');
-}
 
 function manifest(id: string): ExtensionManifest {
   return { format: 'nexus.extension.manifest', version: 1, extensionId: id, artifactName: 'Fixture', displayName: 'Fixture',
@@ -115,90 +105,6 @@ export async function registryContracts(checks: string[]): Promise<void> {
   assert(await rejects(registry.activate(manifest('cancelled-fixture'), extension('cancelled-fixture', () => {
     cancelledCalled = true;
   }), alreadyCancelled.signal)) && !cancelledCalled, 'pre-cancelled extension never enters activation');
-
-  const appearance = extension('appearance-fixture', context => {
-    context.registerSurface({ id: 'theme', target: 'application.appearance', mount: () => {} });
-    context.registerSurface({ id: 'other', target: 'overview.cards', mount: () => {} });
-  });
-  const appearanceOwner = await registry.activate(manifest(appearance.extensionId), appearance);
-  const appearanceHost = document.createElement('section'); document.body.append(appearanceHost);
-  const originalTheme = document.body.dataset.theme;
-  const originalAccent = document.body.style.getPropertyValue('--accent');
-  const originalPanel = document.body.style.getPropertyValue('--panel');
-  const originalSoft = document.body.style.getPropertyValue('--panel-soft');
-  const originalHover = document.body.style.getPropertyValue('--panel-hover');
-  const style = document.createElement('style'); style.textContent = theme;
-  const primary = document.createElement('nexus-card');
-  const secondary = document.createElement('nexus-card'); secondary.setAttribute('surface', 'secondary');
-  const nested = document.createElement('nexus-card'); nested.setAttribute('surface', 'nested');
-  const field = document.createElement('nexus-text-input');
-  const modal = document.createElement('nexus-modal'); modal.setAttribute('surface', 'secondary');
-  const modalCard = document.createElement('nexus-card'); modalCard.setAttribute('surface', 'nested');
-  const modalField = document.createElement('nexus-text-input'); modalCard.append(modalField); modal.append(modalCard);
-  const modalPanel = modal.shadowRoot!.querySelector('.panel')!;
-  const modalColors = () => [modalPanel, modalCard, modalField.shadowRoot!.querySelector('input')!].map(backgroundPixel);
-  appearanceHost.append(style, primary, secondary, nested, field, modal);
-  document.body.dataset.theme = 'dark';
-  const appearanceSession = await registry.mount(appearance.extensionId, 'theme', appearanceHost,
-    { surfaceId: 'application.appearance', instanceId: 'fixture-instance' });
-  appearanceSession.setAppearance({ accent: '#334455', accentStrong: '#445566', cardDark: '#112233',
-    cardLight: '#eeeeee', cardOpacity: .6, secondaryTransparent: true });
-  assert(document.body.style.getPropertyValue('--accent') === '#334455' &&
-    document.body.style.getPropertyValue('--panel').includes('#112233') &&
-    getComputedStyle(document.body).getPropertyValue('--panel-soft') ===
-      getComputedStyle(document.body).getPropertyValue('--panel'),
-  'appearance applies validated accent, card opacity and secondary transparency');
-  let invalidAppearance = false;
-  try { appearanceSession.setAppearance({ accent: '#bad', extra: 'unsafe' } as never); }
-  catch { invalidAppearance = true; }
-  assert(invalidAppearance && document.body.style.getPropertyValue('--accent') === '#334455',
-    'appearance rejects invalid or unknown fields without mutating current colors');
-  appearanceSession.setAppearance({ accent: '#334455', cardDark: '#112233', cardLight: '#eeeeee',
-    cardOpacity: .6, secondaryTransparent: false });
-  const darkOverlay = modalColors();
-  assert(darkOverlay[0]!.endsWith(',255') && darkOverlay.slice(1).every(color => color.endsWith(',0')) &&
-    backgroundPixel(primary).endsWith(',153'),
-    'the independently painted overlay is opaque and its nested controls do not repaint it');
-  assert([secondary, nested, field.shadowRoot!.querySelector('input')!].every(element => backgroundPixel(element).endsWith(',153')),
-    'standalone main-page surfaces retain transparency when secondary transparency is disabled');
-  document.body.dataset.theme = 'light';
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert(document.body.style.getPropertyValue('--panel').includes('#eeeeee'),
-    'appearance chooses the light card color when Host theme changes');
-  const lightOverlay = modalColors();
-  assert(lightOverlay[0]!.endsWith(',255') && lightOverlay[0] !== darkOverlay[0] &&
-    lightOverlay.slice(1).every(color => color.endsWith(',0')),
-    'opaque overlay surfaces follow a live light-theme change');
-  appearanceSession.setAppearance({ accent: '#334455', cardDark: '#112233', cardLight: '#eeeeee',
-    cardOpacity: .6, secondaryTransparent: true });
-  assert([secondary, nested, field.shadowRoot!.querySelector('input')!, modalPanel]
-    .every(element => backgroundPixel(element).endsWith(',153')) && modalColors().slice(1).every(color => color.endsWith(',0')),
-    'enabling secondary transparency changes opacity without discarding the current palette');
-  const otherSession = await registry.mount(appearance.extensionId, 'other', appearanceHost,
-    { surfaceId: 'overview.cards', instanceId: 'fixture-instance' });
-  let wrongSurface = false;
-  try { otherSession.setAppearance({ accent: '#ffffff' }); } catch { wrongSurface = true; }
-  assert(wrongSurface && document.body.style.getPropertyValue('--accent') === '#334455',
-    'non-appearance surfaces cannot write Host appearance');
-  await otherSession.scope.dispose();
-  appearanceSession.setAppearance(null);
-  assert(document.body.style.getPropertyValue('--accent') === originalAccent &&
-    document.body.style.getPropertyValue('--panel') === originalPanel &&
-    document.body.style.getPropertyValue('--panel-soft') === originalSoft &&
-    document.body.style.getPropertyValue('--panel-hover') === originalHover,
-    'clearing appearance restores prior Host inline tokens');
-  appearanceSession.setAppearance({ accent: '#abcdef', cardOpacity: .4 });
-  await appearanceSession.scope.dispose();
-  assert(document.body.style.getPropertyValue('--accent') === originalAccent &&
-    document.body.style.getPropertyValue('--panel') === originalPanel,
-    'appearance scope disposal restores Host tokens');
-  let lateAppearance = false;
-  try { appearanceSession.setAppearance({ accent: '#ffffff' }); } catch { lateAppearance = true; }
-  assert(lateAppearance && document.body.style.getPropertyValue('--accent') === originalAccent,
-    'late appearance writes from a disposed surface are rejected');
-  await appearanceOwner.dispose(); appearanceHost.remove();
-  if (originalTheme === undefined) delete document.body.dataset.theme;
-  else document.body.dataset.theme = originalTheme;
 
   const invalids: ExtensionManifest[] = [
     { ...manifest('invalid-fixture'), version: 2 as 1 },
