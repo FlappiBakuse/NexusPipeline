@@ -9,7 +9,6 @@ namespace NexusPipeline.Platform.Settings;
 internal sealed class DebugHistoryReceipts : IDisposable
 {
     private readonly SqliteCommand _insert;
-    private readonly SqliteCommand _clearDirty;
 
     internal DebugHistoryReceipts(SqliteConnection connection, SqliteTransaction transaction)
     {
@@ -27,8 +26,6 @@ internal sealed class DebugHistoryReceipts : IDisposable
             _insert.Parameters.Add(name, SqliteType.Text);
         foreach (var name in new[] { "$ordinal", "$engine", "$business", "$lifecycle", "$recovery" })
             _insert.Parameters.Add(name, SqliteType.Integer);
-        _clearDirty = DatabaseConnections.Command(connection, transaction, "DELETE FROM history_dirty_attempts WHERE run_id=$run;");
-        _clearDirty.Parameters.Add("$run", SqliteType.Text);
     }
 
     internal void Index(RunSummary summary)
@@ -56,13 +53,7 @@ internal sealed class DebugHistoryReceipts : IDisposable
             _insert.Parameters["$started"].Value = started.ToString("O", CultureInfo.InvariantCulture);
             _insert.ExecuteNonQuery();
         }
-        _clearDirty.Parameters["$run"].Value = run;
-        _clearDirty.ExecuteNonQuery();
     }
 
-    public void Dispose()
-    {
-        _clearDirty.Dispose();
-        _insert.Dispose();
-    }
+    public void Dispose() => _insert.Dispose();
 }

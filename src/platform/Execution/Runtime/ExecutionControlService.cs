@@ -41,7 +41,7 @@ public sealed class ExecutionControlService(RuntimeInstance instance, NexusState
             if (accepted.JournalId != source.JournalId || accepted.Plan != AttemptPreparedBinding.Reference(instance, journal))
                 throw new OperationConflictException();
             var plan = new AttemptPlanCodec(instance, contracts, new(instance, contracts)).ReadMetadata(accepted.Plan).Plan;
-            StartSourceRows.RequireAttempt(source, plan);
+            ExecutionStartStore.RequireAttempt(source, plan);
             return new ExecutionControlAcceptance(accepted.Acceptance, source.RunId,
                 Guid.ParseExact(plan.AttemptId, "D"), "accepted");
         });
@@ -55,7 +55,7 @@ public sealed class ExecutionControlService(RuntimeInstance instance, NexusState
             var source = ReadSource(startOperationId, subject);
             var journal = new OperationRecoveryStore(database).ReadJournal(source.JournalId);
             var plan = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, journal).Plan;
-            StartSourceRows.RequireAttempt(source, plan);
+            ExecutionStartStore.RequireAttempt(source, plan);
             if (source.RunId != runId || plan.AttemptId != attemptId.ToString("D"))
                 throw new OperationConflictException();
             var identity = ExecutionCancellationStore.Identity(operationId, subject, source.JournalId,
@@ -88,13 +88,13 @@ public sealed class ExecutionControlService(RuntimeInstance instance, NexusState
             throw new IOException("execution_control_instance_unbound");
     }
 
-    private FrozenStartSource ReadSource(Guid operationId, string subject)
+    private ExecutionStart ReadSource(Guid operationId, string subject)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (OperationRows.ReadOwned(connection, transaction, operationId, subject) is null)
             throw new IOException("execution_control_source_unavailable");
-        var source = StartSourceRows.Read(connection, transaction, operationId);
+        var source = ExecutionStartStore.Read(connection, transaction, operationId);
         if (source.Identity.SubjectId != subject) throw new OperationConflictException();
         return source;
     }

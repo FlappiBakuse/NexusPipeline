@@ -53,16 +53,16 @@ public sealed class StartSourceTests
         var accepted = fixture.Service.Start(operation, subject, request, DateTimeOffset.UtcNow);
         using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
-        var frozen = StartSourceRows.Read(connection, transaction, operation);
+        var frozen = ExecutionStartStore.Read(connection, transaction, operation);
         Assert.Equal(request, frozen.Request); Assert.Equal(subject, frozen.Identity.SubjectId);
         Assert.Equal(accepted.JournalId, frozen.JournalId);
         var attempt = new AttemptPlanCodec(source.Instance, new(), new(source.Instance, new())).Read(accepted.Plan).ReadWire();
-        StartSourceRows.RequireAttempt(frozen, attempt);
-        Assert.NotNull(attempt.StartRequest); Assert.Equal(attempt.RunId, frozen.RunId.ToString("D"));
+        ExecutionStartStore.RequireAttempt(frozen, attempt);
+        Assert.Equal(attempt.RunId, frozen.RunId.ToString("D"));
         var count = fixture.Count("operations");
         Assert.False(fixture.Service.Start(operation, subject, request, DateTimeOffset.UtcNow).Acceptance.IsNew);
         Assert.Equal(count, fixture.Count("operations"));
-        StartSourceRows.VerifyInventory(source.Instance, source.Database, new());
+        ExecutionStartStore.VerifyInventory(source.Instance, source.Database, new());
     }
 
     [Fact(DisplayName = "A Real Sql Source Failure Rolls Back The Original Start And Cannot Leave An Accepted Operation Without Its Source")]
@@ -70,22 +70,22 @@ public sealed class StartSourceTests
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var operation = Guid.NewGuid(); var before = fixture.Counts();
-        fixture.Execute("CREATE TRIGGER main.fail_start_source BEFORE INSERT ON execution_start_sources BEGIN SELECT RAISE(ABORT,'source-fixture'); END;");
+        fixture.Execute("CREATE TRIGGER main.fail_start_source BEFORE UPDATE OF execution_request_json ON operations BEGIN SELECT RAISE(ABORT,'source-fixture'); END;");
         try
         {
             Assert.Throws<SqliteException>(() => fixture.Service.Start(operation, "source-rollback",
                 source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow));
-            Assert.Equal(before, fixture.Counts()); Assert.Equal(0, fixture.Count("execution_start_sources"));
+            Assert.Equal(before, fixture.Counts()); Assert.Equal(0, fixture.Count("operations WHERE execution_run_id IS NOT NULL"));
             Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         }
         finally { fixture.Execute("DROP TRIGGER main.fail_start_source;"); }
         var actual = fixture.Service.Start(operation, "source-rollback", source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow);
-        Assert.True(actual.Acceptance.IsNew); Assert.Equal(1, fixture.Count("execution_start_sources"));
+        Assert.True(actual.Acceptance.IsNew); Assert.Equal(1, fixture.Count("operations WHERE execution_run_id IS NOT NULL"));
     }
 
     [Theory(DisplayName = "Read Only Startup Rejects Orphaned Or Changed Source Metadata Without Repairing The Original Database")]
     [InlineData("source")]
-    [InlineData("subject")]
+    [InlineData("run")]
     [InlineData("digest")]
     public async Task PreservesChangedSources(string field)
     {
@@ -102,18 +102,18 @@ public sealed class StartSourceTests
         Assert.Equal(source.Database.DatabasePath, verified.DatabasePath);
         using (var connection = DatabaseConnections.Open(verified.DatabasePath, readOnly: true, allowPooling: true))
         using (var read = DatabaseConnections.BeginRead(connection))
-            Assert.Equal(accepted.JournalId, StartSourceRows.Read(connection, read, accepted.Acceptance.OperationId).JournalId);
+            Assert.Equal(accepted.JournalId, ExecutionStartStore.Read(connection, read, accepted.Acceptance.OperationId).JournalId);
         fixture.Execute(field switch
         {
-            "source" => "DELETE FROM main.execution_start_sources;",
-            "subject" => "UPDATE main.execution_start_sources SET subject_id='another-subject';",
+            "source" => "UPDATE main.operations SET execution_request_json=NULL WHERE operation_kind='execution.start';",
+            "run" => $"UPDATE main.operations SET execution_run_id='{Guid.NewGuid():D}' WHERE operation_kind='execution.start';",
             _ => "UPDATE main.operations SET request_digest='" + new string('a', 64) + "' WHERE operation_kind='execution.start';"
         });
-        var before = RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All);
+        var before = RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All, includeTransientWalMetadata: false);
         Assert.NotEmpty(before);
         Assert.Equal("execution_start_source_unbound", Assert.Throws<IOException>(() =>
             NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "source-diagnostic-copy"), admission, null)).Message);
-        Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All));
+        Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All, includeTransientWalMetadata: false));
     }
 
     [Theory(DisplayName = "The Existing Identity Owner Rejects Unknown Source Request Syntax")]

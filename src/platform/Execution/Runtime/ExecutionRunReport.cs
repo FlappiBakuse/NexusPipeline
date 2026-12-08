@@ -95,7 +95,7 @@ internal sealed class ExecutionRunReport(RuntimeInstance instance, NexusStateDat
             receipt = AttemptReceiptStore.ReadInside(connection, transaction, attemptId) ?? throw Invalid();
             if (receipt.Facts.RunId != runId) throw Invalid();
             registered = OperationRecoveryStore.ReadInside(connection, transaction, receipt.JournalId);
-            var source = StartSourceRows.Read(connection, transaction, receipt.OperationId);
+            var source = ExecutionStartStore.Read(connection, transaction, receipt.OperationId);
             if (source.RunId != runId || source.JournalId != registered.JournalId || registered.Phase != JournalPhase.Committed)
                 throw Invalid();
             transaction.Commit();

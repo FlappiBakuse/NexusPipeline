@@ -243,22 +243,21 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     public AttemptReceipt Commit(ExecutionStopReason reason)
     {
         Verify(); var stop = _stop ?? reason; AttemptReceipt receipt;
-        using var budget = _lease.RunBudgets.PrepareTerminal(_database, _accepted, _resources, TimeProvider.System);
         if (!HasEnteredEffect)
-            receipt = stop == ExecutionStopReason.Cancelled ? _terminal.CommitPreparedCancellation(_parent.JournalId, budget, ReleaseOwnership) :
-                _terminal.CommitPreparedStop(_parent.JournalId, stop == ExecutionStopReason.Completed ? LifecycleOutcome.Skipped : stop == ExecutionStopReason.TotalBudgetExhausted ? LifecycleOutcome.Blocked : LifecycleOutcome.Interrupted, Reason(stop), budget, ReleaseOwnership);
+            receipt = stop == ExecutionStopReason.Cancelled ? _terminal.CommitPreparedCancellation(_parent.JournalId, _accepted, ReleaseOwnership) :
+                _terminal.CommitPreparedStop(_parent.JournalId, stop == ExecutionStopReason.Completed ? LifecycleOutcome.Skipped : stop == ExecutionStopReason.TotalBudgetExhausted ? LifecycleOutcome.Blocked : LifecycleOutcome.Interrupted, Reason(stop), _accepted, ReleaseOwnership);
         else receipt = _terminal.Commit(_parent.JournalId, stop switch
         {
             ExecutionStopReason.Completed => LifecycleOutcome.Completed, ExecutionStopReason.Cancelled => LifecycleOutcome.Cancelled,
             _ => LifecycleOutcome.Interrupted
-        }, stop == ExecutionStopReason.Completed ? "execution_completed" : Reason(stop), budget, ReleaseOwnership);
+        }, stop == ExecutionStopReason.Completed ? "execution_completed" : Reason(stop), _accepted, ReleaseOwnership);
         CommittedReceipt = receipt;
         return receipt;
 
         void ReleaseOwnership()
         {
             // Saves share this publication boundary with the visible receipt and its restored ownership.
-            IsTerminal = true; VerifyPublication(); budget.Dispose(); Dispose();
+            IsTerminal = true; VerifyPublication(); Dispose();
         }
     }
 
@@ -306,7 +305,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
         foreach (var step in _steps.Values) step.ReleaseStoppedRecovery();
         foreach (var configuration in _retryConfigurations) configuration.Dispose();
         _readSession?.Dispose();
-        _lease.RunBudgets.ReleaseStoppedIsolation(_database, _accepted);
+        _lease.RunBudgets.Release(Guid.Parse(_total.RunId));
         _accepted.Dispose();
         _disposed = true;
         IsDurablyIsolated = true;

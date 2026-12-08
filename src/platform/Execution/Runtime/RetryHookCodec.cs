@@ -140,7 +140,7 @@ internal static class RetryHookProjection
         var dispositions = RetryHookCodec.Read(document.Root, state.Total);
         if (dispositions.IsEmpty) return;
         if (!state.IsExecutionStart) throw RetryHookEvidence.Invalid();
-        var current = StartSourceRows.Read(connection, transaction, state.Journal.OperationId);
+        var current = ExecutionStartStore.Read(connection, transaction, state.Journal.OperationId);
         var jobs = WriterIntentCodec.ReadJobs(document.Root, state.Total);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         foreach (var item in dispositions)
@@ -155,7 +155,7 @@ internal static class RetryHookProjection
                         invocation >= ExecutionInvocationCodec.Ordinal(document.Root, item.StepId)) throw RetryHookEvidence.Invalid();
                     RequireClosure(source.JournalId, source.Result.Binding.WriterId, source.Result.Binding.JobName); continue;
                 }
-                var previous = StartSourceRows.Read(connection, transaction, source.OperationId);
+                var previous = ExecutionStartStore.Read(connection, transaction, source.OperationId);
                 if (previous.RunId != current.RunId || previous.Identity.SubjectId != current.Identity.SubjectId ||
                     previous.AttemptOrdinal >= current.AttemptOrdinal || previous.JournalId != source.JournalId)
                     throw RetryHookEvidence.Invalid();

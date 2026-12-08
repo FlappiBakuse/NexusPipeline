@@ -9,6 +9,27 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution;
 
+internal sealed record AttemptTiming(DateTimeOffset StartedAt, DateTimeOffset EndedAt, long ElapsedMilliseconds, bool Automatic)
+{
+    internal static AttemptTiming? Read(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT execution_started_ticks,execution_ended_ticks,execution_elapsed_ms,execution_automatic
+            FROM main.operations WHERE operation_id=$0;
+            """, operationId.ToString("D"));
+        using var row = command.ExecuteReader();
+        return row.Read() && !row.IsDBNull(0)
+            ? new(new(row.GetInt64(0), TimeSpan.Zero), new(row.GetInt64(1), TimeSpan.Zero), row.GetInt64(2), row.GetBoolean(3))
+            : null;
+    }
+
+    internal void Write(SqliteConnection connection, SqliteTransaction transaction, Guid operationId) =>
+        DatabaseConnections.Execute(connection, transaction, """
+            UPDATE main.operations SET execution_started_ticks=$0, execution_ended_ticks=$1, execution_elapsed_ms=$2,
+                execution_automatic=$3 WHERE operation_id=$4;
+            """, StartedAt.UtcTicks, EndedAt.UtcTicks, ElapsedMilliseconds, Automatic ? 1 : 0, operationId.ToString("D"));
+}
+
 public sealed class AttemptReceiptStore(NexusStateDatabase database) : IAttemptReceiptReader
 {
     internal const string ReceiptColumns = "run_id,ordinal,journal_id,operation_id,plan_digest,source_receipt_digest," +
@@ -36,7 +57,7 @@ public sealed class AttemptReceiptStore(NexusStateDatabase database) : IAttemptR
         if (prior is not null)
         {
             if (prior != receipt) throw new IOException("attempt_receipt_replay_conflict");
-            CompleteOperation(connection, transaction, receipt);
+            CompleteOperation(connection, transaction, receipt, pendingHistory: false);
             return;
         }
         using var command = connection.CreateCommand();
@@ -55,13 +76,17 @@ public sealed class AttemptReceiptStore(NexusStateDatabase database) : IAttemptR
         command.Parameters.AddWithValue("$recovery", (int)receipt.Facts.Recovery);
         command.Parameters.AddWithValue("$reason", receipt.Facts.ReasonCode);
         command.ExecuteNonQuery();
-        CompleteOperation(connection, transaction, receipt);
+        CompleteOperation(connection, transaction, receipt, pendingHistory: true);
     }
 
-    private static void CompleteOperation(SqliteConnection connection, SqliteTransaction transaction, AttemptReceipt receipt)
+    private static void CompleteOperation(SqliteConnection connection, SqliteTransaction transaction, AttemptReceipt receipt, bool pendingHistory)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation AND initial_journal_id=$journal AND status IN ('accepted','completed');";
+        command.CommandText = """
+            UPDATE main.operations SET status='completed', execution_history_pending=MAX(execution_history_pending,$pending)
+            WHERE operation_id=$operation AND initial_journal_id=$journal AND status IN ('accepted','completed');
+            """;
+        command.Parameters.AddWithValue("$pending", pendingHistory ? 1 : 0);
         command.Parameters.AddWithValue("$operation", receipt.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$journal", receipt.JournalId.ToString("D"));
         if (command.ExecuteNonQuery() != 1) throw new IOException("attempt_receipt_operation_unbound");

@@ -13,7 +13,7 @@ internal sealed class RuntimeLeaseServices(InstanceLease lease) : IInstanceLease
     private ExtensionActivator? _extensionActivator;
     private ResourceLeaseManager? _extensionResources;
     private readonly AttemptReadRegistry _attemptReads = new();
-    internal RunBudgetOwner RunBudgets { get; } = new(lease);
+    internal ExecutionRunBudgets RunBudgets { get; } = new();
     internal LiveLogHub LiveLogs { get; } = new(lease);
     internal DebugSessionState? DebugSession { get; private set; }
 

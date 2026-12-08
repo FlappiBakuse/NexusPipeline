@@ -86,7 +86,7 @@ internal static class ExecutionRetryCancellation
         if (now.Offset != TimeSpan.Zero) throw RetryIntentCodec.Invalid();
         return database.Write((connection, transaction) =>
         {
-            var source = StartSourceRows.Read(connection, transaction, startOperation);
+            var source = ExecutionStartStore.Read(connection, transaction, startOperation);
             var retry = ExecutionRetryRows.After(connection, transaction, attemptId)
                 ?? throw new IOException("execution_retry_not_waiting");
             Require(retry, source, runId, attemptId, subject);
@@ -109,7 +109,7 @@ internal static class ExecutionRetryCancellation
         }, false);
     }
 
-    private static void Require(ExecutionRetryIntent retry, FrozenStartSource source,
+    private static void Require(ExecutionRetryIntent retry, ExecutionStart source,
         Guid runId, Guid attemptId, string subject)
     {
         if (retry.SubjectId != subject || source.Identity.SubjectId != subject || source.RunId != runId ||

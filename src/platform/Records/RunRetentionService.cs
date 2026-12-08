@@ -53,7 +53,7 @@ public sealed class RunRetentionService(RuntimeInstance instance, NexusStateData
                 if (settings.Revision != settingsRevision) throw new IOException("record_retirement_settings_changed");
                 RequireSettledInside(connection, transaction, runId);
                 using var command = DatabaseConnections.Command(connection, transaction,
-                    "SELECT o.created_at FROM execution_start_sources s JOIN operations o USING(operation_id) WHERE s.run_id=$0 AND s.attempt_ordinal=1;", runId.ToString("D"));
+                    "SELECT created_at FROM operations WHERE execution_run_id=$0 AND execution_attempt_ordinal=1;", runId.ToString("D"));
                 var start = DateTimeOffset.ParseExact(command.ExecuteScalar() as string ?? throw new IOException("record_retirement_run_pending"),
                     "O", CultureInfo.InvariantCulture);
                 var cutoff = TimeZoneInfo.ConvertTime(now, TimeZoneInfo.Local).Date.AddDays(1 - settings.Values.HistoryRetentionDays);
@@ -102,10 +102,10 @@ public sealed class RunRetentionService(RuntimeInstance instance, NexusStateData
     {
         using var command = DatabaseConnections.Command(connection, transaction, """
             SELECT NOT EXISTS(SELECT 1 FROM run_records WHERE run_id=$0)
-                OR EXISTS(SELECT 1 FROM execution_start_sources s
+                OR EXISTS(SELECT 1 FROM operations s
                     LEFT JOIN attempt_receipts a ON a.operation_id=s.operation_id
-                    LEFT JOIN operation_journals j ON j.journal_id=s.journal_id
-                    WHERE s.run_id=$0 AND (a.attempt_id IS NULL OR j.phase IS NOT 'committed' OR a.recovery_outcome NOT IN (0,2)))
+                    LEFT JOIN operation_journals j ON j.journal_id=s.initial_journal_id
+                    WHERE s.execution_run_id=$0 AND (a.attempt_id IS NULL OR j.phase IS NOT 'committed' OR a.recovery_outcome NOT IN (0,2)))
                 OR EXISTS(SELECT 1 FROM pending_retries i
                     WHERE i.run_id=$0 AND i.outcome_operation_id IS NULL
                     AND NOT EXISTS(SELECT 1 FROM attempt_receipts a WHERE a.operation_id=i.next_operation_id));

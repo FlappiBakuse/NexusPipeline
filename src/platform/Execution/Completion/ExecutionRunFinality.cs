@@ -24,11 +24,11 @@ public sealed class ExecutionRunFinality(RuntimeInstance instance, NexusStateDat
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (AttemptReceiptStore.ReadInside(connection, transaction, receipt.Facts.AttemptId) != receipt)
             throw new IOException("execution_retry_receipt_unbound");
-        var source = StartSourceRows.Read(connection, transaction, receipt.OperationId);
+        var source = ExecutionStartStore.Read(connection, transaction, receipt.OperationId);
         var journal = OperationRecoveryStore.ReadInside(connection, transaction, receipt.JournalId);
         var graph = AttemptPreparedBinding.ReadPlanGraph(instance, contracts, journal, database);
         var attempt = graph.Plan;
-        StartSourceRows.RequireAttempt(source, attempt);
+        ExecutionStartStore.RequireAttempt(source, attempt);
         if (journal.Phase != NexusPipeline.Core.Configuration.JournalPhase.Committed ||
             journal.PlanDigest != receipt.PlanDigest || source.RunId != receipt.Facts.RunId ||
             source.AttemptOrdinal != receipt.Facts.Ordinal) throw new IOException("execution_retry_receipt_unbound");
@@ -43,7 +43,7 @@ public sealed class ExecutionRunFinality(RuntimeInstance instance, NexusStateDat
         var total = graph.Total;
         _ = new RetryHookEvidence(instance, database, contracts).RequireAll(attempt, total, physical.Root, verifyContents: false);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.execution_start_sources WHERE run_id=$run AND attempt_ordinal>$ordinal);";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE execution_run_id=$run AND execution_attempt_ordinal>$ordinal);";
         command.Parameters.AddWithValue("$run", receipt.Facts.RunId.ToString("D"));
         command.Parameters.AddWithValue("$ordinal", receipt.Facts.Ordinal);
         if ((long)command.ExecuteScalar()! != 0) return new(false, null);
@@ -53,14 +53,8 @@ public sealed class ExecutionRunFinality(RuntimeInstance instance, NexusStateDat
             var declined = ExecutionRetryOutcomes.ReadReason(connection, transaction, next);
             return new(declined is not null, declined == "retry_budget_exhausted" && HasDeferredPost() ? "retry_post_final_not_executed" : declined);
         }
-        RunBudgetObservation? terminal = null;
-        _ = RunBudgetRows.Read(connection, transaction, receipt.Facts.RunId, item =>
-        { if (item.JournalId == receipt.JournalId && item.TerminalReceiptDigest == receipt.SourceReceiptDigest) terminal = item; });
-        // A receipt without the same-transaction measured boundary cannot establish run finality.
-        if (terminal is null || terminal.ClockRegressed) return new(false, null);
-        var decision = ExecutionRetryInventory.Decision(instance, database, contracts, attempt, total, receipt, terminal, physical.Root);
-        var final = !decision.IsEligible && decision.ReasonCode != "retry_backoff";
-        return new(final, final && HasDeferredPost() ? receipt.Facts.Lifecycle == LifecycleOutcome.Cancelled
+        if (AttemptTiming.Read(connection, transaction, receipt.OperationId) is null) return new(false, null);
+        return new(true, HasDeferredPost() ? receipt.Facts.Lifecycle == LifecycleOutcome.Cancelled
             ? "retry_run_cancelled" : "retry_post_final_not_executed" : null);
 
         bool HasDeferredPost() => RetryHookCodec.Read(physical.Root, total).Any(item => item.Role == "postHook");

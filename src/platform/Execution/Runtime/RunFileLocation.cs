@@ -16,11 +16,10 @@ internal sealed record RunFileLocation(Guid RunId, DateTimeOffset StartedAt, str
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT first.run_id, first.journal_id, operation.created_at
-            FROM main.execution_start_sources selected
-            JOIN main.execution_start_sources first ON first.run_id=selected.run_id AND first.attempt_ordinal=1
-            JOIN main.operations operation ON operation.operation_id=first.operation_id
-            WHERE selected.journal_id=$journal;
+            SELECT first.execution_run_id, first.initial_journal_id, first.created_at
+            FROM main.operations selected
+            JOIN main.operations first ON first.execution_run_id=selected.execution_run_id AND first.execution_attempt_ordinal=1
+            WHERE selected.initial_journal_id=$journal;
             """);
         command.Parameters.AddWithValue("$journal", journal.ToString("D"));
         Guid runId, originalJournal;

@@ -34,7 +34,7 @@ internal static class RuntimeLeaseExtensions
     extension(InstanceLease lease)
     {
         private RuntimeLeaseServices Runtime => (RuntimeLeaseServices)lease.Services;
-        internal RunBudgetOwner RunBudgets => lease.Runtime.RunBudgets;
+        internal ExecutionRunBudgets RunBudgets => lease.Runtime.RunBudgets;
         internal LiveLogHub LiveLogs => lease.Runtime.LiveLogs;
         internal bool IsSimulation => lease.Runtime.DebugSession?.IsSimulation == true;
         internal DebugProfile? ActiveDebugProfile => lease.Runtime.DebugSession?.ActiveProfile;

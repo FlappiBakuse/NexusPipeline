@@ -91,7 +91,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, NexusStateData
                 command.ExecuteNonQuery();
                 return StartupQueueRows.Read(connection, transaction, expected.Occurrence.OccurrenceId, instance.InstanceId, null).BlockReason is not null;
             }, false);
-            if (blocked) { lease.RunBudgets.ReleaseBlockedStartup(database, expected.Occurrence.OccurrenceId); origin.ReleaseBlocked(resources); }
+            if (blocked) { lease.RunBudgets.Release(expected.Occurrence.RunId); origin.ReleaseBlocked(resources); }
         });
     }
 

@@ -107,7 +107,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             }
             var receipt = OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, journal, [], acceptedAt, claims, writer);
             if (request is not null && receipt.Acceptance.IsNew)
-                StartSourceRows.Insert(connection, transaction, operation, request, plan, retryIntent?.PreviousOperationId);
+                ExecutionStartStore.Insert(connection, transaction, operation, request, plan, retryIntent?.PreviousOperationId);
             return receipt;
         }, false);
         if (!result.Acceptance.IsNew)
@@ -142,9 +142,9 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             journal = OperationRecoveryStore.ReadInside(connection, transaction, Guid.Parse(id));
             if (journal.OperationId != operation.OperationId || journal.Kind != JournalKind.RunAttempt)
                 throw new IOException("attempt_acceptance_identity_unbound");
-            var source = StartSourceRows.Read(connection, transaction, operation.OperationId);
+            var source = ExecutionStartStore.Read(connection, transaction, operation.OperationId);
             if (source.JournalId != journal.JournalId || source.Identity != operation) throw new OperationConflictException();
-            StartSourceRows.RequireAttempt(source, new AttemptPlanCodec(instance, contracts, new(instance, contracts))
+            ExecutionStartStore.RequireAttempt(source, new AttemptPlanCodec(instance, contracts, new(instance, contracts))
                 .Read(AttemptPreparedBinding.Reference(instance, journal)).ReadWire());
             transaction.Commit();
         }

@@ -183,13 +183,12 @@ public sealed class RetryRuntimeTests
         await using var fixture = await ProviderRuntimeFixture.CreateAsync("retry-interrupted",
             retrySafe: true, retryApproved: true, maximumAttempts: 2);
         var first = await fixture.RunInterruptedAsync();
-        var before = BudgetCount(fixture);
         fixture.Source.Lease.Dispose();
         using var lease = InstanceLease.Acquire(fixture.Source.Instance, new());
         var database = NexusStateDatabase.OpenCurrent(fixture.Source.Instance, lease);
         var retries = new ExecutionRetryService(fixture.Source.Instance, database, new(), lease, fixture.Service, null, null, null, null);
         retries.Tick(DateTimeOffset.UtcNow);
-        Assert.Equal(before, BudgetCount(fixture)); Assert.Equal(1, fixture.Base.Count("pending_retries WHERE outcome_operation_id IS NOT NULL"));
+        Assert.Equal(1, fixture.Base.Count("pending_retries WHERE outcome_operation_id IS NOT NULL"));
         var decision = new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()).ReadDecision(first);
         Assert.True(decision.IsFinal); Assert.Equal("retry_budget_unknown", decision.DeclineReasonCode);
         Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
@@ -222,8 +221,6 @@ public sealed class RetryRuntimeTests
 
     private static ExecutionRetryService Retry(ProviderRuntimeFixture fixture) =>
         new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
-
-    private static long BudgetCount(ProviderRuntimeFixture fixture) => fixture.Base.Count("execution_run_budget_observations");
 
     [Fact(DisplayName = "Retry Views Keep Ordered Participant Evidence Without Copying The Rest Of The Journal")]
     public void BoundsRetryViewAllocation()

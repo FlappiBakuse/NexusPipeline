@@ -57,13 +57,6 @@ internal sealed class ScheduleNativeFixture : IDisposable
         return Xunit.Assert.Single(Store.CommitMinute(scan));
     }
 
-    internal RunBudgetObservation? Budget(Guid runId)
-    {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = connection.BeginTransaction(deferred: true);
-        return RunBudgetRows.Read(connection, transaction, runId, null);
-    }
-
     internal void RequireActualClosure(Guid operationId)
     {
         var state = new OperationRecoveryStore(Source.Database).ReadSnapshot();

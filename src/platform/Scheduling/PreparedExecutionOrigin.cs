@@ -156,6 +156,19 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         }
     }
 
+    internal void MarkExecutionPrepared()
+    {
+        var statement = _startup is null
+            ? "UPDATE main.schedule_state SET execution_prepared=1 WHERE occurrence_id=$0 AND execution_prepared=0 AND waiting=1;"
+            : "UPDATE main.startup_queue SET execution_prepared=1 WHERE occurrence_id=$0 AND execution_prepared=0 AND reason_code IS NULL;";
+        _database.Write((connection, transaction) =>
+        {
+            using var command = DatabaseConnections.Command(connection, transaction, statement, OccurrenceId.ToString("D"));
+            if (command.ExecuteNonQuery() != 1) throw new IOException("execution_budget_continuity_unknown");
+            return true;
+        }, false);
+    }
+
     internal ResourceOperationLease AcquireMetadata(ResourceLeaseManager resources)
     {
         RequireRequest(Request);

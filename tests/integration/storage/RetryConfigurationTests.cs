@@ -58,7 +58,7 @@ public sealed class RetryConfigurationTests
         Assert.Equal(2, File.ReadAllLines(fixture.Marker + ".attempts").Length);
         Assert.Single(Directory.GetFiles(fixture.Marker + ".effects"));
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
-        StartSourceRows.VerifyInventory(fixture.Source.Instance, fixture.Source.Database, new());
+        ExecutionStartStore.VerifyInventory(fixture.Source.Instance, fixture.Source.Database, new());
     }
 
     [Fact(DisplayName = "An External Save After Retry Preparation Rejects The New Attempt Without Replacing Its Frozen Candidate")]
@@ -90,7 +90,7 @@ public sealed class RetryConfigurationTests
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         var operations = fixture.Base.Count("operations"); var journals = fixture.Base.Count("operation_journals");
         var scene = File.ReadAllBytes(fixture.Source.Configuration);
-        fixture.Base.Execute("CREATE TRIGGER main.reject_retry_source BEFORE INSERT ON execution_start_sources WHEN NEW.attempt_ordinal=2 " +
+        fixture.Base.Execute("CREATE TRIGGER main.reject_retry_source BEFORE UPDATE OF execution_attempt_ordinal ON operations WHEN NEW.execution_attempt_ordinal=2 " +
             "BEGIN SELECT RAISE(ABORT,'retry_source_fault'); END;");
         Assert.ThrowsAny<Exception>(() => retries.Start(pending, DateTimeOffset.UtcNow));
         Assert.Equal(operations, fixture.Base.Count("operations")); Assert.Equal(journals, fixture.Base.Count("operation_journals"));

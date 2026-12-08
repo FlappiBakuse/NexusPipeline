@@ -29,8 +29,7 @@ internal sealed class DomainDatabaseInspection(RuntimeInstance instance, Contrac
         _ = new HostSettingsStore(database).Read();
 
 
-        StartSourceRows.VerifyInventory(instance, database, contracts);
-        RunBudgetInventory.Verify(instance, database, contracts);
+        ExecutionStartStore.VerifyInventory(instance, database, contracts);
         StartupRegistrationCoordinator.VerifyReadOnly(database);
         if (OperatingSystem.IsWindows()) VerifyWindows(database, registry);
     }

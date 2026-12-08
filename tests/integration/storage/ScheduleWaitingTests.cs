@@ -80,111 +80,6 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         finally { await scheduler.StopAsync(); }
     }
 
-    [Theory(DisplayName = "Scheduled Runs Append Accepted And Terminal Budget Observations Bound To Their Original Deadline And Receipt")]
-    [InlineData(1)]
-    [InlineData(8)]
-    [InlineData(32)]
-    public async Task MeasuresScheduledBudgetLedger(int count)
-    {
-        using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(DateTimeOffset.UtcNow));
-        const int totalSeconds = 900;
-        var source = fixture.Source;
-        var expected = SeedDueSchedules(fixture, count, totalSeconds);
-        var phase = Stopwatch.StartNew();
-        var scheduled = fixture.Store.CommitCurrentMinute();
-        var scheduleMs = phase.Elapsed.TotalMilliseconds;
-        Assert.Equal(expected.Keys.Order(), scheduled.Select(occurrence => occurrence.Frozen.ScheduleId).Order());
-        Assert.All(scheduled, occurrence => Assert.Equal(expected[occurrence.Frozen.ScheduleId].QueueId, occurrence.Frozen.QueueId));
-        Assert.Equal(0, fixture.Count("execution_run_budget_observations"));
-
-        var admissionBegan = DateTimeOffset.UtcNow;
-        phase.Restart();
-        await fixture.Scheduler.TickAsync();
-        var acceptMs = phase.Elapsed.TotalMilliseconds;
-        var admissionEnded = DateTimeOffset.UtcNow;
-        Assert.Equal(count, fixture.Base.Inbox.PendingCount);
-        Assert.Equal(count * 2, fixture.Count("execution_run_budget_observations"));
-        var accepted = scheduled.ToDictionary(occurrence => occurrence.Frozen.RunId,
-            occurrence => Assert.IsType<RunBudgetObservation>(fixture.Budget(occurrence.Frozen.RunId)));
-
-        phase.Restart();
-        var receipts = new Dictionary<Guid, AttemptReceipt>();
-        for (var index = 0; index < count; index++)
-        {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
-            Assert.True(receipts.TryAdd(receipt.Facts.RunId, receipt));
-        }
-        var completeMs = phase.Elapsed.TotalMilliseconds;
-        Assert.Equal(accepted.Keys.Order(), receipts.Keys.Order());
-        Assert.Equal(count * 3, fixture.Count("execution_run_budget_observations"));
-        Assert.Equal(count, fixture.Count("execution_run_budget_states"));
-        Assert.Equal(count, fixture.Count("journal_writer_job_roots"));
-        Assert.Equal(0, fixture.Base.Inbox.PendingCount);
-        await fixture.Scheduler.TickAsync();
-        Assert.Null(await fixture.Consumer.RunNextAsync(default));
-        Assert.Equal(count * 3, fixture.Count("execution_run_budget_observations"));
-
-        var reopened = NexusStateDatabase.ObserveMaintenancePeer(source.Instance);
-        using (var connection = DatabaseConnections.Open(reopened.DatabasePath, readOnly: true, allowPooling: false))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-        {
-            foreach (var occurrence in scheduled)
-            {
-                var frozen = occurrence.Frozen;
-                var receipt = receipts[frozen.RunId];
-                Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
-                Assert.Equal(frozen.StartOperationId, receipt.OperationId);
-                var state = AttemptWriterState.Read(source.Instance, source.Database, new(), receipt.JournalId);
-                Assert.Equal(expected[frozen.ScheduleId].BindingId.ToString("D"), Assert.Single(state.Total.Steps).BindingId);
-                var deadline = DateTimeOffset.Parse(state.Total.RetryPolicy.DeadlineUtc, System.Globalization.CultureInfo.InvariantCulture);
-                fixture.RequireActualClosure(receipt.OperationId);
-                var observations = new List<RunBudgetObservation>();
-                var terminal = RunBudgetRows.Read(connection, transaction, frozen.RunId, observations.Add);
-                Assert.Collection(observations,
-                    first =>
-                    {
-                        Assert.Equal(0, first.Ordinal);
-                        Assert.InRange(first.FirstPreparedAtUtc, admissionBegan, admissionEnded);
-                        Assert.Equal(first.FirstPreparedAtUtc.AddSeconds(totalSeconds), deadline);
-                        Assert.Null(first.PreviousOperationId);
-                        Assert.Null(first.JournalId);
-                        Assert.Null(first.TerminalReceiptDigest);
-                    },
-                    prepared =>
-                    {
-                        Assert.Equal(1, prepared.Ordinal);
-                        Assert.Equal(accepted[frozen.RunId], prepared);
-                        Assert.Equal(receipt.JournalId, prepared.JournalId);
-                        Assert.Null(prepared.TerminalReceiptDigest);
-                    },
-                    final =>
-                    {
-                        Assert.Equal(2, final.Ordinal);
-                        Assert.Equal(receipt.JournalId, final.JournalId);
-                        Assert.Equal(receipt.SourceReceiptDigest, final.TerminalReceiptDigest);
-                        Assert.Equal(final, terminal);
-                    });
-                foreach (var observation in observations)
-                {
-                    Assert.Equal(frozen.RunId, observation.RunId);
-                    Assert.Equal(frozen.OccurrenceId, observation.OccurrenceId);
-                    Assert.Equal(frozen.StartOperationId, observation.StartOperationId);
-                    Assert.Equal(occurrence.SubjectId, observation.SubjectId);
-                    Assert.Equal(totalSeconds * 1000, observation.TotalMilliseconds);
-                    Assert.Equal(deadline, observation.DeadlineUtc);
-                    Assert.Equal(observations[0].FirstPreparedAtUtc, observation.FirstPreparedAtUtc);
-                }
-                Assert.Equal(observations.Select(item => item.ConsumedMilliseconds).Order(), observations.Select(item => item.ConsumedMilliseconds));
-            }
-        }
-        phase.Restart();
-        RunBudgetInventory.Verify(source.Instance, reopened, new());
-        var auditMs = phase.Elapsed.TotalMilliseconds;
-        output.WriteLine(JsonSerializer.Serialize(new { chain = "M18", count, scheduleMs, acceptMs, completeMs, auditMs, totalSeconds,
-            acceptedRows = count * 2, completedRows = count * 3,
-            counterScope = "fresh scheduled runs, one actual accepted and terminal attempt per run; timings cover scheduling, admission, consumption and read-only ledger verification separately" }));
-    }
-
     private static Dictionary<Guid, (Guid QueueId, Guid BindingId)> SeedDueSchedules(ScheduleNativeFixture fixture, int count,
         int? totalSeconds = null)
     {
@@ -410,8 +305,8 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
             using var blocker = Assert.IsType<ResourceOperationLease>(blocked.Lease);
             await fixture.Scheduler.TickAsync();
         }
-        var saved = Assert.IsType<RunBudgetObservation>(fixture.Budget(occurrence.Frozen.RunId));
-        Assert.Null(saved.JournalId); Assert.Equal(0, fixture.Base.Inbox.PendingCount);
+        Assert.NotNull(fixture.Source.Lease.RunBudgets.PreparedAt(occurrence.Frozen.RunId));
+        Assert.Equal(0, fixture.Base.Inbox.PendingCount);
         fixture.Source.Lease.Dispose();
         using var lease = InstanceLease.Acquire(fixture.Source.Instance, new());
         var index = RuntimeOperationRecovery.Recover(fixture.Source.Instance, new(), fixture.Source.Database, lease, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")));
@@ -423,7 +318,6 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         var scheduler = new ScheduleRuntimeService(store, new ScheduledExecutionAdmission(fixture.Source.Instance,
             fixture.Source.Database, lease, service, fixture.Clock), fixture.Clock, null, null, null, null, null, null, null, null);
         await scheduler.TickAsync(); await scheduler.StopAsync();
-        Assert.Equal(saved, fixture.Budget(occurrence.Frozen.RunId));
         Assert.Empty(store.ReadWaiting(64)); Assert.Equal(0, inbox.PendingCount);
         Assert.Equal(1, fixture.Count("schedule_state WHERE reason_code IS NOT NULL"));
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));

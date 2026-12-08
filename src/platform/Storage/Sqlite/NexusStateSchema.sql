@@ -233,6 +233,15 @@ CREATE TABLE operations (
     status TEXT NOT NULL CHECK(status IN ('accepted', 'completed')),
     created_at TEXT NOT NULL,
     initial_journal_id TEXT REFERENCES operation_journals(journal_id),
+    execution_run_id TEXT,
+    execution_attempt_ordinal INTEGER CHECK(execution_attempt_ordinal BETWEEN 1 AND 99),
+    execution_request_json TEXT CHECK(json_valid(execution_request_json)),
+    execution_previous_operation_id TEXT REFERENCES operations(operation_id),
+    execution_started_ticks INTEGER,
+    execution_ended_ticks INTEGER,
+    execution_elapsed_ms INTEGER CHECK(execution_elapsed_ms >= 0),
+    execution_automatic INTEGER CHECK(execution_automatic IN (0,1)),
+    execution_history_pending INTEGER NOT NULL DEFAULT 0 CHECK(execution_history_pending IN (0,1)),
     maintenance_json TEXT CHECK(maintenance_json IS NULL OR (operation_kind='maintenance.update' AND json_valid(maintenance_json)))) STRICT;
 CREATE UNIQUE INDEX maintenance_single_active ON operations((1))
     WHERE operation_kind='maintenance.update' AND status='accepted';
@@ -377,38 +386,13 @@ CREATE TABLE schedule_state (
     document_json TEXT NOT NULL,
     run_id TEXT UNIQUE,
     start_operation_id TEXT UNIQUE,
+    execution_prepared INTEGER NOT NULL DEFAULT 0 CHECK(execution_prepared IN (0,1)),
     waiting INTEGER NOT NULL DEFAULT 0 CHECK(waiting IN (0,1)),
     reason_code TEXT,
     CHECK((minute_id IS NULL AND revision IS NOT NULL AND run_id IS NULL AND start_operation_id IS NULL AND waiting=0)
         OR (minute_id IS NOT NULL AND revision IS NULL AND run_id IS NOT NULL AND start_operation_id IS NOT NULL))
 ) STRICT;
 CREATE INDEX schedule_state_waiting ON schedule_state(utc_minute,occurrence_id) WHERE waiting=1;
-
-CREATE TABLE execution_run_budget_states (
-    run_id TEXT PRIMARY KEY NOT NULL CHECK(length(run_id)=36),
-    last_operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    observation_count INTEGER NOT NULL CHECK(observation_count BETWEEN 1 AND 4096)) STRICT;
-
-CREATE TABLE execution_run_budget_observations (
-    operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id),
-    run_id TEXT NOT NULL CHECK(length(run_id)=36),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 4095),
-    document_json TEXT NOT NULL CHECK(length(document_json) BETWEEN 2 AND 2097152),
-    journal_id TEXT REFERENCES operation_journals(journal_id),
-    UNIQUE(run_id,ordinal)) STRICT;
-
-CREATE TABLE execution_start_sources (
-    operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id),
-    subject_id TEXT NOT NULL CHECK(length(subject_id) BETWEEN 1 AND 256),
-    run_id TEXT NOT NULL CHECK(length(run_id)=36),
-    journal_id TEXT NOT NULL UNIQUE REFERENCES operation_journals(journal_id),
-    request_json TEXT NOT NULL CHECK(length(request_json) BETWEEN 2 AND 2097152),
-    retry_source_operation_id TEXT REFERENCES execution_start_sources(operation_id),
-    attempt_ordinal INTEGER NOT NULL CHECK(attempt_ordinal BETWEEN 1 AND 99),
-    UNIQUE(run_id,attempt_ordinal),
-    CHECK(retry_source_operation_id IS NULL OR retry_source_operation_id!=operation_id)) STRICT;
-
-CREATE INDEX execution_start_sources_run ON execution_start_sources(run_id,operation_id);
 
 CREATE TABLE pending_retries (
     operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id),
@@ -436,6 +420,7 @@ CREATE TABLE startup_queue (
     queue_id TEXT,
     run_id TEXT UNIQUE,
     start_operation_id TEXT UNIQUE,
+    execution_prepared INTEGER NOT NULL DEFAULT 0 CHECK(execution_prepared IN (0,1)),
     reason_code TEXT,
     document_json TEXT,
     UNIQUE(generation,queue_id),
@@ -604,14 +589,6 @@ CREATE TABLE attempt_receipts (
     FOREIGN KEY(journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
-CREATE TABLE history_dirty_attempts (
-    attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES attempt_receipts(attempt_id) ON DELETE CASCADE,
-    run_id TEXT NOT NULL
-) STRICT;
-CREATE INDEX history_dirty_attempts_run ON history_dirty_attempts(run_id);
-CREATE TRIGGER history_attempt_committed AFTER INSERT ON attempt_receipts BEGIN
-    INSERT INTO history_dirty_attempts VALUES(new.attempt_id,new.run_id);
-END;
 
 CREATE TABLE record_assets (
     run_id TEXT NOT NULL REFERENCES run_records(run_id),
@@ -742,6 +719,9 @@ CREATE TABLE file_payload_catalog (
 CREATE INDEX operations_parent_read ON operations(initial_journal_id,operation_kind);
 CREATE INDEX operations_kind_read ON operations(operation_kind,initial_journal_id);
 CREATE INDEX operations_accepted_read ON operations(status) WHERE status='accepted';
+CREATE UNIQUE INDEX operations_execution_run_attempt ON operations(execution_run_id,execution_attempt_ordinal)
+    WHERE execution_run_id IS NOT NULL;
+CREATE INDEX operations_execution_history_pending ON operations(operation_id) WHERE execution_history_pending=1;
 CREATE INDEX execution_start_retention_read ON operations(julianday(created_at),operation_id) WHERE operation_kind='execution.start';
 CREATE INDEX account_run_records_ended_read ON account_run_records(ended_at_utc_ticks,run_id,user_id);
 CREATE INDEX journals_unfinished_read ON operation_journals(journal_id) WHERE phase<>'committed';

@@ -92,8 +92,7 @@ public sealed class RecordHistoryRetention
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT r.run_id FROM main.operations o INDEXED BY execution_start_retention_read " +
-                "JOIN main.execution_start_sources s ON s.operation_id=o.operation_id AND s.attempt_ordinal=1 " +
-                "JOIN main.run_records r ON r.run_id=s.run_id WHERE o.operation_kind='execution.start' AND r.history_retired_at_utc_ticks IS NULL AND r.run_id>$after " +
+                "JOIN main.run_records r ON r.run_id=o.execution_run_id WHERE o.operation_kind='execution.start' AND o.execution_attempt_ordinal=1 AND r.history_retired_at_utc_ticks IS NULL AND r.run_id>$after " +
                 "AND julianday(o.created_at)<julianday($cutoff) ORDER BY r.run_id LIMIT 1;";
             command.Parameters.AddWithValue("$after", _after?.ToString("D") ?? "");
             command.Parameters.AddWithValue("$cutoff", cutoff.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));

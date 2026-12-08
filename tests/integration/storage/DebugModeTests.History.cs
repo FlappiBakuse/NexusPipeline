@@ -31,8 +31,8 @@ public sealed partial class DebugModeTests
         var attempts = (long)summaries.Sum(summary => summary.Attempts.Count);
         foreach (var table in new[] { "attempt_receipts", "run_log_files", "run_images" })
             Assert.Equal(attempts, DatabaseConnections.Scalar(connection, $"SELECT count(*) FROM {table};"));
-        Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM history_dirty_attempts;"));
-        Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM execution_start_sources;"));
+        Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM operations WHERE execution_history_pending=1;"));
+        Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM operations WHERE execution_run_id IS NOT NULL;"));
         DatabaseInspector.VerifyIntegrity(connection, null);
         LogCatalogInventory.VerifyCatalog(database);
         var doctor = new RuntimeDoctor(instance, database, new RecoveryIndex(), null);

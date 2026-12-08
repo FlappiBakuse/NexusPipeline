@@ -93,15 +93,20 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     {
         var started = TimeProvider.System.GetTimestamp();
         var firstPreparedAt = _retryOrigin?.FirstPreparedAtUtc ?? (_scheduledOrigin is null ? TimeProvider.System.GetUtcNow() :
-            _lease.RunBudgets.PreparedAt(_database, _scheduledOrigin.RunId) ?? TimeProvider.System.GetUtcNow());
+            _lease.RunBudgets.PreparedAt(_scheduledOrigin.RunId) ?? TimeProvider.System.GetUtcNow());
         if (_scheduledOrigin is not null || _retryOrigin is not null) createdAt = firstPreparedAt;
         var draft = _retryOrigin is not null ? _builder.PrepareRetry(_retryOrigin) : _scheduledOrigin is not null ? _builder.PrepareScheduled(request, createdAt, _scheduledOrigin, _discoveries) :
             _discoveries is null ? _builder.PrepareForAdmission(request, createdAt) :
             _builder.PrepareWithDiscoveries(request, createdAt, _discoveries);
         try
         {
-            var shared = _retryOrigin?.TimeBudget ?? (_scheduledOrigin is null ? null : _lease.RunBudgets.BindScheduled(_database, _resources,
-                _scheduledOrigin, draft, TimeProvider.System, started, firstPreparedAt));
+            var shared = _retryOrigin?.TimeBudget;
+            if (_scheduledOrigin is { } origin)
+            {
+                using var metadata = origin.AcquireMetadata(_resources);
+                shared = _lease.PublishExecution(() => _lease.RunBudgets.PrepareScheduled(origin.RunId, draft,
+                    TimeProvider.System, started, firstPreparedAt, origin.MarkExecutionPrepared));
+            }
             return new ExecutionAdmissionDraft(_owner, draft, TimeProvider.System, started, firstPreparedAt, shared, AutomaticSource());
         }
         catch { draft.Dispose(); throw; }
@@ -140,7 +145,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
             {
                 if (!_index.Current.IsReady) throw new ExecutionSelectionException("execution_host_unavailable");
                 var result = _acceptance.AcceptStart(identity, draft.Draft, prepared.Attempt, acceptedAt, _scheduledOrigin, _retryOrigin);
-                if (result.Acceptance.IsNew) _lease.RunBudgets.RecordAccepted(_database, prepared, root, _resources, TimeProvider.System);
+                if (result.Acceptance.IsNew) _lease.RunBudgets.Accept(prepared, root, _resources);
                 VerifyPublication();
                 return result;
             }));

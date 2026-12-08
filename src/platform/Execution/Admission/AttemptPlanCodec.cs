@@ -78,19 +78,7 @@ public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader co
         if (plan.InstanceId != instance.InstanceId.ToString("D") || Guid.Parse(plan.OperationId) == Guid.Empty || Guid.Parse(plan.JournalId) == Guid.Empty ||
             Guid.Parse(plan.AttemptId) == Guid.Empty || plan.OutputDirectory != $"runs/{plan.RunId}/{plan.AttemptId}" ||
             plan.LogDirectory != $"logs/{plan.RunId}/{plan.AttemptId}") throw new IOException("run_attempt_identity_unbound");
-        if (plan.StartRequest is { } source)
-        {
-            var reference = Reference(source);
-            if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes is < 1 or > StrictJson.MaximumBytes)
-                throw StartRequestCodec.Invalid();
-            var input = blobs.OpenVerified(reference); held.Add(input);
-            var contents = new byte[checked((int)input.Length)]; input.ReadExactly(contents);
-            var saved = StartRequestCodec.Decode(contents);
-            if (saved.Document.RunId.ToString("D") != plan.RunId || saved.Document.JournalId.ToString("D") != plan.JournalId ||
-                saved.Document.OperationId.ToString("D") != plan.OperationId ||
-                (saved.Document.RetrySourceOperationId is null) != (plan.AttemptOrdinal == 1))
-                throw StartRequestCodec.Invalid();
-        }
+        if (plan.StartRequest is not null) throw new IOException("execution_start_source_unbound");
         var totalReference = Reference(plan.ExecutionPlan);
         var totalCodec = new ExecutionPlanCodec(instance, contracts, blobs);
         total = metadataOnly ? totalCodec.ReadMetadataHeld(totalReference, held) : totalCodec.ReadHeld(totalReference, held).ReadWire();

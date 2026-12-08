@@ -112,8 +112,8 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
             if (_disposed || !_finality.IsFinal(receipt) || _source.Capture(receipt) is not null) return;
             using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
-            var current = StartSourceRows.Read(connection, transaction, receipt.OperationId);
-            var original = StartSourceRows.Original(connection, transaction, current);
+            var current = ExecutionStartStore.Read(connection, transaction, receipt.OperationId);
+            var original = ExecutionStartStore.Original(connection, transaction, current);
             _localStarts.Remove(original.Identity.OperationId);
         }
     }
@@ -149,8 +149,8 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
             var receipt = AttemptReceiptStore.ReadInside(connection, transaction, source.Intent.AttemptId) ?? throw Invalid();
             var actual = _source.Capture(receipt) ?? throw Invalid();
             if (actual.Intent != source.Intent || actual.SubjectId != source.SubjectId) throw Invalid();
-            var current = StartSourceRows.Read(connection, transaction, receipt.OperationId);
-            var original = StartSourceRows.Original(connection, transaction, current);
+            var current = ExecutionStartStore.Read(connection, transaction, receipt.OperationId);
+            var original = ExecutionStartStore.Original(connection, transaction, current);
             origins.Add(original.Identity.OperationId);
             if (_localStarts.TryGetValue(original.Identity.OperationId, out var known) &&
                 known == original.Identity.RequestDigest + "/" + source.SubjectId) continue;
@@ -160,7 +160,7 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
     }
 
     private void RequireScheduled(Microsoft.Data.Sqlite.SqliteConnection connection, Microsoft.Data.Sqlite.SqliteTransaction transaction,
-        FrozenStartSource original, CompletionAuthorizationSource source)
+        ExecutionStart original, CompletionAuthorizationSource source)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT occurrence_id,0 FROM main.schedule_state WHERE start_operation_id=$id " +

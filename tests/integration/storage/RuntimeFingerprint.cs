@@ -41,10 +41,10 @@ internal static class RuntimeFingerprint
         return result.Order(StringComparer.Ordinal).ToArray();
     }
 
-    internal static string[] CaptureDatabaseFiles(string coordinator, DatabaseDomain domains)
+    internal static string[] CaptureDatabaseFiles(string coordinator, DatabaseDomain domains, bool includeTransientWalMetadata = true)
     {
         var files = new[] { "", "-wal", "-shm" }.Select(suffix => coordinator + suffix);
-        return files.Where(File.Exists).Order(StringComparer.Ordinal)
+        return files.Where(path => File.Exists(path) && (includeTransientWalMetadata || !IsTransientWalMetadata(path))).Order(StringComparer.Ordinal)
             .Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))))
             .ToArray();
     }

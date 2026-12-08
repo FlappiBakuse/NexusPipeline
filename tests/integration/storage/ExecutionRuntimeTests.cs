@@ -166,8 +166,7 @@ public sealed class ExecutionRuntimeTests
             Assert.All(closure.Family, process => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(process)));
             var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
             terminal.FreezeDispatch(parent, interrupted: false); terminal.CloseUndispatched(parent); terminal.MarkApplied(parent);
-            using var budget = source.Lease.RunBudgets.PrepareTerminal(source.Database, accepted, fixture.Base.Resources, TimeProvider.System);
-            var receipt = terminal.Commit(parent, LifecycleOutcome.Completed, "execution_completed", budget, null);
+            var receipt = terminal.Commit(parent, LifecycleOutcome.Completed, "execution_completed", accepted, null);
             Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(0, fixture.Base.Count("resource_isolations"));
         }
         finally

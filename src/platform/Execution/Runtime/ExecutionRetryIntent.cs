@@ -54,17 +54,15 @@ internal static class RetryIntentCodec
             TimeSpan.FromSeconds(plan.RetryPolicy.BackoffSeconds), plan.RetryPolicy.IdempotencyKey);
 
     internal static ExecutionRetryIntent? Candidate(RuntimeInstance instance, AcceptedExecutionAdmission accepted,
-        AttemptWriterState state, JournalDocument terminal, RunBudgetObservation measured)
+        AttemptWriterState state, JournalDocument terminal, AttemptReceipt receipt, ExecutionBudgetSnapshot budget, DateTimeOffset endedAt)
     {
-        var facts = AttemptResultCodec.Read(terminal.Root, state.Attempt)?.Facts ?? throw Invalid();
+        var facts = receipt.Facts;
         if (RetryDecision.Classify(facts) != AttemptOutcome.Interrupted ||
             !ExecutionInvocationHistory.CanResume(state.Total, terminal.Root, state.PreviousInvocations)) return null;
         var policy = Policy(state.Total);
-        var snapshot = new ExecutionBudgetSnapshot(measured.ConsumedMilliseconds,
-            measured.TotalMilliseconds == 0 ? TimeSpan.MaxValue : TimeSpan.FromMilliseconds(measured.TotalMilliseconds - measured.ConsumedMilliseconds), measured.ClockRegressed ? "clock_unknown" : null);
         var decision = RetryDecision.Evaluate(policy, new(RetryDecision.Classify(facts), WriterState.Stopped,
-            facts.Recovery is RecoveryOutcome.Restored or RecoveryOutcome.NotRequired, false, true, facts.Ordinal, measured.ObservedAtUtc),
-            snapshot, measured.ObservedAtUtc);
+            facts.Recovery is RecoveryOutcome.Restored or RecoveryOutcome.NotRequired, false, true, facts.Ordinal, endedAt),
+            budget, endedAt);
         if (!decision.IsEligible && decision.ReasonCode != "retry_backoff") return null;
         if (state.Total.Steps.Any(step => step.Provider?.Retry is null ||
             step.Target is not null || step.JudgementWorker is not null || step.Provider.Launcher is not null))
@@ -75,8 +73,8 @@ internal static class RetryIntentCodec
             state.Journal.JournalId, accepted.Prepared.Attempt.Reference, accepted.Prepared.Total.Reference,
             new(facts.RunId, facts.AttemptId, Id(facts.RunId, next, "attempt"), Id(facts.RunId, next, "journal"),
                 Id(facts.RunId, next, "start"), next, policy.IdempotencyKey, decision.NotBefore ?? throw Invalid(),
-                policy.DeadlineUtc, measured.ConsumedMilliseconds, accepted.Prepared.Total.Reference.Sha256,
-                measured.TerminalReceiptDigest ?? throw Invalid()));
+                policy.DeadlineUtc, budget.ConsumedMilliseconds, accepted.Prepared.Total.Reference.Sha256,
+                receipt.SourceReceiptDigest));
     }
 
     internal static IOException Invalid() => new("execution_retry_source_unbound");

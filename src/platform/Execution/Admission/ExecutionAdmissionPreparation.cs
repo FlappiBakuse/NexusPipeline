@@ -61,7 +61,7 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
                 configurations.Add(step.StepId, prepared); held.Add(prepared);
             }
             var guards = new List<IDisposable>();
-            var candidate = BuildAttempt(identity, draft.Draft.Explanation.Selection.Request, total, configurations, guards, held, retry);
+            var candidate = BuildAttempt(identity, total, configurations, guards, held, retry);
             var attempt = new AttemptPlanCodec(instance, contracts, new(instance, contracts)).Freeze(candidate, total); held.Add(attempt);
             return new(owner, identity, total, attempt, new ReadOnlyDictionary<string, PreparedConfigurationRun>(configurations), guards.AsReadOnly(), held, draft.TimeBudget, network, roots, providers, draft.FirstPreparedAtUtc)
             {
@@ -71,14 +71,11 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
         catch { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); throw; }
     }
 
-    private RunAttemptPlan BuildAttempt(OperationIdentity identity, NexusPipeline.Core.Execution.ExecutionSelectionRequest request, PreparedExecutionPlan total,
+    private RunAttemptPlan BuildAttempt(OperationIdentity identity, PreparedExecutionPlan total,
         IReadOnlyDictionary<string, PreparedConfigurationRun> configurations, List<IDisposable> guards, List<IDisposable> held, PreparedExecutionRetry? retry)
     {
         var wire = total.Plan.ReadWire(); var attemptId = (retry?.Frozen.NextAttemptId ?? Guid.NewGuid()).ToString("D");
         var journalId = retry?.Frozen.NextJournalId ?? Guid.NewGuid();
-        var blobs = new RuntimePayloadStore(instance, contracts);
-        var start = blobs.PersistPlan(StartRequestCodec.Encode(identity, request, Guid.Parse(wire.RunId), journalId, retry?.Intent.PreviousOperationId));
-        held.Add(blobs.OpenVerified(start));
         var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(instance, contracts));
         var logs = wire.Steps.SelectMany(step => step.LogTargets).Select(log => log.ScopePath).Distinct(StringComparer.OrdinalIgnoreCase).Select(path =>
         {
@@ -94,7 +91,6 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
         {
             Format = "nexus.execution.run-attempt-plan", Version = 1, InstanceId = wire.InstanceId, RunId = wire.RunId,
             OperationId = identity.OperationId.ToString("D"), JournalId = journalId.ToString("D"), AttemptId = attemptId, AttemptOrdinal = retry?.Frozen.NextOrdinal ?? 1,
-            StartRequest = new() { RelativePath = start.RelativePath, SizeBytes = start.SizeBytes, Sha256 = start.Sha256 },
             ExecutionPlan = new() { RelativePath = total.Reference.RelativePath, SizeBytes = total.Reference.SizeBytes, Sha256 = total.Reference.Sha256 },
             ResourceKeys = wire.ResourceKeys, OutputDirectory = $"runs/{wire.RunId}/{attemptId}", LogDirectory = $"logs/{wire.RunId}/{attemptId}",
             ConfigurationPlans = wire.Steps.Where(step => configurations.ContainsKey(step.StepId)).SelectMany(step => configurations[step.StepId].Use(children =>

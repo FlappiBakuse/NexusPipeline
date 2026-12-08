@@ -301,8 +301,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             "AND j.phase='applying' AND g.state='entered' AND o.operation_kind='execution.start' AND o.initial_journal_id=j.journal_id " +
             "AND j.plan_digest=$digest AND j.plan_path=$plan AND NOT EXISTS(SELECT 1 FROM main.journal_writer_job_closures c " +
             "WHERE c.journal_id=b.journal_id AND c.writer_id=b.writer_id AND c.job_name=b.job_name) " +
-            "AND NOT EXISTS(SELECT 1 FROM main.execution_start_sources s WHERE s.operation_id=o.operation_id AND " +
-            "(s.journal_id<>j.journal_id OR s.run_id<>$run OR s.attempt_ordinal<>$ordinal OR s.subject_id<>o.subject_id));";
+            "AND o.execution_run_id=$run AND o.execution_attempt_ordinal=$ordinal;";
         command.Parameters.AddWithValue("$journal", _journalId.ToString("D"));
         command.Parameters.AddWithValue("$writer", writer.WriterId.ToString("D"));
         command.Parameters.AddWithValue("$job", _jobName); command.Parameters.AddWithValue("$session", binding.SessionId);

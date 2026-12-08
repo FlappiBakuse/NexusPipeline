@@ -136,15 +136,15 @@ internal static class ExecutionInvocationHistory
         var result = total.Steps.ToDictionary(step => step.StepId, _ => 0, StringComparer.Ordinal);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var source = StartSourceRows.Read(connection, transaction, Guid.Parse(attempt.OperationId));
-        StartSourceRows.RequireAttempt(source, attempt);
+        var source = ExecutionStartStore.Read(connection, transaction, Guid.Parse(attempt.OperationId));
+        ExecutionStartStore.RequireAttempt(source, attempt);
         for (var ordinal = attempt.AttemptOrdinal - 1; ordinal >= 1; ordinal--)
         {
             if (source.RetrySourceOperationId is not { } operation) throw ExecutionInvocationCodec.Invalid();
-            var previous = StartSourceRows.Read(connection, transaction, operation);
+            var previous = ExecutionStartStore.Read(connection, transaction, operation);
             var registered = OperationRecoveryStore.ReadInside(connection, transaction, previous.JournalId);
             var plan = AttemptPreparedBinding.ReadPlan(instance, contracts, registered, null);
-            StartSourceRows.RequireAttempt(previous, plan);
+            ExecutionStartStore.RequireAttempt(previous, plan);
             var retry = ExecutionRetryRows.After(connection, transaction, Guid.Parse(plan.AttemptId)) ?? throw ExecutionInvocationCodec.Invalid();
             var journal = new OperationStateStore(instance, contracts).Read(registered.JournalId);
             var receipt = AttemptReceiptStore.ReadInside(connection, transaction, Guid.Parse(plan.AttemptId)) ?? throw ExecutionInvocationCodec.Invalid();

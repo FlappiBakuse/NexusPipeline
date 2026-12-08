@@ -211,18 +211,18 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, NexusStateData
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var source = StartSourceRows.Read(connection, transaction, Guid.Parse(attempt.OperationId));
-        StartSourceRows.RequireAttempt(source, attempt);
+        var source = ExecutionStartStore.Read(connection, transaction, Guid.Parse(attempt.OperationId));
+        ExecutionStartStore.RequireAttempt(source, attempt);
         for (var expected = checked((int)attempt.AttemptOrdinal) - 1; expected >= 1; expected--)
         {
             if (source.RetrySourceOperationId is not { } previous) throw Invalid();
-            var prior = StartSourceRows.Read(connection, transaction, previous);
+            var prior = ExecutionStartStore.Read(connection, transaction, previous);
             if (prior.AttemptOrdinal != expected || prior.RunId != source.RunId || prior.Identity.SubjectId != source.Identity.SubjectId)
                 throw Invalid();
             var journal = OperationRecoveryStore.ReadInside(connection, transaction, prior.JournalId);
             var reference = AttemptPreparedBinding.Reference(instance, journal);
             var plan = ReadAttempt(reference);
-            StartSourceRows.RequireAttempt(prior, plan);
+            ExecutionStartStore.RequireAttempt(prior, plan);
             var retry = ExecutionRetryRows.After(connection, transaction, Guid.Parse(plan.AttemptId)) ?? throw Invalid();
             if (retry.Frozen.NextOperationId != source.Identity.OperationId ||
                 retry.TotalPlan != AttemptPlanCodec.Reference(attempt.ExecutionPlan) || retry.PreviousPlan != reference ||

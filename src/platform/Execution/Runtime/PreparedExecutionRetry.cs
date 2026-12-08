@@ -65,7 +65,7 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
     private bool _disposed;
     internal PreparedRetryOrigin? ConfigurationOrigin { get; }
     internal ExecutionRetryIntent Intent { get; }
-    internal FrozenStartSource Previous { get; }
+    internal ExecutionStart Previous { get; }
     internal ExecutionPlanExplanation Explanation { get; }
     internal FrozenExecutionPlan Plan { get; }
     private readonly byte[] _definitions;
@@ -75,12 +75,11 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
     internal ExecutionTimeBudget TimeBudget => _timeBudget ?? throw new IOException("execution_retry_budget_continuity_unknown");
     public PendingExecutionRetry Frozen => Intent.Frozen;
     internal ExecutionSelectionRequest Request => Previous.Request;
-    internal AcceptedExecutionRun AcceptedRun => _lease.RunBudgets.Continuation(_database,
-        new AttemptReceiptStore(_database).Read(Frozen.PreviousAttemptId) ?? throw Invalid());
-    internal DateTimeOffset FirstPreparedAtUtc => _lease.RunBudgets.PreparedAt(_database, Frozen.RunId) ?? throw Invalid();
+    internal AcceptedExecutionRun AcceptedRun => _lease.RunBudgets.Continue(Frozen.RunId);
+    internal DateTimeOffset FirstPreparedAtUtc => _lease.RunBudgets.PreparedAt(Frozen.RunId) ?? throw Invalid();
 
     private PreparedExecutionRetry(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ContractReader contracts,
-        ExecutionRetryIntent intent, FrozenStartSource previous, ExecutionPlanExplanation explanation, FrozenExecutionPlan plan,
+        ExecutionRetryIntent intent, ExecutionStart previous, ExecutionPlanExplanation explanation, FrozenExecutionPlan plan,
         byte[] definitions, HostSettingsSnapshot settings, ExecutionTimeBudget? budget,
         bool hasConfigurations, PreparedRetryOrigin? configurationOrigin)
     {
@@ -93,15 +92,15 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
         InstanceLease lease, Guid retryOperationId)
     {
         lease.VerifyHeld(instance);
-        ExecutionRetryIntent intent; FrozenStartSource previous; HostSettingsSnapshot settings; bool replay;
+        ExecutionRetryIntent intent; ExecutionStart previous; HostSettingsSnapshot settings; bool replay;
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             intent = ExecutionRetryRows.Read(connection, transaction, retryOperationId);
-            previous = StartSourceRows.Read(connection, transaction, intent.PreviousOperationId);
+            previous = ExecutionStartStore.Read(connection, transaction, intent.PreviousOperationId);
             settings = HostSettingsRows.Read(connection, transaction, previous.Request.ExpectedSettingsRevision);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.execution_start_sources WHERE operation_id=$next);";
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_id=$next AND execution_run_id IS NOT NULL);";
             command.Parameters.AddWithValue("$next", intent.Frozen.NextOperationId.ToString("D"));
             replay = (long)command.ExecuteScalar()! == 1;
             if (!replay) ExecutionRetryOutcomes.RequireWaiting(connection, transaction, intent);
@@ -110,7 +109,7 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
             previous.RunId != intent.Frozen.RunId || previous.Identity.SubjectId != intent.SubjectId) throw Invalid();
         var blobs = new RuntimePayloadStore(instance, contracts);
         var attempt = new AttemptPlanCodec(instance, contracts, blobs).Read(intent.PreviousPlan).ReadWire();
-        StartSourceRows.RequireAttempt(previous, attempt);
+        ExecutionStartStore.RequireAttempt(previous, attempt);
         var plan = new ExecutionPlanCodec(instance, contracts, blobs).Read(intent.TotalPlan);
         if (attempt.JournalId != previous.JournalId.ToString("D") || attempt.AttemptId != intent.Frozen.PreviousAttemptId.ToString("D") ||
             attempt.AttemptOrdinal + 1 != intent.Frozen.NextOrdinal || AttemptPlanCodec.Reference(attempt.ExecutionPlan) != intent.TotalPlan)
@@ -120,8 +119,7 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
         using var input = blobs.OpenVerified(new(content.RelativePath, content.SizeBytes, content.Sha256));
         var definitions = new byte[checked((int)input.Length)]; input.ReadExactly(definitions);
         var explanation = ExecutionRetrySelection.Read(contracts, wire, definitions, previous.Request, settings);
-        var receipt = new AttemptReceiptStore(database).Read(intent.Frozen.PreviousAttemptId) ?? throw Invalid();
-        var budget = replay ? null : lease.RunBudgets.CounterForRetry(database, receipt);
+        var budget = replay ? null : lease.RunBudgets.ForRetry(intent.Frozen.RunId);
         var hasConfigurations = wire.ConfigurationSlots.Count != 0;
         var origin = !replay && hasConfigurations ? PreparedRetryOrigin.Capture(instance, database, contracts, lease, intent, wire) : null;
         return new(instance, database, lease, contracts, intent, previous, explanation, plan, definitions, settings, budget, hasConfigurations, origin);

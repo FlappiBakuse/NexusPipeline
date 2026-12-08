@@ -159,10 +159,10 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         Synchronize(parentJournalId, false, null);
     }
 
-    internal AttemptReceipt CommitPreparedCancellation(Guid parentJournalId, PreparedBudgetTerminal? budget, Action? releaseOwnership)
-        => PublishTerminal(() => CommitCancellationCore(parentJournalId, budget), releaseOwnership);
+    internal AttemptReceipt CommitPreparedCancellation(Guid parentJournalId, AcceptedExecutionAdmission? execution, Action? releaseOwnership)
+        => PublishTerminal(() => CommitCancellationCore(parentJournalId, execution), releaseOwnership);
 
-    private AttemptReceipt CommitCancellationCore(Guid parentJournalId, PreparedBudgetTerminal? budget)
+    private AttemptReceipt CommitCancellationCore(Guid parentJournalId, AcceptedExecutionAdmission? execution)
     {
         var state = Read(parentJournalId);
         var recorded = AttemptResultCodec.Read(state.Latest.Root, state.Attempt);
@@ -187,7 +187,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
                     DispatchIntentCodec.Reason)).ToArray(), LifecycleOutcome.Cancelled, RecoveryOutcome.NotRequired, DispatchIntentCodec.Reason);
             AppendResult(state, facts, "noEffectCancellation");
         }
-        Synchronize(parentJournalId, verifiedNoEffects: true, budget: budget);
+        Synchronize(parentJournalId, verifiedNoEffects: true, execution: execution);
         return Receipt(Read(parentJournalId));
     }
 
@@ -231,7 +231,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         if (state.Gate.State == EffectGateState.Unentered) new JournalEffectGate(database).SealUnentered(state.Journal, state.Gate.Revision);
     }
 
-    internal AttemptReceipt CommitPreparedStop(Guid parentJournalId, LifecycleOutcome terminal, string reasonCode, PreparedBudgetTerminal? budget, Action? releaseOwnership)
+    internal AttemptReceipt CommitPreparedStop(Guid parentJournalId, LifecycleOutcome terminal, string reasonCode, AcceptedExecutionAdmission? execution, Action? releaseOwnership)
     {
         PrepareStopped(parentJournalId, terminal, reasonCode);
         return PublishTerminal(() =>
@@ -246,7 +246,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
                 terminal, RecoveryOutcome.NotRequired, reasonCode);
             if (recorded is null) AppendResult(state, facts, "noEffectStop");
             else if (recorded.Facts != facts) throw new OperationConflictException();
-            Synchronize(parentJournalId, verifiedNoEffects: true, budget: budget); return Receipt(Read(parentJournalId));
+            Synchronize(parentJournalId, verifiedNoEffects: true, execution: execution); return Receipt(Read(parentJournalId));
         }, releaseOwnership);
     }
 
@@ -258,8 +258,8 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             throw new ArgumentException("execution_prepared_stop_unrecognized");
     }
 
-    internal AttemptReceipt Commit(Guid parentJournalId, LifecycleOutcome terminal, string reasonCode, PreparedBudgetTerminal? budget, Action? releaseOwnership)
-        => PublishTerminal(() => CommitCore(parentJournalId, terminal, reasonCode, budget), releaseOwnership);
+    internal AttemptReceipt Commit(Guid parentJournalId, LifecycleOutcome terminal, string reasonCode, AcceptedExecutionAdmission? execution, Action? releaseOwnership)
+        => PublishTerminal(() => CommitCore(parentJournalId, terminal, reasonCode, execution), releaseOwnership);
 
     private AttemptReceipt PublishTerminal(Func<AttemptReceipt> commit, Action? releaseOwnership)
         => lease.PublishExecution(() =>
@@ -268,7 +268,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             releaseOwnership?.Invoke(); return receipt;
         });
 
-    private AttemptReceipt CommitCore(Guid parentJournalId, LifecycleOutcome terminal, string reasonCode, PreparedBudgetTerminal? budget)
+    private AttemptReceipt CommitCore(Guid parentJournalId, LifecycleOutcome terminal, string reasonCode, AcceptedExecutionAdmission? execution)
     {
         var state = Read(parentJournalId); var recorded = AttemptResultCodec.Read(state.Latest.Root, state.Attempt);
         if (terminal is not (LifecycleOutcome.Completed or LifecycleOutcome.Cancelled or LifecycleOutcome.Interrupted or LifecycleOutcome.Skipped))
@@ -293,7 +293,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             steps, terminal, RecoveryOutcome.Restored, reasonCode);
         if (recorded is null) AppendResult(state, facts, "executed");
         else if (recorded.Facts != facts) throw new OperationConflictException();
-        Synchronize(parentJournalId, budget: budget, verifiedNoEffects: false); return Receipt(Read(parentJournalId));
+        Synchronize(parentJournalId, execution: execution, verifiedNoEffects: false); return Receipt(Read(parentJournalId));
     }
 
     internal void Quarantine(Guid parentJournalId, string reason)
@@ -362,8 +362,8 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         new OperationStateStore(instance, contracts).Append(state.Journal.JournalId, state.Latest.Revision, bytes,
             noEffects ? new(true, false, false, false) : null, verifiedRecovery);
     }
-    private void Synchronize(Guid parentJournalId, bool verifiedNoEffects, PreparedBudgetTerminal? budget) =>
-        ExecutionAttemptProjection.Synchronize(instance, database, contracts, Read(parentJournalId), verifiedNoEffects, budget: budget, observer: null);
+    private void Synchronize(Guid parentJournalId, bool verifiedNoEffects, AcceptedExecutionAdmission? execution) =>
+        ExecutionAttemptProjection.Synchronize(instance, database, contracts, Read(parentJournalId), verifiedNoEffects, execution: execution, observer: null);
     private AttemptReceipt Receipt(AttemptWriterState state) => new AttemptReceiptStore(database).Read(Guid.Parse(state.Attempt.AttemptId))
         ?? throw new IOException("attempt_receipt_projection_unbound");
     internal bool RecordRetryHook(Guid parentJournalId, PreparedHookDecision proof)

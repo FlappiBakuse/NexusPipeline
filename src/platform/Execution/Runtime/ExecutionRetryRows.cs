@@ -8,16 +8,14 @@ namespace NexusPipeline.Platform.Execution;
 internal static class ExecutionRetryRows
 {
     internal static void InsertInside(SqliteConnection connection, SqliteTransaction transaction, ExecutionRetryIntent value,
-        RunBudgetObservation budget)
+        DateTimeOffset endedAt)
     {
         var bytes = RetryIntentCodec.Encode(value);
         _ = RetryIntentCodec.Decode(bytes);
         var f = value.Frozen;
-        if (budget.RunId != f.RunId || budget.JournalId != value.PreviousJournalId || budget.TerminalReceiptDigest != f.PreviousReceiptDigest ||
-            budget.ConsumedMilliseconds != f.ConsumedMilliseconds) throw RetryIntentCodec.Invalid();
         RequirePrevious(connection, transaction, value);
         var identity = RetryIntentCodec.Identity(value, bytes);
-        if (!OperationRows.Accept(connection, transaction, identity, budget.ObservedAtUtc).IsNew) throw RetryIntentCodec.Invalid();
+        if (!OperationRows.Accept(connection, transaction, identity, endedAt).IsNew) throw RetryIntentCodec.Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "INSERT INTO main.pending_retries(operation_id,run_id,previous_attempt_id,previous_journal_id,next_operation_id,next_attempt_id,next_journal_id,next_ordinal,document_json) VALUES($id,$run,$prior,$journal,$next,$attempt,$nextJournal,$ordinal,$json);";
         command.Parameters.AddWithValue("$id", identity.OperationId.ToString("D")); command.Parameters.AddWithValue("$run", f.RunId.ToString("D"));
@@ -48,10 +46,8 @@ internal static class ExecutionRetryRows
                 throw RetryIntentCodec.Invalid();
         }
         RequirePrevious(connection, transaction, value);
-        RunBudgetObservation? observed = null;
-        _ = RunBudgetRows.Read(connection, transaction, value.Frozen.RunId, item =>
-        { if (item.JournalId == value.PreviousJournalId && item.TerminalReceiptDigest == value.Frozen.PreviousReceiptDigest) observed = item; });
-        if (observed is null || observed.ConsumedMilliseconds != value.Frozen.ConsumedMilliseconds) throw RetryIntentCodec.Invalid();
+        if (AttemptTiming.Read(connection, transaction, value.PreviousOperationId)?.ElapsedMilliseconds != value.Frozen.ConsumedMilliseconds)
+            throw RetryIntentCodec.Invalid();
         return value;
     }
 

@@ -131,7 +131,7 @@ public sealed class ExecutionRunner
             {
                 _terminalObserver?.OnCommitted(receipt);
                 var finality = new ExecutionRunFinality(_instance, _database, _contracts);
-                if (finality.IsFinal(receipt)) _lease.RunBudgets.ReleaseFinal(_database, receipt, finality);
+                if (finality.IsFinal(receipt)) _lease.RunBudgets.Release(receipt.Facts.RunId);
             }
             catch
             {

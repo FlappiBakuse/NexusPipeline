@@ -58,7 +58,7 @@ public sealed class ExecutionRetryService(RuntimeInstance instance, NexusStateDa
             var id = RetryIntentCodec.Identity(value).OperationId;
             try
             {
-                var budget = lease.RunBudgets.ReadWaitingBudget(database, value.Frozen.RunId);
+                var budget = lease.RunBudgets.ReadWaiting(value.Frozen.RunId);
                 if (budget is { IsExhausted: false } && now < value.Frozen.NotBefore && now < value.Frozen.DeadlineUtc) continue;
                 using var prepared = PreparedExecutionRetry.Capture(instance, database, contracts, lease, id);
                 if (prepared.TimeBudget.Read().IsExhausted || now >= value.Frozen.DeadlineUtc)
@@ -114,7 +114,7 @@ public sealed class ExecutionRetryService(RuntimeInstance instance, NexusStateDa
                 foreach (var retry in Waiting())
                 {
                     var frozen = retry.Frozen;
-                    var budget = lease.RunBudgets.ReadWaitingBudget(database, frozen.RunId);
+                    var budget = lease.RunBudgets.ReadWaiting(frozen.RunId);
                     var expires = budget is { } measured && measured.Remaining < frozen.DeadlineUtc - now
                         ? now + measured.Remaining : frozen.DeadlineUtc;
                     var due = frozen.NotBefore > now && frozen.NotBefore < expires ? frozen.NotBefore : expires;
@@ -187,7 +187,7 @@ public sealed class ExecutionRetryService(RuntimeInstance instance, NexusStateDa
         if (_finality.IsFinal(receipt))
         {
             terminalObserver?.OnCommitted(receipt);
-            lease.RunBudgets.ReleaseFinal(database, receipt, _finality);
+            lease.RunBudgets.Release(runId);
         }
     }
 

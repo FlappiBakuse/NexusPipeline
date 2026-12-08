@@ -203,7 +203,7 @@ internal sealed class PreparedRetryOrigin
         {
             var id = ExecutionRetryRows.ForNext(connection, transaction, Guid.Parse(parent.OperationId)) ?? throw Invalid();
             intent = ExecutionRetryRows.Read(connection, transaction, id);
-            var source = StartSourceRows.Read(connection, transaction, Guid.Parse(parent.OperationId));
+            var source = ExecutionStartStore.Read(connection, transaction, Guid.Parse(parent.OperationId));
             if (source.RetrySourceOperationId != intent.PreviousOperationId || intent.InstanceId != instance.InstanceId ||
                 parent.RunId != intent.Frozen.RunId.ToString("D") || parent.AttemptId != intent.Frozen.NextAttemptId.ToString("D") ||
                 parent.JournalId != intent.Frozen.NextJournalId.ToString("D") || parent.AttemptOrdinal != intent.Frozen.NextOrdinal ||

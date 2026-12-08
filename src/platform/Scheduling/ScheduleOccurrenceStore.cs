@@ -184,7 +184,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
             return ScheduleMinuteRows.ReadOccurrence(connection, transaction, actual.Frozen.OccurrenceId, instance.InstanceId);
         }, false);
             if (saved.Phase == ScheduleOccurrencePhase.Blocked)
-            { lease.RunBudgets.ReleaseBlockedOccurrence(database, saved); origin.ReleaseBlocked(resources); }
+            { lease.RunBudgets.Release(saved.Frozen.RunId); origin.ReleaseBlocked(resources); }
             return saved;
         });
     }

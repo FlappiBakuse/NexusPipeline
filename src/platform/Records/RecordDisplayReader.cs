@@ -58,24 +58,19 @@ public sealed class RecordDisplayReader(RuntimeInstance instance, NexusStateData
         var user = record.UserId is { } userId
             ? bundle.Users.SingleOrDefault(item => item.Id == userId.ToString("D"))?.Name : null;
         if (record.UserId.HasValue && user is null) throw new IOException("record_display_source_unbound");
-        var observations = new List<RunBudgetObservation>();
-        var budget = RunBudgetRows.Read(connection, transaction, runId, observations.Add);
         var timings = new List<RecordAttemptDisplay>();
-        long? previousConsumed = 0;
+        var firstTiming = AttemptTiming.Read(connection, transaction, first.OperationId);
+        long? previousElapsed = 0;
         foreach (var receipt in receipts)
         {
-            var saved = observations.Where(item => item.JournalId == receipt.JournalId).ToArray();
-            var terminal = saved.SingleOrDefault(item => item.TerminalReceiptDigest == receipt.SourceReceiptDigest);
-            var start = receipt.Facts.Ordinal == 1 ? budget?.FirstPreparedAtUtc
-                : saved.FirstOrDefault(item => item.TerminalReceiptDigest is null)?.ObservedAtUtc;
-            var duration = terminal is { ClockRegressed: false } && previousConsumed.HasValue
-                ? terminal.ConsumedMilliseconds - previousConsumed : null;
+            var timing = receipt == first ? firstTiming : AttemptTiming.Read(connection, transaction, receipt.OperationId);
+            var duration = timing?.ElapsedMilliseconds - previousElapsed;
             if (duration < 0) throw new IOException("record_display_timing_unbound");
-            timings.Add(new(receipt.Facts.AttemptId, start, terminal?.ObservedAtUtc, duration));
-            previousConsumed = terminal?.ConsumedMilliseconds;
+            timings.Add(new(receipt.Facts.AttemptId, timing?.StartedAt, timing?.EndedAt, duration));
+            previousElapsed = timing?.ElapsedMilliseconds;
         }
-        return new(runId, target, user, budget is null ? null : budget.OccurrenceId.HasValue ? "auto" : "manual",
-            total.RetryPolicy.MaximumAttempts, budget?.FirstPreparedAtUtc, timings.AsReadOnly())
+        return new(runId, target, user, firstTiming is null ? null : firstTiming.Automatic ? "auto" : "manual",
+            total.RetryPolicy.MaximumAttempts, firstTiming?.StartedAt, timings.AsReadOnly())
         {
             Diagnostics = new RunDiagnosticStore(instance, database).Read(receipts.Select(item => item.JournalId)),
             Steps = total.Selection.Select(item => new RecordStepDisplay(item.StepId,

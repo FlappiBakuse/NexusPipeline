@@ -31,17 +31,16 @@ public sealed class QueueRuntimeTests
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, store, fixture.Base.Service, TimeProvider.System);
         dispatch.Tick(default, true, null);
         Assert.Equal(0, fixture.Base.Inbox.PendingCount); Assert.Equal(occurrence, Assert.Single(store.ReadWaiting(64)).Occurrence);
-        var firstBudget = Assert.IsType<RunBudgetObservation>(fixture.Budget(occurrence.RunId));
+        var firstPreparedAt = fixture.Source.Lease.RunBudgets.PreparedAt(occurrence.RunId);
+        Assert.NotNull(firstPreparedAt);
         blocker.Dispose(); dispatch.Tick(default, true, null);
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
-        var acceptedBudget = Assert.IsType<RunBudgetObservation>(fixture.Budget(occurrence.RunId));
-        Assert.Equal(firstBudget.FirstPreparedAtUtc, acceptedBudget.FirstPreparedAtUtc); Assert.Equal(firstBudget.DeadlineUtc, acceptedBudget.DeadlineUtc);
+        Assert.Equal(firstPreparedAt, fixture.Source.Lease.RunBudgets.PreparedAt(occurrence.RunId));
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(occurrence.RunId, receipt.Facts.RunId); fixture.RequireActualClosure(occurrence.StartOperationId);
         dispatch.Tick(default, true, null); Assert.Empty(store.ReadWaiting(64)); Assert.Null(await fixture.Consumer.RunNextAsync(default));
         RequireNoPolling(fixture, dispatch);
         Assert.Equal(1, fixture.Count("startup_queue WHERE generation IS NULL")); Assert.Equal(1, fixture.Count("journal_writer_job_roots"));
-        RunBudgetInventory.Verify(fixture.Source.Instance, fixture.Source.Database, new());
     }
 
     [Fact(DisplayName = "An Empty Committed Startup Generation Stays Drained After Later Definition Edits")]

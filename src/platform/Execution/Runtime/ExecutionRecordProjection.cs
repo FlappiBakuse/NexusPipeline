@@ -45,12 +45,11 @@ public sealed class ExecutionRecordProjection(RuntimeInstance instance, NexusSta
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT dirty.attempt_id FROM main.history_dirty_attempts dirty CROSS JOIN main.attempt_receipts a ON a.attempt_id=dirty.attempt_id " +
-                "JOIN main.execution_start_sources s ON s.operation_id=a.operation_id " +
-                "WHERE dirty.attempt_id>$after " +
-                "AND NOT EXISTS(SELECT 1 FROM main.execution_start_sources n WHERE n.run_id=a.run_id AND n.attempt_ordinal>a.ordinal) " +
+            command.CommandText = "SELECT a.attempt_id FROM main.operations o CROSS JOIN main.attempt_receipts a ON a.journal_id=o.initial_journal_id " +
+                "WHERE o.execution_history_pending=1 AND a.attempt_id>$after " +
+                "AND NOT EXISTS(SELECT 1 FROM main.operations n WHERE n.execution_run_id=a.run_id AND n.execution_attempt_ordinal>a.ordinal) " +
                 "AND NOT EXISTS(SELECT 1 FROM main.pending_retries i " +
-                "WHERE i.previous_attempt_id=a.attempt_id AND i.outcome_operation_id IS NULL) ORDER BY dirty.attempt_id LIMIT $limit;";
+                "WHERE i.previous_attempt_id=a.attempt_id AND i.outcome_operation_id IS NULL) ORDER BY a.attempt_id LIMIT $limit;";
             command.Parameters.AddWithValue("$after", after?.ToString("D") ?? "");
             command.Parameters.AddWithValue("$limit", maximum);
             using var rows = command.ExecuteReader();
@@ -93,8 +92,10 @@ public sealed class ExecutionRecordProjection(RuntimeInstance instance, NexusSta
 
     private static void ClearDirtyInside(SqliteConnection connection, SqliteTransaction transaction, Guid run)
     {
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "DELETE FROM main.history_dirty_attempts WHERE run_id=$0;", run.ToString("D"));
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            UPDATE main.operations SET execution_history_pending=0 WHERE execution_history_pending=1
+            AND operation_id IN (SELECT operation_id FROM main.attempt_receipts WHERE run_id=$0);
+            """, run.ToString("D"));
         command.ExecuteNonQuery();
     }
 
@@ -200,18 +201,16 @@ internal sealed record RecoveredRecordTiming(DateTimeOffset ObservedAtUtc, long?
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         ExecutionRecordWitness.RequireFinalInside(connection, transaction, receipt);
-        var source = StartSourceRows.Read(connection, transaction, receipt.OperationId);
-        StartSourceRows.RequireAttempt(source, bound.Plan);
-        RunBudgetObservation? terminal = null;
-        var latest = RunBudgetRows.Read(connection, transaction, receipt.Facts.RunId, value =>
-        {
-            if (value.JournalId == receipt.JournalId && value.TerminalReceiptDigest == receipt.SourceReceiptDigest) terminal = value;
-        });
-        if (terminal is { ClockRegressed: false }) throw Invalid();
+        var source = ExecutionStartStore.Read(connection, transaction, receipt.OperationId);
+        ExecutionStartStore.RequireAttempt(source, bound.Plan);
+        using var checkpoint = DatabaseConnections.Command(connection, transaction, """
+            SELECT MAX(o.execution_elapsed_ms) FROM main.attempt_receipts a
+            JOIN main.operations o ON o.operation_id=a.operation_id WHERE a.run_id=$0 AND a.ordinal<=$1;
+            """, receipt.Facts.RunId.ToString("D"), receipt.Facts.Ordinal);
         var observed = DateTimeOffset.Parse(physical.Root.GetProperty("updatedAt").GetString()!, CultureInfo.InvariantCulture);
         if (observed == default || observed.Offset != TimeSpan.Zero) throw Invalid();
         // A stopped owner cannot reconstruct the uncheckpointed monotonic tail from UTC timestamps.
-        return new(observed, latest?.ConsumedMilliseconds);
+        return new(observed, checkpoint.ExecuteScalar() is long elapsed ? elapsed : null);
     }
 
     private static IOException Invalid() => new("record_recovered_closure_unbound");
@@ -225,11 +224,11 @@ internal sealed class ExecutionRecordWitness(RuntimeInstance instance, NexusStat
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireFinalInside(connection, transaction, receipt);
-        var source = StartSourceRows.Read(connection, transaction, receipt.OperationId);
-        var original = StartSourceRows.Original(connection, transaction, source);
+        var source = ExecutionStartStore.Read(connection, transaction, receipt.OperationId);
+        var original = ExecutionStartStore.Original(connection, transaction, source);
         var journal = OperationRecoveryStore.ReadInside(connection, transaction, receipt.JournalId);
         var attempt = AttemptPreparedBinding.ReadPlan(instance, contracts, journal, null);
-        StartSourceRows.RequireAttempt(source, attempt);
+        ExecutionStartStore.RequireAttempt(source, attempt);
         var total = new ExecutionPlanCodec(instance, contracts, new(instance, contracts))
             .Read(AttemptPlanCodec.Reference(attempt.ExecutionPlan)).ReadWire();
         if (total.RunId != receipt.Facts.RunId.ToString("D")) throw Invalid();
@@ -244,14 +243,8 @@ internal sealed class ExecutionRecordWitness(RuntimeInstance instance, NexusStat
             BindingTarget binding => Binding(binding.BindingId),
             _ => throw Invalid()
         };
-        RunBudgetObservation? terminal = null;
-        _ = RunBudgetRows.Read(connection, transaction, receipt.Facts.RunId, observation =>
-        {
-            if (observation.JournalId == receipt.JournalId && observation.TerminalReceiptDigest == receipt.SourceReceiptDigest)
-                terminal = observation;
-        });
-        if (recovery is null && (terminal is null || terminal.ClockRegressed)) throw Invalid();
-        var ended = recovery?.ObservedAtUtc ?? terminal!.ObservedAtUtc;
+        var terminal = AttemptTiming.Read(connection, transaction, receipt.OperationId);
+        var ended = recovery?.ObservedAtUtc ?? terminal?.EndedAt ?? throw Invalid();
         var retry = ExecutionRetryRows.After(connection, transaction, receipt.Facts.AttemptId);
         if (retry is not null)
         {
@@ -263,7 +256,7 @@ internal sealed class ExecutionRecordWitness(RuntimeInstance instance, NexusStat
             if (closed.Offset != TimeSpan.Zero) throw Invalid();
             if (closed > ended) ended = closed;
         }
-        var record = new CompletedRunRecord(automation, user, ended, recovery is null ? terminal!.ConsumedMilliseconds : recovery.CheckpointMilliseconds,
+        var record = new CompletedRunRecord(automation, user, ended, recovery is null ? terminal!.ElapsedMilliseconds : recovery.CheckpointMilliseconds,
             receipt.Facts, recovery is null ? retry is null ? RecordDurationKind.Measured : RecordDurationKind.CheckpointLowerBound
                 : recovery.CheckpointMilliseconds.HasValue ? RecordDurationKind.CheckpointLowerBound : RecordDurationKind.Unknown,
             recovery is null ? retry is null ? EndTimeKind.MeasuredTerminal : EndTimeKind.DeclinedRetryObservation
@@ -283,7 +276,7 @@ internal sealed class ExecutionRecordWitness(RuntimeInstance instance, NexusStat
     {
         if (AttemptReceiptStore.ReadInside(connection, transaction, receipt.Facts.AttemptId) != receipt) throw Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.execution_start_sources WHERE run_id=$run AND attempt_ordinal>$ordinal);";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE execution_run_id=$run AND execution_attempt_ordinal>$ordinal);";
         command.Parameters.AddWithValue("$run", receipt.Facts.RunId.ToString("D"));
         command.Parameters.AddWithValue("$ordinal", receipt.Facts.Ordinal);
         if ((long)command.ExecuteScalar()! != 0) throw Invalid();
