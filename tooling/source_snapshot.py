@@ -1,7 +1,8 @@
-"""Export original source bytes and preserve their immutable manifest."""
+"""Capture a single manifest for an externally owned source export."""
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 from git_source import clean_commit, git_identity
@@ -52,14 +53,14 @@ def tree_files(root, *, excluded):
 def external_directory(root, output):
     source = ordinary_path(root).resolve(strict=True)
     target = ordinary_path(output).resolve()
-    compared = []
-    for value in (source, target):
-        text = str(value)
-        if os.name == "nt":
-            text = "\\\\" + text[8:] if text.startswith("\\\\?\\UNC\\") else text.removeprefix("\\\\?\\")
-        compared.append(Path(text))
-    source_key, target_key = compared
-    if source_key == target_key or source_key in target_key.parents or target_key in source_key.parents:
+    def key(value):
+        slash = chr(92)
+        prefix = slash * 2 + "?" + slash
+        name = str(value)
+        return Path(slash * 2 + name[8:] if name.startswith(prefix + "UNC" + slash) else name.removeprefix(prefix))
+
+    source_key, target_key = key(source), key(target)
+    if source_key.is_relative_to(target_key) or target_key.is_relative_to(source_key):
         raise ValueError("Output must be outside and disjoint from the source tree")
     return target
 
@@ -71,6 +72,30 @@ def external_output(root, output):
     return target
 
 
+def sync_owned_files(directory, files, before):
+    from desktop_bundle import safe_name
+    for name in set(before) - files.keys():
+        path = ordinary_path(directory / safe_name(name))
+        path.unlink(missing_ok=True)
+        for parent in path.parents:
+            if parent == directory or not parent.is_dir() or any(parent.iterdir()):
+                break
+            parent.rmdir()
+    for name, source in files.items():
+        target = ordinary_path(directory / safe_name(name))
+        current = target.stat() if target.is_file() else None
+        incoming = source.stat()
+        if current and (current.st_mtime_ns, current.st_size) == (incoming.st_mtime_ns, incoming.st_size):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = ordinary_path(target.with_name(target.name + ".pending"))
+        try:
+            shutil.copy2(source, temporary)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def source_paths(root):
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
@@ -80,24 +105,13 @@ def source_paths(root):
     deleted = subprocess.run(["git", "-C", str(root), "ls-files", "--deleted", "-z"],
                              check=True, capture_output=True)
     paths.difference_update(deleted.stdout.decode("utf-8").split("\0"))
-    folded = {}
-    for relative in sorted(paths, key=lambda p: p.encode("utf-8")):
-        relative = relative.replace("\\", "/")
-        if relative.casefold() in folded:
-            raise ValueError(f"Case-colliding source paths: {folded[relative.casefold()]}, {relative}")
-        folded[relative.casefold()] = relative
-        path = root / relative
-        if path.is_symlink() or path.is_junction():
-            raise ValueError(f"Source links are not permitted: {relative}")
-        for parent in path.parents:
-            if parent == root:
-                break
-            if parent.is_symlink() or parent.is_junction():
-                raise ValueError(f"Source link parent: {relative}")
-        resolved = path.resolve()
-        if not path.is_file() or root not in resolved.parents:
-            raise ValueError(f"Missing, external or non-file source input: {relative}")
-        yield resolved.relative_to(root).as_posix(), path
+    folded = set()
+    for relative in sorted(paths, key=lambda name: name.encode("utf-8")):
+        path = ordinary_path(root / relative)
+        if not path.is_file() or relative.casefold() in folded:
+            raise ValueError(f"Missing or case-colliding source file: {relative}")
+        folded.add(relative.casefold())
+        yield relative, path
     if not folded:
         raise ValueError("A source snapshot cannot be empty")
 
@@ -112,76 +126,86 @@ def source_files(root, *, contents):
     return sorted(records, key=lambda record: record["path"].encode("utf-8"))
 
 
+def manifest_records(receipt):
+    data = ordinary_path(receipt["sourceManifestPath"]).read_bytes()
+    if digest(data) != receipt["sourceSnapshotHash"]:
+        raise ValueError("Source manifest changed")
+    return json.loads(data)["files"]
+
+
+def verify_export(root, records):
+    expected = {row["path"]: row for row in records}
+    actual = {path.relative_to(root).as_posix(): path for path, _ in tree_files(root, excluded=())}
+    if actual.keys() != expected.keys():
+        raise ValueError("Export contains missing or unowned files")
+    for name, path in actual.items():
+        data = path.read_bytes()
+        if len(data) != expected[name]["sizeBytes"] or digest(data) != expected[name]["sha256"]:
+            raise ValueError(f"Export source bytes changed: {name}")
+
+
 def export_source(root, output, git_commit, *, captured):
-    root = Path(root).resolve(strict=True)
-    output = external_output(root, output)
-    records, contents = captured if captured is not None else (source_files(root, contents=None), None)
-    identity = git_identity(root, git_commit, records) if git_commit is not None else {
-        "sourceMode": "local-uncommitted", "sourceCommit": None, "sourceTree": None}
-    output.mkdir(parents=True, exist_ok=True)
-    exported = output / "source"
-    exported.mkdir()
-    for record in records:
-        data = contents[record["path"]] if contents is not None else (root / record["path"]).read_bytes()
-        if digest(data) != record["sha256"]:
-            raise ValueError(f"Source changed during export: {record['path']}")
-        destination = exported / record["path"]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-    manifest_path = output / "source-manifest.json"
-    write_json(manifest_path, {"manifestAlgorithm": ALGORITHM, "files": records})
-    manifest_path = preserve_source(exported, output, manifest_path.read_bytes())
-    head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True)
-    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v1"], capture_output=True, check=True)
+    root = ordinary_path(root).resolve(strict=True)
+    output = external_directory(root, output)
+    exported, receipt_path = output / "source", output / "source-receipt.json"
+    before = {}
+    if receipt_path.exists():
+        previous = json.loads(ordinary_path(receipt_path).read_bytes())
+        if Path(previous["exportRoot"]) != exported:
+            raise ValueError("Source slot ownership differs from its receipt")
+        old = manifest_records(previous)
+        verify_export(exported, old)
+        before = {row["path"]: row for row in old}
+    elif output.exists() and any(output.iterdir()):
+        raise ValueError("Source export requires a new or owned output")
+    if captured is None:
+        contents = {}
+        records = source_files(root, contents=contents)
+    else:
+        records, contents = captured
+    identity = (git_identity(root, git_commit, records) if git_commit is not None else
+                dict(sourceMode="local-uncommitted", sourceCommit=None, sourceTree=None))
+    exported.mkdir(parents=True, exist_ok=True)
+    for row in records:
+        name = row["path"]
+        if before.pop(name, None) != row:
+            path = ordinary_path(exported / name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents[name])
+    for name in before:
+        (exported / name).unlink()
+    manifest = (json.dumps(dict(manifestAlgorithm=ALGORITHM, files=records), ensure_ascii=False, indent=2) + "\n").encode()
+    fingerprint = digest(manifest)
+    manifest_path = ordinary_path(output / "source-manifests" / (fingerprint + ".json"))
+    manifest_path.parent.mkdir(exist_ok=True)
+    if manifest_path.exists() and manifest_path.read_bytes() != manifest:
+        raise ValueError("Source manifest bytes changed")
+    if not manifest_path.exists():
+        manifest_path.write_bytes(manifest)
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+    status = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain=v1"])
     if git_commit is not None and clean_commit(root, git_commit) != identity["sourceTree"]:
         raise ValueError("Git source changed during export")
-    receipt = {
-        **identity,
-        "referenceHead": head.stdout.decode().strip() if head.returncode == 0 else None,
-        "hasUncommittedChanges": bool(status.stdout),
-        "manifestAlgorithm": ALGORITHM,
-        "sourceSnapshotHash": digest(manifest_path.read_bytes()),
-        "sourceManifestPath": str(manifest_path),
-        "exportRoot": str(exported),
-        "fileCount": len(records),
-    }
-    write_json(output / "source-receipt.json", receipt)
+    receipt = dict(identity, referenceHead=head.stdout.strip() or None, hasUncommittedChanges=bool(status),
+                   manifestAlgorithm=ALGORITHM, sourceSnapshotHash=fingerprint, sourceManifestPath=str(manifest_path),
+                   exportRoot=str(exported), fileCount=len(records))
+    write_json(receipt_path, receipt)
     return receipt
 
 
-def preserve_source(exported, output, manifest_bytes):
-    exported = Path(exported).resolve(strict=True)
-    output = Path(output).resolve(strict=True)
-    records = json.loads(manifest_bytes)["files"]
-    blobs = output / "source-blobs"
-    manifests = output / "source-manifests"
-    for directory in (blobs, manifests):
-        if directory.is_symlink() or directory.is_junction():
-            raise ValueError("Source evidence directory is a reparse point")
-        directory.mkdir(exist_ok=True)
-    for record in records:
-        path = exported / record["path"]
-        if path.is_symlink() or path.is_junction() or exported not in path.resolve(strict=True).parents:
-            raise ValueError("Source evidence input leaves its owned export")
-        data = path.read_bytes()
-        fingerprint = hashlib.sha256(data).hexdigest()
-        if fingerprint != record["sha256"] or len(data) != record["sizeBytes"]:
-            raise ValueError("Source evidence input changed")
-        write_immutable(blobs / fingerprint, data)
-    fingerprint = hashlib.sha256(manifest_bytes).hexdigest()
-    manifest = manifests / (fingerprint + ".json")
-    write_immutable(manifest, manifest_bytes)
-    return manifest
+def hash_file(path):
+    import hashlib
+
+    hasher = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while chunk := stream.read(1_048_576):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
-def write_immutable(path, data):
-    if path.is_symlink() or path.is_junction():
-        raise ValueError("Source evidence file is a reparse point")
-    if path.exists():
-        if path.read_bytes() != data:
-            raise ValueError("Immutable source evidence bytes changed")
-        return
-    with path.open("xb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
+def read_build_binaries(receipt):
+    saved = receipt["binaryManifest"]
+    data = Path(saved["path"]).read_bytes()
+    if digest(data) != saved["sha256"]:
+        raise ValueError("Frozen build artifacts changed")
+    return json.loads(data)

@@ -1,74 +1,21 @@
-"""Build a frozen byte export with explicitly external dependencies and outputs."""
+"""Compile the selected solution closure in an owned external workspace."""
+import ast
 import json
 import os
-import subprocess
-import sys
-import time
-import uuid
-import xml.etree.ElementTree as ET
-from binary_inputs import PROJECTS, hash_file, read_build_binaries
-from build_inputs import project_inputs, solution_inputs, verified_source_files, web_inputs
-from datetime import datetime, timezone
-from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
 from pathlib import Path
-from sdk_locks import lock_arguments, prepare_locks, prepare_native_locks
-from source_checks import check_source
-from source_snapshot import (
-    ALGORITHM, digest, export_source, external_directory, preserve_source, source_files, write_json,
-)
-
-
-def update_export(root, output, *, captured):
-    output = external_directory(root, output)
-    receipt_path = output / "source-receipt.json"
-    if not receipt_path.exists():
-        return export_source(root, output, captured=captured, git_commit=None)
-    import json
-
-    previous = json.loads(receipt_path.read_text(encoding="utf-8"))
-    exported = output / "source"
-    manifest_path = Path(previous["sourceManifestPath"])
-    expected_manifest = output / "source-manifests" / (previous["sourceSnapshotHash"] + ".json")
-    if manifest_path.resolve() != expected_manifest or Path(previous["exportRoot"]).resolve() != exported:
-        raise ValueError("Build slot ownership does not match its source receipt")
-    manifest_bytes = manifest_path.read_bytes()
-    if digest(manifest_bytes) != previous["sourceSnapshotHash"]:
-        raise ValueError("Previous source manifest was changed")
-    old_records = json.loads(manifest_bytes)["files"]
-    existing = {path.relative_to(exported).as_posix() for path in exported.rglob("*") if path.is_file()}
-    if existing != {record["path"] for record in old_records}:
-        raise ValueError("Export contains unowned files; refusing to update")
-    manifest_path = preserve_source(exported, output, manifest_bytes)
-    if captured is None:
-        pending_bytes = {}
-        records = source_files(root, contents=pending_bytes)
-    else:
-        records, pending_bytes = captured
-    if records != old_records:
-        before = {record["path"]: record for record in old_records}
-        current_paths = {record["path"] for record in records}
-        for relative in before.keys() - current_paths:
-            target = (exported / relative).resolve(strict=True)
-            if exported not in target.parents:
-                raise ValueError("Removal would leave the owned source export")
-            target.unlink()
-        for record in records:
-            relative = record["path"]
-            if before.get(relative) != record:
-                target = exported / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(pending_bytes[relative])
-        mutable_manifest = output / "source-manifest.json"
-        write_json(mutable_manifest, {"manifestAlgorithm": ALGORITHM, "files": records})
-        manifest_path = preserve_source(exported, output, mutable_manifest.read_bytes())
-    head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True)
-    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v1"], capture_output=True, check=True)
-    previous.update(sourceSnapshotHash=digest(manifest_path.read_bytes()), sourceManifestPath=str(manifest_path), fileCount=len(records),
-                    hasUncommittedChanges=bool(status.stdout), referenceHead=head.stdout.decode().strip() if head.returncode == 0 else None,
-                    manifestAlgorithm=ALGORITHM, sourceMode="local-uncommitted",
-                    sourceCommit=None, sourceTree=None)
-    write_json(receipt_path, previous)
-    return previous
+import subprocess
+from uuid import uuid4
+import xml.etree.ElementTree as ET
+from source_snapshot import hash_file
+from contract_codegen import check_source
+from source_snapshot import digest, export_source, external_directory, ordinary_path, tree_files, write_json
+import re
+import shutil
+from source_snapshot import digest
+from source_snapshot import write_json
+from datetime import datetime, timezone
+import uuid
+from source_snapshot import ALGORITHM, digest, source_files, write_json, external_directory
 
 
 def build_environment(output):
@@ -89,257 +36,379 @@ def build_environment(output):
     return env
 
 
+def update_export(root, output, *, captured):
+    return export_source(root, output, None, captured=captured)
+
+
+def solution_selection(root, projects, destination):
+    solution = root / "NexusPipeline.slnx"
+    tree = ET.parse(solution)
+    entries = {Path(node.attrib["Path"]).stem: node for node in tree.getroot().iter("Project")}
+    selected = set(entries) if projects is None else set(projects)
+    pending = list(selected)
+    while pending:
+        name = pending.pop()
+        if name not in entries:
+            raise ValueError("Unknown solution project: " + name)
+        path = root / entries[name].attrib["Path"]
+        references = {Path(item.attrib["Include"]).stem for item in ET.parse(path).iter("ProjectReference")}
+        pending.extend(references - selected)
+        selected.update(references)
+    if projects is not None:
+        filtered = ET.Element("Solution")
+        for name in sorted(entries.keys() & selected):
+            ET.SubElement(filtered, "Project", Path=str(root / entries[name].attrib["Path"]))
+        ET.ElementTree(filtered).write(destination, encoding="utf-8")
+        solution = destination
+    return solution, sorted(selected)
+
+
 def build_product(root, output, profile, projects, *, source, runtime_identifier, jobs):
-    jobs = jobs if jobs is not None else min(os.cpu_count() or 2, 4)
-    if jobs < 1:
-        raise ValueError('Build jobs must be positive')
-    if runtime_identifier is not None and (runtime_identifier != "win-x64" or profile != "test" or projects is None):
-        raise ValueError("Win-x64 outputs require selected native test projects")
     output = external_directory(root, output)
-    source = source if source is not None else update_export(root, output, captured=None)
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
-    run_root = output / "runs" / run_id
-    run_root.mkdir(parents=True)
-    archived_manifest = output / "source-manifests" / (source["sourceSnapshotHash"] + ".json")
-    archived_manifest.parent.mkdir(exist_ok=True)
-    if not archived_manifest.exists():
-        archived_manifest.write_bytes(Path(source["sourceManifestPath"]).read_bytes())
-    source = {**source, "sourceManifestPath": str(archived_manifest)}
-    source_root = Path(source["exportRoot"])
+    source = source or update_export(root, output, captured=None)
+    frozen = Path(source["exportRoot"])
+    run_id = uuid4().hex
+    run = output / "runs" / run_id
+    run.mkdir(parents=True)
+    jobs = min(os.cpu_count() or 2, 4) if jobs is None else jobs
+    if jobs < 1 or runtime_identifier not in (None, "win-x64"):
+        raise ValueError("Invalid compile jobs or runtime identifier")
+    solution, selected = solution_selection(frozen, projects, run / "selected.slnx")
     env = build_environment(output)
-    sdk = resolve_sdk(source_root, env)
-    msbuild_env = sdk_environment(env, sdk)
+    sdk = resolve_sdk(frozen, env)
+    env = sdk_environment(env, sdk)
     packages = Path(env["NUGET_PACKAGES"])
-    selected = sorted(set(projects)) if projects is not None else None
-    source_records = json.loads(archived_manifest.read_bytes())["files"]
-    verified_files = verified_source_files(source_root, source_records)
-    component = solution_inputs(source_root, profile, env, selected, source_records, sdk=sdk,
-                                verified_files=verified_files, runtime_identifier=runtime_identifier)
-    web_receipt = None
-    if "NexusPipeline.Host" in component["projectNames"]:
-        from web_build import build_web
-        web_error = None
-        try:
-            web_code = build_web(root, output, source=source, update_lock=False, prepare_only=False)
-            web_receipt = json.loads((output / "web-receipt.json").read_bytes())
-        except (OSError, ValueError) as error:
-            web_code, web_error = 1, str(error)
-            print(f"ERROR: {web_error}", file=sys.stderr, flush=True)
-        if web_code:
-            web_statuses = web_receipt["responsibilities"] if web_receipt is not None else {}
-            return write_build_result(output, run_root, {
-                "status": "FAIL", "reason": "web_build_failed", "error": web_error,
-                "profile": profile, "runId": run_id, "source": source, "requestedProjects": projects,
-                "componentInputs": component, "web": web_receipt, "exitCode": web_code, "compileExitCode": None,
-                "responsibilities": {kind: {"status": web_statuses.get(kind, "NOT_RUN")}
-                                     for kind in ("lint", "typecheck", "test", "build")},
-            })
-        source = web_receipt["source"]
-        source_root = Path(source["exportRoot"])
-        component["webInputs"] = web_receipt["componentInputs"]["sha256"]
-        component["webArtifacts"] = web_receipt["artifacts"]
-    solution = source_root / "NexusPipeline.slnx"
-    if selected is not None:
-        tree = ET.parse(solution)
-        for node in list(tree.getroot()):
-            if Path(node.attrib["Path"]).stem not in component["projectNames"]:
-                tree.getroot().remove(node)
-            else:
-                node.set("Path", str(source_root / node.attrib["Path"]))
-        solution = run_root / "selected.slnx"
-        tree.write(solution, encoding="utf-8", xml_declaration=True)
-
-    def inputs_for(project_names):
-        return project_inputs(source_root, profile, env, project_names, component.get("webInputs"),
-                              component.get("webArtifacts"), source_records, sdk=sdk,
-                              verified_files=verified_files, runtime_identifier=runtime_identifier)
-
-    reusable = compile_receipt(output, component, profile,
-                               project_components=(lambda: inputs_for(selected)) if selected is not None else None)
-    properties = [
-        f"-p:NexusArtifactsRoot={output / 'build'}",
-        f"-p:NexusSdkKey={sdk_key(sdk)}",
-        f"-p:NexusPackagesRoot={packages}",
-        f"-p:NexusTestHost={'true' if profile == 'test' else 'false'}",
-    ]
-    if web_receipt is not None:
-        properties.append(f"-p:NexusWebRoot={web_receipt['output']}")
-    if runtime_identifier is not None:
-        # The SDK accepts RuntimeIdentifier on projects, not on the solution that builds them.
-        runtime_props = run_root / "native-runtime.props"
-        runtime_props.write_bytes(f"<Project><PropertyGroup><RuntimeIdentifier>{runtime_identifier}</RuntimeIdentifier>"
-                                  "</PropertyGroup></Project>\n".encode("utf-8"))
-        properties.extend((f"-p:CustomBeforeMicrosoftCommonProps={runtime_props}",
-                           "-p:SelfContained=false", "-p:ArtifactsPivots=release"))
-    if reusable is None:
-        locks = prepare_locks(source_root, component['projectNames'], run_root, packages, sdk, msbuild_env)
-        if runtime_identifier is not None:
-            locks = prepare_native_locks(source_root, solution, component['projectNames'], run_root, sdk, msbuild_env,
-                                         properties, runtime_identifier, locks)
-    else:
-        locks = json.loads(Path(reusable['path']).read_bytes()).get('restoreLocks')
-    command = [sdk['path'], "build", str(solution), "--configuration", "Release", "--nologo", "--disable-build-servers",
-               f"-m:{jobs}", *properties, *lock_arguments(locks)]
-    if runtime_identifier is not None:
-        command.append("-p:RestoreLockedMode=true")
-    started_at = datetime.now(timezone.utc).isoformat()
-    started = time.monotonic()
-    if reusable is None:
-        print(f"build/{profile}: {' '.join(command)}", flush=True)
-        with (run_root / "build.log").open("w", encoding="utf-8", newline="\n") as log:
-            process = subprocess.Popen(command, cwd=source_root, env=msbuild_env, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
-            for line in process.stdout:
-                print(line, end="", flush=True)
-                log.write(line)
-            code = process.wait()
-    else:
-        code = 0
-        (run_root / "build.log").write_text("Compilation reused after component and binary verification.\n", encoding="utf-8")
-    compile_code = code
-    lock_arguments(locks)
-    source_check = None
-    if code == 0:
-        try:
-            code = check_source(source_root, source_records)
-            source_check = {"exitCode": code}
-        except (OSError, ValueError) as error:
-            code = 1
-            source_check = {"exitCode": code, "error": str(error)}
-            print(f"ERROR: {error}", file=sys.stderr, flush=True)
-    lint_status = "NOT_RUN" if compile_code else "FAIL" if code else "PASS"
-    receipt = {
-        "responsibilities": {
-            "lint": {"status": lint_status, "sourceCheck": source_check},
-            "typecheck": {"status": "PASS" if compile_code == 0 else "FAIL", "evidence": str(run_root / "build.log")},
-            "test": {"status": "NOT_RUN"},
-            "build": {"status": "PASS" if compile_code == 0 else "FAIL", "reusedCompilation": reusable},
-        },
-        "compileExitCode": compile_code,
-        "web": web_receipt,
-        "status": "PASS" if code == 0 else "FAIL", "profile": profile,
-        "runId": run_id, "nativeLog": str(run_root / "build.log"),
-        "scope": "Selected project closure" if selected is not None else "Complete solution; no product acceptance",
-        "requestedProjects": projects,
-        "componentInputs": component, "reusedCompilation": reusable, "restoreLocks": locks,
-        "projectInputs": inputs_for(component["projectNames"]),
-        "source": source, "command": command if reusable is None else None, "startedAt": started_at,
-        "elapsedSeconds": time.monotonic() - started, "exitCode": code,
-    }
-    if code == 0:
-        receipt["binaryManifest"] = save_build(output, run_root)
-    return write_build_result(output, run_root, receipt)
-
-
-def write_build_result(output, run_root, receipt):
-    write_json(run_root / "build-receipt.json", receipt)
-    write_json(output / "build-receipt.json", receipt)
-    return receipt["exitCode"]
-
-
-def compile_receipt(output, component, profile, *, project_components):
-    path = output / "build-receipt.json"
-    if not path.is_file() or (component is not None and component.get("conservativeReasons")):
-        return None
-    receipt = json.loads(path.read_bytes())
-    if receipt.get("status") != "PASS" or receipt.get("profile") != profile:
-        return None
-    previous = receipt.get("componentInputs", {})
-    if component is None or previous != component:
-        if project_components is None:
-            return None
-        covered = set(previous.get("projectNames", ()))
-        if component is not None and not set(component["projectNames"]).issubset(covered):
-            return None
-        current = project_components()
-        prior_projects = receipt.get("projectInputs", {})
-        if not current or any(name not in covered or inputs.get("conservativeReasons") or
-                not set(inputs["projectNames"]).issubset(covered) or prior_projects.get(name) != inputs
-                for name, inputs in current.items()):
-            return None
-    lock_arguments(receipt.get('restoreLocks'))
-    if read_build_binaries(receipt) != capture_build(output):
-        raise ValueError("Frozen build artifacts changed")
-    original = output / "runs" / receipt["runId"] / "build-receipt.json"
-    if original.read_bytes() != path.read_bytes():
-        raise ValueError("Original build evidence changed")
-    return {"path": str(original), "sha256": digest(original.read_bytes())}
+    properties = [f"-p:NexusArtifactsRoot={output / 'build'}", f"-p:NexusSdkKey={sdk_key(sdk)}",
+                  f"-p:NexusPackagesRoot={packages}", f"-p:NexusTestHost={str(profile == 'test').lower()}"]
+    receipt = dict(status="FAIL", profile=profile, runId=run_id, source=source, requestedProjects=projects,
+                   componentInputs=dict(projectNames=selected, context=dict(dotnet=sdk, runtimeIdentifier=runtime_identifier)),
+                   web=None, exitCode=1, compileExitCode=None)
+    try:
+        if "NexusPipeline.Host" in selected:
+            from web_build import build_web
+            code = build_web(root, output, update_lock=False, source=source, prepare_only=False)
+            receipt["web"] = json.loads((output / "web-receipt.json").read_bytes())
+            if code:
+                return code
+            properties.append(f"-p:NexusWebRoot={receipt['web']['output']}")
+        locks = prepare_locks(frozen, selected, run, packages, sdk, env)
+        if runtime_identifier:
+            runtime_props = run / "native-runtime.props"
+            runtime_props.write_text(f"<Project><PropertyGroup><RuntimeIdentifier>{runtime_identifier}</RuntimeIdentifier>"
+                                     "</PropertyGroup></Project>\n", encoding="utf-8")
+            properties.extend((f"-p:CustomBeforeMicrosoftCommonProps={runtime_props}", "-p:SelfContained=false",
+                               "-p:ArtifactsPivots=release", "-p:RestoreLockedMode=true"))
+            locks = prepare_native_locks(frozen, solution, selected, run, sdk, env, properties, runtime_identifier, locks)
+        command = [sdk["path"], "build", str(solution), "-c", "Release", "--nologo", "--disable-build-servers",
+                   f"-m:{jobs}", *properties, *lock_arguments(locks)]
+        log = run / "build.log"
+        with log.open("wb") as stream:
+            code = subprocess.run(command, cwd=frozen, env=env, stdout=stream, stderr=subprocess.STDOUT).returncode
+        print(log.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
+        receipt.update(compileExitCode=code, exitCode=code, nativeLog=str(log), command=command, restoreLocks=locks)
+        names = json.loads(Path(source["sourceManifestPath"]).read_bytes())["files"]
+        lint = None if code else check_source(frozen, names)
+        receipt["responsibilities"] = dict(lint=dict(status="NOT_RUN" if lint is None else "FAIL" if lint else "PASS"),
+            typecheck=dict(status="FAIL" if code else "PASS"), test=dict(status="NOT_RUN"),
+            build=dict(status="FAIL" if code else "PASS"))
+        if not code and not lint:
+            path = run / "build-binaries.json"
+            write_json(path, capture_build(output))
+            receipt.update(status="PASS", binaryManifest=dict(path=str(path), sha256=hash_file(path)))
+        receipt["exitCode"] = code or lint or 0
+        return receipt["exitCode"]
+    finally:
+        for directory in (run, output):
+            write_json(directory / "build-receipt.json", receipt)
 
 
 def capture_build(output):
-    directory = output / "build/bin"
-    records = []
-    for path in sorted(directory.rglob("*")):
-        if path.is_symlink() or path.is_junction():
-            raise ValueError("Build artifacts contain a reparse point")
-        if path.is_file():
-            records.append({"path": path.relative_to(directory).as_posix(),
-                            "sizeBytes": path.stat().st_size, "sha256": hash_file(path)})
-    if not records:
-        raise ValueError("A reusable build must contain binaries")
-    return records
+    root = output / "build/bin"
+    return [dict(path=path.relative_to(root).as_posix(), sizeBytes=info.st_size, sha256=hash_file(path))
+            for path, info in sorted(tree_files(root, excluded=()))]
 
 
-def reuse_build(root, output, group, projects, *, verified_source, runtime_identifier):
-    receipt_path = output / "build-receipt.json"
-    if not receipt_path.exists():
-        return False
-    receipt = json.loads(receipt_path.read_bytes())
-    if receipt.get("status") != "PASS" or receipt.get("profile") != "test" or "binaryManifest" not in receipt:
-        return False
-    source = receipt["source"]
-    manifest = Path(source["sourceManifestPath"])
-    data = manifest.read_bytes()
-    if digest(data) != source["sourceSnapshotHash"]:
-        raise ValueError("Frozen source manifest changed")
-    from build_product import build_environment
+def python_inputs(root, entries):
+    pending = [root / "tooling" / name for name in entries]
+    visited = set()
+    while pending:
+        path = pending.pop()
+        if path in visited:
+            continue
+        visited.add(path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = [item.name for item in node.names] if isinstance(node, ast.Import) else \
+                [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+            for name in names:
+                candidate = root / "tooling" / (name.split('.')[0] + ".py")
+                if candidate.is_file():
+                    pending.append(candidate)
+    return visited
+
+BUILD_ROOT_FILES = ("global.json", "NuGet.Config", "Directory.Build.props", "Directory.Build.targets",
+                    "Directory.Packages.props", ".editorconfig", ".globalconfig")
+HOST_FIXTURES = ("tests/fixtures/InstallerTestPaths.cs", "tests/fixtures/HostUpdateTrust.cs",
+                 "tests/fixtures/ExtensionTestTrust.cs")
+IGNORED_SOURCE = {"bin", "obj", "dist", "node_modules", ".git"}
+
+
+def fast_sources(root, directories, additional):
+    return {path.relative_to(root).as_posix(): (path, [info.st_mtime_ns, info.st_size])
+            for directory in (ordinary_path(root / name) for name in directories) if directory.is_dir()
+            for path, info in tree_files(directory, excluded=IGNORED_SOURCE)} | {
+                name: (root / name, [path.stat().st_mtime_ns, path.stat().st_size]) for name in additional if (path := ordinary_path(root / name)).is_file()}
+
+
+def fast_fingerprint(files):
+    return digest(json.dumps([(name, item[1]) for name, item in sorted(files.items())]).encode())
+
+
+def fast_managed(host, work, env, sdk, jobs, previous, *, force):
+    from fast_build import command, stamp
+    candidates = {
+        "Host": (("apps/host", "src", "sdk/dotnet", "contracts/schemas"), HOST_FIXTURES),
+        "Launcher": (("apps/launcher",), ()),
+    }
+    state, binaries, runs = {}, {}, []
+    for name, (folders, fixtures) in candidates.items():
+        project = host / "apps" / name.lower() / f"NexusPipeline.{name}.csproj"
+        paths_by_name = fast_sources(host, folders, (*BUILD_ROOT_FILES, *fixtures, "apps/desktop/nexuspipeline.ico"))
+        identity = digest(json.dumps((fast_fingerprint(paths_by_name), sdk, stamp(Path(__file__)))).encode())
+        binary = work / name / "bin"
+        locks = work / name / "locks"
+        executable = binary / f"NexusPipeline.{name}.exe"
+        if force or identity != previous.get(name) or not executable.is_file():
+            locks.mkdir(parents=True, exist_ok=True)
+            command([sdk["path"], "build", str(project), "-c", "Release", "-r", "win-x64", "--no-self-contained", "--nologo",
+                     f"-m:{jobs}", "--output", str(binary), f"-p:NexusArtifactsRoot={work / name / 'artifacts'}",
+                     f"-p:NexusLockOutputRoot={locks}", "-p:RestoreLockedMode=false",
+                     f"-p:NexusPackagesRoot={env['NUGET_PACKAGES']}", "-p:NexusTestHost=true", "-p:NexusFastBuild=true",
+                     "-p:NexusRequireAdministrator=true", "-p:PublishSingleFile=false", "-p:PublishReadyToRun=false"],
+                    host, env, work / name / "build.log")
+            runs.append(name)
+        state[name], binaries[name] = identity, binary
+    return binaries, state, runs
+
+
+SDK_PROPS = 'Microsoft.NETCoreSdk.BundledVersions.props'
+VSTEST = 'vstest.console.dll'
+SDK_FILES = (SDK_PROPS, 'MSBuild.dll', 'Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll', VSTEST)
+
+
+def sdk_output(host, argument, root, environment):
+    result = subprocess.run([str(host), argument], cwd=root,
+                            env={**environment, 'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH': 'false'}, capture_output=True,
+                            encoding='utf-8', errors='replace', timeout=30)
+    if result.returncode:
+        raise ValueError(f'.NET SDK resolution failed: {(result.stderr or result.stdout).strip()}')
+    return result.stdout.strip()
+
+
+def resolve_sdk(root, environment, *, metadata_only=False):
+    environment = os.environ if environment is None else environment
+    search = next((value for key, value in environment.items() if key.upper() == 'PATH'), '')
+    executable = shutil.which('dotnet', path=search)
+    if executable is None:
+        raise ValueError('A stable .NET 10.0 SDK is required')
+    host = Path(executable).resolve(strict=True)
+    version = sdk_output(host, '--version', root, environment)
+    if re.fullmatch(r'10\.0\.[1-9][0-9]{2,}', version) is None:
+        raise ValueError(f'Expected a stable .NET 10.0 SDK, resolved {version!r}')
+    installed = sdk_output(host, '--list-sdks', root, environment)
+    roots = [line[len(version) + 2:-1] for line in installed.splitlines()
+             if line.startswith(version + ' [') and line.endswith(']')]
+    if len(roots) != 1:
+        raise ValueError(f'Resolved .NET SDK {version} must identify one installed SDK directory')
+    directory = (Path(roots[0]) / version).resolve(strict=True)
+    if metadata_only:
+        def stamp(path):
+            info = path.stat()
+            return [info.st_mtime_ns, info.st_size]
+
+        return {'executable': 'dotnet', 'path': str(host), 'stamp': stamp(host), 'version': version,
+                'directory': str(directory), 'tools': {name: stamp(directory / name) for name in SDK_FILES}}
+    return {'executable': 'dotnet', 'path': str(host), 'sha256': hash_file(host), 'version': version,
+            'directory': str(directory), 'tools': {name: hash_file(directory / name) for name in SDK_FILES}}
+
+
+def sdk_key(sdk):
+    return sdk['version'] + '-' + digest(json.dumps(sdk, sort_keys=True).encode())[:16]
+
+
+def sdk_environment(environment, sdk):
+    # Generated solutions and consumer projects can live outside the policy's source root.
+    return {**environment, 'MSBuildSDKsPath': str(Path(sdk['directory']) / 'Sdks')}
+
+
+LINKER = 'Microsoft.NET.ILLink.Tasks'
+ENTRY_FIELDS = {'type', 'requested', 'resolved', 'contentHash'}
+
+
+def linker_version(sdk):
+    props = ET.parse(Path(sdk['directory']) / SDK_PROPS)
+    versions = [pack.get('ILLinkPackVersion', '') for pack in props.findall('.//KnownILLinkPack')
+                if pack.get('Include') == LINKER and pack.get('TargetFramework') == 'net10.0']
+    if len(versions) != 1 or re.fullmatch(r'10\.0\.[0-9]+', versions[0]) is None:
+        raise ValueError('The resolved SDK does not declare one stable net10.0 ILLink pack')
+    return versions[0]
+
+
+def tool_hash(root, work, cache, sdk, env, version):
+    work.mkdir()
+    project = work / 'Linker.csproj'
+    lock = work / 'packages.lock.json'
+    project.write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework>'
+                       f'</PropertyGroup><ItemGroup><PackageReference Include="{LINKER}" Version="[{version}]" />'
+                       '</ItemGroup></Project>\n', encoding='utf-8', newline='\n')
+    command = [sdk['path'], 'restore', str(project), '--configfile', str(root / 'NuGet.Config'), '--nologo',
+               '--disable-build-servers', '-m:1', '-p:ImportDirectoryBuildProps=false', '-p:ImportDirectoryBuildTargets=false',
+               '-p:RestorePackagesWithLockFile=true', f'-p:RestorePackagesPath={cache}', f'-p:NuGetLockFilePath={lock}']
+    log = work / 'restore.log'
+    with log.open('wb') as stream:
+        result = subprocess.run(command, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise ValueError(f'SDK ILLink restore failed: {log}')
+    dependencies = json.loads(lock.read_bytes())['dependencies']
+    graph = dependencies.get('net10.0', {})
+    entry = graph.get(LINKER, {})
+    if (set(dependencies) != {'net10.0'} or set(graph) != {LINKER} or set(entry) != ENTRY_FIELDS or
+            entry['type'] != 'Direct' or entry['resolved'] != version or
+            re.fullmatch(r'[A-Za-z0-9+/]{86}==', entry['contentHash']) is None):
+        raise ValueError('Unexpected dependency graph for the SDK ILLink pack')
+    return entry['contentHash']
+
+
+def linker_entries(document):
+    return [graph[LINKER] for graph in document['dependencies'].values() if LINKER in graph]
+
+
+def project_locks(root, projects):
+    paths = [root / node.attrib['Path'] for node in ET.parse(root / 'NexusPipeline.slnx').findall('Project')]
+    return {path.stem + '.packages.lock.json': (path.parent / 'packages.lock.json').read_bytes()
+            for path in paths if path.stem in projects and (path.parent / 'packages.lock.json').is_file()}
+
+
+def prepare_locks(root, projects, run, cache, sdk, env):
+    baselines = project_locks(root, projects)
+    documents = {name: json.loads(data) for name, data in baselines.items()}
+    entries = [entry for document in documents.values() for entry in linker_entries(document)]
+    if not entries:
+        return None
+    version = linker_version(sdk)
+    if any(set(entry) != ENTRY_FIELDS or entry['type'] != 'Direct' or
+           entry['requested'] != f'[{entry["resolved"]}, )' for entry in entries):
+        raise ValueError('An application lock has an unexpected ILLink entry')
+    if all(entry['resolved'] == version for entry in entries):
+        return None
+    content_hash = tool_hash(root, run / 'il-link', cache, sdk, env, version)
+    directory = run / 'locks' / sdk_key(sdk)
+    directory.mkdir(parents=True)
+    for name, document in documents.items():
+        destination = directory / name
+        tool_entries = linker_entries(document)
+        if tool_entries:
+            for entry in tool_entries:
+                entry.update(requested=f'[{version}, )', resolved=version, contentHash=content_hash)
+            write_json(destination, document)
+        else:
+            destination.write_bytes(baselines[name])
+    return {'directory': str(directory), 'files': {name: hash_file(directory / name) for name in baselines}}
+
+
+def verify_native_lock(original, selected, runtime_identifier):
+    baseline = original['dependencies']
+    current = selected['dependencies']
+    if original != {**selected, 'dependencies': {key: current.get(key) for key in baseline}}:
+        raise ValueError('Native test restore changed an existing dependency graph')
+    if any(framework + '/' + runtime_identifier not in current for framework in baseline if '/' not in framework):
+        raise ValueError('Native test restore is missing a requested runtime graph')
+    for key in current.keys() - baseline.keys():
+        framework, _, rid = key.partition('/')
+        if rid != runtime_identifier or framework not in baseline or any(
+                baseline[framework].get(name) != value for name, value in current[key].items()):
+            raise ValueError('Native test restore introduced an unlocked runtime dependency')
+
+
+def prepare_native_locks(root, solution, projects, run, sdk, env, properties, runtime_identifier, locks):
+    lock_arguments(locks)
+    baselines = project_locks(root, projects)
+    if set(baselines) != {name + '.packages.lock.json' for name in projects}:
+        raise ValueError('Each native test project requires a committed dependency lock')
+    if locks is not None:
+        baselines = {name: (Path(locks['directory']) / name).read_bytes() for name in baselines}
+    directory = run / 'native-locks'
+    directory.mkdir()
+    for name, data in baselines.items():
+        (directory / name).write_bytes(data)
+    log = run / 'native-lock-restore.log'
+    command = [sdk['path'], 'restore', str(solution), '--nologo', '--disable-build-servers', '-m:1', *properties,
+               '-p:Configuration=Release', f'-p:NexusLockOutputRoot={directory}', '-p:RestoreLockedMode=false',
+               '-p:RestoreForceEvaluate=true']
+    with log.open('wb') as stream:
+        completed = subprocess.run(command, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT)
+    if completed.returncode:
+        raise ValueError(f'Native test lock derivation failed: {log}')
+    if {path.name for path in directory.iterdir()} != baselines.keys():
+        raise ValueError('Native test restore changed the lock file set')
+    for name, baseline in baselines.items():
+        verify_native_lock(json.loads(baseline), json.loads((directory / name).read_bytes()), runtime_identifier)
+    return {'directory': str(directory), 'files': {name: hash_file(directory / name) for name in baselines}}
+
+
+def lock_arguments(locks):
+    if locks is None:
+        return []
+    directory = Path(locks['directory'])
+    files = {path.name: hash_file(path) for path in directory.iterdir() if path.is_file()}
+    if files != locks['files']:
+        raise ValueError('Derived SDK restore locks changed')
+    return [f'-p:NexusLockOutputRoot={directory}']
+
+
+def update_locks(root, build_root, projects):
+    output = external_directory(root, build_root)
+    source = update_export(root, output, captured=None)
+    run = output / "dependency-runs" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8])
+    locks = run / "locks"
+    locks.mkdir(parents=True)
+    frozen = Path(source['exportRoot'])
     env = build_environment(output)
-    previous = receipt.get("componentInputs", {})
-    current_records, verified_files = None, None
-    input_root = root
-    if verified_source is not None:
-        current_manifest = Path(verified_source["sourceManifestPath"]).read_bytes()
-        if digest(current_manifest) != verified_source["sourceSnapshotHash"]:
-            raise ValueError("Current source owner manifest changed")
-        current_records = json.loads(current_manifest)["files"]
-        verified_files = {record["path"]: (record["sizeBytes"], record["sha256"]) for record in current_records}
-        input_root = Path(verified_source["exportRoot"])
-    selected = projects if projects is not None else PROJECTS.get(group) if group else None
-    if selected:
-        def selected_components():
-            return project_inputs(input_root, "test", env, selected,
-                                  web_inputs(input_root, env, verified_files=verified_files)["sha256"],
-                                  previous.get("webArtifacts"), current_records, verified_files=verified_files,
-                                  runtime_identifier=runtime_identifier, sdk=None)
-
-        reusable = compile_receipt(output, None, "test", project_components=selected_components)
-    else:
-        component = solution_inputs(input_root, "test", env, source_records=current_records,
-                                    verified_files=verified_files, runtime_identifier=runtime_identifier, projects=None, sdk=None)
-        component.update(webInputs=web_inputs(input_root, env, verified_files=verified_files)["sha256"],
-                         webArtifacts=previous.get("webArtifacts"))
-        reusable = compile_receipt(output, component, "test", project_components=None)
-    if reusable is None:
-        return False
-    if verified_source is not None:
-        return True
-    current = json.loads((output / "source-receipt.json").read_bytes())
-    current_manifest = Path(current["sourceManifestPath"])
-    if digest(current_manifest.read_bytes()) != current["sourceSnapshotHash"]:
-        raise ValueError("Current source owner manifest changed")
-    expected = json.loads(current_manifest.read_bytes())["files"]
-    exported = Path(current["exportRoot"])
-    actual = {path.relative_to(exported).as_posix() for path in exported.rglob("*") if path.is_file()}
-    if actual != {record["path"] for record in expected}:
-        raise ValueError("Frozen source export set changed")
-    for record in expected:
-        path = exported / record["path"]
-        if path.is_symlink() or path.is_junction() or hash_file(path) != record["sha256"]:
-            raise ValueError("Frozen source export changed")
-    return True
-
-
-def save_build(output, run_root):
-    path = run_root / "build-binaries.json"
-    write_json(path, capture_build(output))
-    return {"path": str(path), "sha256": digest(path.read_bytes())}
+    sdk = resolve_sdk(frozen, env)
+    solution, selected = solution_selection(frozen, projects, run / 'selected.slnx')
+    command = [sdk['path'], "restore", str(solution),
+               "--force-evaluate", "--disable-parallel", "--disable-build-servers", "-m:1", "--nologo", "-p:RestoreLockedMode=false",
+               f"-p:NexusLockOutputRoot={locks}", f"-p:NexusArtifactsRoot={run / 'build'}",
+               f"-p:NexusPackagesRoot={output.parent / 'cache/nuget'}", "-p:NexusTestHost=true"]
+    process = subprocess.run(command, cwd=frozen, env=sdk_environment(env, sdk),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    (run / "restore.log").write_bytes(process.stdout.encode())
+    print(process.stdout, flush=True)
+    receipt = {"status": "FAIL", "command": command, "exitCode": process.returncode, "source": source, "dotnet": sdk,
+               "nativeLog": str(run / "restore.log"), "importedLocks": []}
+    write_json(run / "receipt.json", receipt)
+    if process.returncode:
+        return process.returncode
+    current = (json.dumps({"manifestAlgorithm": ALGORITHM, "files": source_files(root, contents=None)}, ensure_ascii=False, indent=2) + "\n").encode()
+    if digest(current) != source["sourceSnapshotHash"]:
+        raise ValueError("Author source changed during dependency resolution")
+    pending = []
+    for project in sorted(root.rglob("*.csproj")):
+        if selected is not None and project.stem not in selected:
+            continue
+        generated = locks / (project.stem + ".packages.lock.json")
+        raw = generated.read_bytes()
+        value = json.loads(raw.decode("utf-8-sig"))
+        if not value.get("dependencies"):
+            raise ValueError(f"Missing resolved dependency graph: {project}")
+        normalized = (raw.decode("utf-8-sig").replace("\r\n", "\n").rstrip("\n") + "\n").encode()
+        path = project.parent / "packages.lock.json"
+        pending.append((path, normalized))
+        receipt["importedLocks"].append({"path": path.relative_to(root).as_posix(), "nativeSha256": digest(raw),
+                                        "sourceSha256": digest(normalized), "nativePath": str(generated)})
+    for path, data in pending:
+        path.write_bytes(data)
+    receipt["status"] = "PASS_DEPENDENCY_RESOLUTION_ONLY"
+    write_json(run / "receipt.json", receipt)
+    print(str(run / "receipt.json"), flush=True)
+    return 0

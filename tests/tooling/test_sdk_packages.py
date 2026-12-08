@@ -15,15 +15,16 @@ class SdkPackageTests(unittest.TestCase):
     def setUp(self):
         self.base = Path(os.environ["NEXUS_TEST_ROOT"]).resolve(strict=True)
         self.scope = Path(tempfile.mkdtemp(prefix="sdk-producer-", dir=self.base)).resolve()
-        self.source, self.build, self.frozen = [self.scope / name for name in ("source", "build", "frozen")]
+        self.source, self.build = (self.scope / name for name in ("source", "build"))
+        self.frozen = self.build / "source"
         for path in (self.source, self.build, self.frozen):
-            path.mkdir()
+            path.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "--quiet", str(self.source)], check=True, capture_output=True)
         for path in (self.source, self.frozen):
             (path / "sdk.cs").write_bytes(b"public sealed class Exported {}")
         self.manifest = self.scope / "source-manifest.json"
         write_json(self.manifest, {"files": source_files(self.source, contents=None)})
-        self.receipt = {"profile": "test", "exitCode": 0,
+        self.receipt = {"status": "PASS", "profile": "test", "exitCode": 0,
             "componentInputs": {"projectNames": ["NexusPipeline.Extensibility"]},
             "source": {"sourceManifestPath": str(self.manifest), "sourceSnapshotHash": digest(self.manifest.read_bytes()),
                        "exportRoot": str(self.frozen)}}
@@ -55,7 +56,7 @@ class SdkPackageTests(unittest.TestCase):
 
     def test_export_drift(self):
         (self.frozen / "sdk.cs").write_bytes(b"changed export")
-        with self.assertRaisesRegex(ValueError, "producer export changed"):
+        with self.assertRaisesRegex(ValueError, "Export source bytes changed"):
             self.read()
 
     def test_failed_build(self):

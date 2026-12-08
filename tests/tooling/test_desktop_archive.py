@@ -4,7 +4,7 @@ import os
 import struct
 
 from ci_fixture import GitFixture
-from desktop_archive import prepare_work, read_archive, source_entries, verify_archive
+from desktop_bundle import prepare_work, read_archive, source_entries, verify_archive
 
 
 class ArchiveTests(GitFixture):

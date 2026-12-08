@@ -9,7 +9,7 @@ import sys
 import time
 
 from build_product import build_environment, update_export
-from sdk_workspace import synchronize
+from sdk_packages import synchronize
 from source_snapshot import digest, source_files, write_json, external_directory
 
 

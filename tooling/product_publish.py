@@ -1,29 +1,25 @@
-"""Publish a frozen Host and maintenance runtime with the pinned desktop shell."""
+"""Publish the Host and Windows lifecycle executables with their pinned desktop shell."""
 import hashlib
 import json
+from pathlib import Path
 import re
 import subprocess
-import time
-import uuid
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 from artifact_lock import artifact_lock
-from binary_inputs import hash_file, read_build_binaries
-from build_inputs import project_inputs, solution_inputs, verified_source_files
+from source_snapshot import hash_file, read_build_binaries
 from build_product import build_environment, build_product, capture_build
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
 from desktop_bundle import bundle_desktop, require_no_links
-from dotnet_bundle import pe_subsystem, verify_execution_level, verify_publish
-from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
-from git_source import clean_commit, git_identity
-from pathlib import Path
-from sdk_locks import lock_arguments
-from source_snapshot import digest, external_directory, ordinary_path, source_files, write_json
-from web_build import reuse_web
+from build_product import resolve_sdk, sdk_environment, sdk_key
+from git_source import git_identity
+from build_product import lock_arguments
+from source_snapshot import external_directory, manifest_records, ordinary_path, source_files, verify_export, write_json
+from web_build import artifact_records
+import struct
 
 
-PROJECTS = ('Host', 'Launcher', 'Maintenance', 'Installer', 'Uninstaller')
-BINDINGS = {'Maintenance': ('NexusHostSha256', 'Host'), 'Uninstaller': ('NexusInstallerSha256', 'Installer')}
+PROJECTS = ("Host", "Launcher", "Maintenance", "Installer", "Uninstaller")
+BINDINGS = {"Maintenance": ("NexusHostSha256", "Host"), "Uninstaller": ("NexusInstallerSha256", "Installer")}
 
 
 def inventory(root):
@@ -56,103 +52,42 @@ def desktop_execution_level(profile, acceptance):
 
 def verify_compilation(root, build_root, path, profile, env):
     path = ordinary_path(path).resolve(strict=True)
-    raw = path.read_bytes()
-    build = json.loads(raw)
-    if path != build_root / 'runs' / build['runId'] / 'build-receipt.json':
-        raise ValueError('Product publication requires the original compile receipt')
-    if (build['profile'] != profile or build['status'] != 'PASS' or build['compileExitCode'] != 0 or
-            build['exitCode'] != 0 or build['responsibilities']['lint']['status'] != 'PASS'):
-        raise ValueError('Compilation profile or successful compile boundaries differ')
-    source = build['source']
-    manifest = ordinary_path(source['sourceManifestPath']).resolve(strict=True)
-    frozen = ordinary_path(source['exportRoot']).resolve(strict=True)
-    if frozen != build_root / 'source' or manifest != build_root / 'source-manifests' / (source['sourceSnapshotHash'] + '.json'):
-        raise ValueError('Compilation source is outside its owned slot')
-    data = manifest.read_bytes()
-    if digest(data) != source['sourceSnapshotHash']:
-        raise ValueError('Compiled source manifest changed')
-    records = json.loads(data)['files']
-    if source_files(root, contents=None) != records or source['fileCount'] != len(records):
-        raise ValueError('Product source changed after compilation')
-    commit = source['sourceCommit']
-    if profile == 'production' and commit is None:
-        raise ValueError('Production publication requires a fixed Git compile receipt')
-    if commit is not None and any(source[key] != value for key, value in git_identity(root, commit, records).items()):
-        raise ValueError('Compilation Git identity differs from the fixed source')
-    verified = verified_source_files(frozen, records)
-    sdk = resolve_sdk(frozen, env)
-    context = build['componentInputs']
-    selected = build['requestedProjects']
-    actual = solution_inputs(frozen, profile, env, selected, records, sdk=sdk, verified_files=verified, runtime_identifier=None)
-    web = build['web']
-    work = build_root / 'web-workspace/apps/web/dist'
-    web_keys = ('componentInputs', 'artifacts', 'output', 'originalReceiptSha256')
-    live = reuse_web(build_root, web['componentInputs'])
-    if (web['source'] != source or web['status'] != 'PASS' or Path(web['output']) != work or live is None or
-            any(web[key] != live[key] for key in web_keys)):
-        raise ValueError('Compiled Web artifacts changed')
-    actual.update(webInputs=live['componentInputs']['sha256'], webArtifacts=live['artifacts'])
-    names = ['NexusPipeline.' + name for name in PROJECTS]
-    if context != actual or not set(names).issubset(actual['projectNames']):
-        raise ValueError('Compilation does not cover the product project closure')
-    current = project_inputs(frozen, profile, env, names, actual['webInputs'], actual['webArtifacts'],
-                             records, sdk=sdk, verified_files=verified, runtime_identifier=None)
-    if any(build['projectInputs'].get(name) != component for name, component in current.items()):
-        raise ValueError('Product project input closure changed after compilation')
-    lock_arguments(build['restoreLocks'])
+    build = json.loads(path.read_bytes())
+    if path != build_root / "runs" / build["runId"] / "build-receipt.json":
+        raise ValueError("Product publication requires the original compile receipt")
+    if build["status"] != "PASS" or build["exitCode"] or build["profile"] != profile:
+        raise ValueError("Product compilation failed or uses a different profile")
+    source, web = build["source"], build["web"]
+    frozen = ordinary_path(source["exportRoot"]).resolve(strict=True)
+    if frozen != build_root / "source" or Path(web["output"]) != build_root / "web-workspace/apps/web/dist":
+        raise ValueError("Product compile inputs leave their owned slot")
+    records = manifest_records(source)
+    if source_files(root, contents=None) != records:
+        raise ValueError("Product source changed after compilation")
+    verify_export(frozen, records)
+    commit = source["sourceCommit"]
+    if profile == "production" and not commit:
+        raise ValueError("Production publication requires a fixed Git compile receipt")
+    if commit and any(source[key] != value for key, value in git_identity(root, commit, records).items()):
+        raise ValueError("Compilation Git identity differs from the fixed source")
+    context = build["componentInputs"]
+    if not {"NexusPipeline." + name for name in PROJECTS} <= set(context["projectNames"]):
+        raise ValueError("Compilation does not cover all product projects")
+    if context["context"]["dotnet"] != resolve_sdk(frozen, env):
+        raise ValueError("Publish SDK changed after compilation")
+    if artifact_records(web["output"]) != web["artifacts"]:
+        raise ValueError("Compiled Web artifacts changed")
     binaries = read_build_binaries(build)
     if binaries != capture_build(build_root):
-        raise ValueError('Compiled binary inventory changed')
+        raise ValueError("Compiled binary inventory changed")
     return build, records, binaries
-
-
-def publish_components(root, build_root, output, profile, build, source, frozen, run, env, report, sdk, jobs):
-    pending = list(PROJECTS)
-    active, published, evidence, failures = {}, {}, {}, {}
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        while pending or active:
-            for project in tuple(pending):
-                binding = BINDINGS.get(project)
-                if binding and binding[1] in failures:
-                    failures[project] = ValueError('Blocked by ' + binding[1])
-                    evidence[project] = dict(project=project, status='BLOCKED', blockedBy=binding[1])
-                    pending.remove(project)
-                    continue
-                if len(active) == jobs or (binding and binding[1] not in published):
-                    continue
-                image = published[binding[1]][0]['sha256'] if binding else None
-                future = pool.submit(publish_component, root, build_root, output, profile, build, source, frozen,
-                                     run, env, report['executionLevel'], sdk, project, binding, image, jobs)
-                active[future] = project
-                pending.remove(project)
-            if not active:
-                break
-            done, _ = wait(active, return_when=FIRST_COMPLETED)
-            for future in done:
-                project = active.pop(future)
-                try:
-                    published[project], evidence[project] = future.result()
-                except Exception as error:
-                    failures[project] = error
-                    log = run / (project.lower() + '.log')
-                    evidence[project] = dict(project=project, status='FAILED', error=str(error), log=str(log),
-                                             exitCode=getattr(error, 'returncode', 1))
-    report['commands'] = [evidence[project] for project in PROJECTS if project in evidence]
-    if failures:
-        raise next(iter(failures.values()))
-    return {project: published[project] for project in PROJECTS}
 
 
 def publish_product(root, build_root, output, runtime_archive, profile, *, acceptance, build_receipt, jobs):
     if jobs < 1:
         raise ValueError('Publish jobs must be positive')
     execution_level = desktop_execution_level(profile, acceptance)
-    root = Path(root).resolve(strict=True)
     build_root, output = external_directory(root, build_root), external_directory(root, output)
-    for path in (build_root, output):
-        require_no_links(path)
-        if path == root or root in path.parents or path in root.parents:
-            raise ValueError('Product outputs must be outside the source tree')
     if output == build_root or output in build_root.parents or build_root in output.parents:
         raise ValueError('Product and compile slots must be disjoint')
     with artifact_lock(output):
@@ -178,10 +113,10 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
         current = json.loads((build_root / 'build-receipt.json').read_bytes())
         build_receipt = build_root / 'runs' / current['runId'] / 'build-receipt.json'
     env = build_environment(build_root)
-    build, source_manifest, binaries = verify_compilation(root, build_root, build_receipt, profile, env)
+    build, _, binaries = verify_compilation(root, build_root, build_receipt, profile, env)
     source = build['source']
     frozen = Path(source['exportRoot'])
-    run = output / 'runs' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
+    run = output / 'runs' / uuid4().hex
     run.mkdir(parents=True)
     sdk = build['componentInputs']['context']['dotnet']
     report = dict(status='RUNNING', profile=profile, acceptance=acceptance, executionLevel=execution_level,
@@ -193,9 +128,7 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
         # NuGet uses a shared lock directory for concurrent access to its package cache.
         env.setdefault('NUGET_SCRATCH', str(Path(env['NUGET_PACKAGES']).parent / 'nuget-scratch'))
         sdk_binary = shared_sdk(build_root, binaries)
-        published = publish_components(root, build_root, output, profile, build, source, frozen, run, env,
-                                       report, sdk_binary, jobs)
-        lock_arguments(build['restoreLocks'])
+        published = publish_components(build_root, output, profile, build, frozen, run, env, report, sdk_binary, jobs)
         worker = published.pop('Installer')[0]
         report['installerWorker'] = dict(path=str(output / 'publish/installer/NexusPipeline.Installer.exe'), file=worker)
         report['uninstallerEntry'] = dict(path=str(output / 'publish/uninstaller/NexusPipeline.Uninstaller.exe'),
@@ -206,16 +139,10 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
         report['desktopReceiptSha256'] = hash_file(desktop / 'desktop-bundle.json')
         report['published'] = published
         frontend = next(item for item in build['web']['artifacts'] if item['path'] == 'index.html')
-        index = Path(build['web']['output']) / 'index.html'
-        if index.stat().st_size != frontend['sizeBytes'] or hash_file(index) != frontend['sha256']:
-            raise ValueError('Published frontend changed from the compiled input')
         manifest = create_manifest(frozen, source, profile, published,
             json.loads((desktop / 'desktop-bundle.json').read_bytes()), frontend['sha256'])
         write_json(run / 'payload-manifest.json', manifest)
         report['applicationManifest'] = dict(path=str(run / 'payload-manifest.json'), sha256=hash_file(run / 'payload-manifest.json'))
-        if source_files(root, contents=None) != source_manifest or (source['sourceCommit'] and
-                clean_commit(root, source['sourceCommit']) != source['sourceTree']):
-            raise ValueError('Product source changed during publishing')
         report['status'] = 'PASS_PUBLISHED_NOT_ASSEMBLED'
         write_json(run / 'publish-receipt.json', report)
         write_json(output / 'publish-current.json', dict(receipt=str(run / 'publish-receipt.json'), sha256=hash_file(run / 'publish-receipt.json')))
@@ -226,39 +153,47 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
         raise
 
 
-def publish_component(root, build_root, output, profile, build, source, frozen, run, env, level, sdk_binary,
+def publish_components(build_root, output, profile, build, frozen, run, env, report, sdk, jobs, projects=PROJECTS):
+    from concurrent.futures import ThreadPoolExecutor
+    published = {}
+
+    def publish(project):
+        binding = BINDINGS.get(project)
+        image_hash = published[binding[1]][0]["sha256"] if binding else None
+        return publish_component(build_root, output, profile, build, frozen, run, env,
+                                 report["executionLevel"], sdk, project, binding, image_hash, jobs)
+
+    failures, evidence = {}, {}
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for group in ([name for name in projects if name not in BINDINGS], [name for name in projects if name in BINDINGS]):
+            futures = {}
+            for name in group:
+                dependency = BINDINGS[name][1] if name in BINDINGS else None
+                if dependency in failures:
+                    evidence[name] = dict(project=name, status="BLOCKED", blockedBy=dependency)
+                else:
+                    futures[name] = pool.submit(publish, name)
+            for name, future in futures.items():
+                try:
+                    published[name], evidence[name] = future.result()
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    failures[name] = error
+                    evidence[name] = dict(project=name, status="FAILED", error=str(error))
+    report["commands"] = [evidence[name] for name in projects]
+    if failures:
+        raise next(iter(failures.values()))
+    return published
+
+
+def publish_component(build_root, output, profile, build, frozen, run, env, level, sdk_binary,
                       project, binding, image_hash, jobs):
-    destination = output / 'publish' / project.lower()
-    slot_receipt = output / ('publish-' + project.lower() + '-files.json')
-    proof_path = output / ('publish-' + project.lower() + '-proof.json')
-    component = build['projectInputs']['NexusPipeline.' + project]
-    sdk, sdk_hash = sdk_binary if binding is None else (None, None)
-    ready = profile == 'production' and project in ('Host', 'Launcher')
-    execution_level = 'asInvoker' if project in ('Installer', 'Uninstaller') else level
-    locks = build['restoreLocks']
-    restore_args = lock_arguments(locks)
-    lock_files = {name: sha for name, sha in locks['files'].items()
-                  if name.removesuffix('.packages.lock.json') in component['projectNames']} if locks else None
-    publish_inputs = dict(component=component, profile=profile, executionLevel=execution_level,
-                          runtime='win-x64', selfContained=False,
-                          singleFile=True, nativeExtraction=True, readyToRun=ready, restoreLocks=lock_files,
-                          sdkSha256=sdk_hash, boundImageSha256=image_hash,
-                          tools={name: hash_file(root / 'tooling' / name) for name in ('product_publish.py', 'dotnet_bundle.py')})
-    if component.get('conservativeReasons'):
-        publish_inputs['sourceSnapshotHash'] = source['sourceSnapshotHash']
-    signature = digest(json.dumps(publish_inputs, sort_keys=True).encode())
-    existing = inventory(destination)
-    if proof_path.is_file():
-        proof = json.loads(proof_path.read_bytes())
-        if proof.get('inputs') == signature and proof.get('files') == existing:
-            original = Path(proof['receipt'])
-            original_proof = json.loads(original.read_bytes())
-            if (hash_file(original) != proof['receiptSha256'] or original_proof.get('status') != 'PASS' or
-                    original_proof.get('inputs') != signature or original_proof.get('files') != proof['files'] or
-                    original_proof['bundle']['executionLevel'] != execution_level):
-                raise ValueError('Original publish proof changed')
-            return existing, dict(project=project, reusedReceipt=str(original), receiptSha256=proof['receiptSha256'])
-    clear_publish_slot(destination, slot_receipt, existing)
+    destination = output / "publish" / project.lower()
+    slot_receipt = output / ("publish-" + project.lower() + "-files.json")
+    sdk = sdk_binary if binding is None else None
+    ready = profile == "production" and project in ("Host", "Launcher")
+    execution_level = "asInvoker" if project in ("Installer", "Uninstaller") else level
+    clear_publish_slot(destination, slot_receipt, inventory(destination))
+    restore_args = lock_arguments(build["restoreLocks"])
     dotnet = build['componentInputs']['context']['dotnet']
     command = [dotnet['path'], 'publish', str(frozen / 'apps' / project.lower() / ('NexusPipeline.' + project + '.csproj')),
                '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'false', '--nologo',
@@ -279,80 +214,33 @@ def publish_component(root, build_root, output, profile, build, source, frozen, 
         command.append(f'-p:NexusSdkRuntime={sdk}')
     if binding:
         command.append(f'-p:{binding[0]}={image_hash}')
-    started = time.monotonic()
-    temporary = run / (project.lower() + '-tmp')
+    temporary = run / (project.lower() + "-tmp")
     temporary.mkdir()
-    intermediates = output / 'work' / project.lower() / 'obj'
-    restore_receipt = output / ('publish-' + project.lower() + '-restore.json')
-    restore_key = publish_restore_key(publish_inputs, command)
-    reused_restore = reusable_restore(restore_receipt, intermediates, restore_key)
-    if reused_restore:
-        command.append('--no-restore')
+    log = run / (project.lower() + ".log")
     try:
-        completed = subprocess.run(command, cwd=frozen, env={**env, 'TEMP': str(temporary), 'TMP': str(temporary)},
-                                   capture_output=True, encoding='utf-8', errors='replace', timeout=600)
+        with log.open("wb") as stream:
+            subprocess.run(command, cwd=frozen, env={**env, "TEMP": str(temporary), "TMP": str(temporary)},
+                           stdout=stream, stderr=subprocess.STDOUT, check=True)
     finally:
         files = inventory(destination)
         write_json(slot_receipt, files)
-    log = run / (project.lower() + '.log')
-    log.write_bytes((completed.stdout + completed.stderr).encode('utf-8'))
-    evidence = dict(project=project, command=command, exitCode=completed.returncode, elapsedSeconds=time.monotonic() - started,
-                    log=str(log), logSha256=hash_file(log), reusedRestore=reused_restore)
-    if completed.returncode:
-        raise ValueError('Framework-dependent single-file publish failed: ' + str(log))
-    if not reused_restore:
-        assets = restore_inventory(intermediates)
-        if assets and any(row['path'].endswith('/project.assets.json') for row in assets):
-            write_json(restore_receipt, {'format': 'nexus.product.restore', 'version': 1,
-                                         'inputs': restore_key, 'files': assets})
-    entry = destination / ('NexusPipeline.' + project + '.exe')
-    bundle = verify_publish(entry, project, sdk.read_bytes() if sdk else None)
+    entry = destination / ("NexusPipeline." + project + ".exe")
+    verify_publish(entry, project, sdk.read_bytes() if sdk else None)
     verify_execution_level(entry, execution_level)
-    expected_subsystem = 3 if project == 'Installer' else 2
-    if pe_subsystem(entry) != expected_subsystem:
-        raise ValueError('Published executable subsystem differs from its GUI or console role')
-    bundle['executionLevel'] = execution_level
-    bundle['subsystem'] = expected_subsystem
-    if len(files) != 1 or files[0]['path'] != entry.name:
-        raise ValueError('Single-file publication contains additional runtime or debug files')
-    project_receipt = run / (project.lower() + '-published.json')
-    write_json(project_receipt, dict(status='PASS', inputs=signature, source=source, bundle=bundle,
-                                   command=evidence, files=files))
-    write_json(proof_path, dict(inputs=signature, files=files, receipt=str(project_receipt), receiptSha256=hash_file(project_receipt)))
-    return files, evidence
+    if pe_subsystem(entry) != (3 if project == "Installer" else 2):
+        raise ValueError("Published executable subsystem differs from its role")
+    if len(files) != 1 or files[0]["path"] != entry.name:
+        raise ValueError("Single-file publication contains additional files")
+    return files, dict(project=project, command=command, log=str(log), exitCode=0)
 
 
 def shared_sdk(build_root, binary_manifest):
-    relative = 'NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll'
-    original = build_root / 'build/bin' / relative
-    expected = next(item for item in binary_manifest if item['path'] == relative)
-    return original, expected['sha256']
-
-
-def publish_restore_key(inputs, command):
-    files = [row for row in inputs['component']['files'] if row['path'].endswith(
-        ('.csproj', '.props', '.targets', 'packages.lock.json', 'NuGet.Config', 'global.json'))]
-    value = dict(command=command, files=files, context=inputs['component']['context'], locks=inputs['restoreLocks'])
-    return digest(json.dumps(value, sort_keys=True).encode())
-
-
-def restore_inventory(directory):
-    paths = sorted(path for path in directory.rglob('*') if path.name in ('project.assets.json', 'project.nuget.cache')
-                   or path.name.endswith(('.nuget.g.props', '.nuget.g.targets', '.nuget.dgspec.json')))
-    result = []
-    for path in paths:
-        require_no_links(path)
-        result.append(dict(path=path.relative_to(directory).as_posix(), sha256=hash_file(path)))
-    return result
-
-
-def reusable_restore(receipt, directory, key):
-    if not receipt.is_file():
-        return False
-    value = json.loads(receipt.read_bytes())
-    if value.get('format') != 'nexus.product.restore' or value.get('version') != 1 or value.get('inputs') != key:
-        return False
-    return bool(value['files']) and restore_inventory(directory) == value['files']
+    relative = "NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll"
+    path = build_root / "build/bin" / relative
+    expected = next(item for item in binary_manifest if item["path"] == relative)
+    if hash_file(path) != expected["sha256"]:
+        raise ValueError("Compiled SDK changed")
+    return path
 
 
 def prepare_bundles(source, build_root, run_root, methods):
@@ -375,17 +263,12 @@ def prepare_bundles(source, build_root, run_root, methods):
     env = sdk_environment(build_environment(build_root), sdk)
     report = dict(status='RUNNING', profile='test', executionLevel=desktop_execution_level('test', False),
                   source=build['source'], dotnet=sdk, commands=[])
-    run = output / 'runs' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
+    run = output / 'runs' / uuid4().hex
     run.mkdir(parents=True)
-    published = {}
     sdk_binary = shared_sdk(build_root, read_build_binaries(build))
     try:
-        for project in ('Host', 'Maintenance', 'Launcher'):
-            binding = BINDINGS.get(project)
-            image_hash = published[binding[1]][0]['sha256'] if binding else None
-            published[project], evidence = publish_component(source, build_root, output, 'test', build, build['source'],
-                source, run, env, report['executionLevel'], sdk_binary, project, binding, image_hash, 2)
-            report['commands'].append(evidence)
+        published = publish_components(build_root, output, "test", build, source, run, env, report, sdk_binary, 2,
+                                       projects=("Host", "Maintenance", "Launcher"))
         report.update(status='PASS', published=published)
     except Exception as error:
         report.update(status='FAIL', error=str(error))
@@ -497,3 +380,180 @@ def create_manifest(root, source, profile, published, desktop, frontend):
     return dict(schemaVersion=1, product='NexusPipeline', productVersion=version, installationGeneration='v1', rid='win-x64',
         sourceSha=commit, sourceTreeSha=tree, buildId=hashlib.sha256(canonical(inputs)).hexdigest(), frontendHash=frontend,
         desktop=desktop_identity, files=rows)
+
+
+MARKER = bytes.fromhex('8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae')
+MAX_IMAGE = 2 * 1024 * 1024
+MAX_FILE = 256 * 1024 * 1024
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError('Single-file bundle: ' + reason)
+
+
+def take(stream, size):
+    data = stream.read(size)
+    require(len(data) == size, 'truncated input')
+    return data
+
+
+def read_string(stream, maximum):
+    length = 0
+    for shift in range(0, 35, 7):
+        value = take(stream, 1)[0]
+        length |= (value & 127) << shift
+        if not value & 128:
+            require(0 < length <= maximum, 'string bound')
+            return take(stream, length).decode('utf-8', errors='strict')
+    raise ValueError('Single-file bundle: invalid string length')
+
+
+def image_extent(stream):
+    stream.seek(0)
+    header = take(stream, 64)
+    require(header[:2] == b'MZ', 'DOS header')
+    offset = struct.unpack_from('<I', header, 60)[0]
+    require(64 <= offset <= MAX_IMAGE - 4096, 'PE header offset')
+    stream.seek(offset)
+    pe = take(stream, 24)
+    machine, count, optional = struct.unpack_from('<HH12xH', pe, 4)
+    require(pe[:4] == b'PE\0\0' and machine == 0x8664 and 0 < count <= 96 and 112 <= optional <= 4096, 'PE header')
+    require(struct.unpack('<H', take(stream, 2))[0] == 0x20b, 'PE32+ required')
+    stream.seek(offset + 24 + optional)
+    end = offset + 24 + optional + count * 40
+    for _ in range(count):
+        section = take(stream, 40)
+        size, position = struct.unpack_from('<II', section, 16)
+        require(position <= MAX_IMAGE and size <= MAX_IMAGE - position, 'native section bound')
+        end = max(end, position + size)
+    require(end <= MAX_IMAGE, 'native image bound')
+    return end
+
+
+def read_bundle(stream):
+    stream.seek(0, 2)
+    length = stream.tell()
+    require(64 < length <= MAX_FILE, 'executable bound')
+    extent = image_extent(stream)
+    stream.seek(0)
+    image = take(stream, extent)
+    marker = image.find(MARKER)
+    require(marker >= 8 and image.find(MARKER, marker + 1) == -1, 'bundle marker')
+    header = struct.unpack_from('<q', image, marker - 8)[0]
+    require(extent <= header < length - 52, 'bundle header offset')
+    stream.seek(header)
+    major, minor, count = struct.unpack('<IIi', take(stream, 12))
+    require((major, minor) == (6, 0) and 0 < count <= 512, 'bundle version/count')
+    require(re.fullmatch(r'[A-Za-z0-9_-]{1,128}', read_string(stream, 128)), 'bundle ID')
+    deps, deps_size, config, config_size, flags = struct.unpack('<qqqqQ', take(stream, 40))
+    require(flags == 0, 'managed extraction mode')
+    files, folded, ranges = {}, set(), []
+    for _ in range(count):
+        offset, size, compressed, kind = struct.unpack('<qqqB', take(stream, 25))
+        name = read_string(stream, 240)
+        require(not name.startswith('/') and not re.search(r'[\\:%?*"<>|\x00-\x1f]', name) and
+                all(part not in ('', '.', '..') and not part.endswith(('.', ' ')) for part in name.split('/')) and
+                all(not re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\..*)?', part)
+                    for part in name.split('/')), 'member path')
+        require(name.casefold() not in folded and 0 <= kind <= 5 and compressed == 0 and
+                extent <= offset <= header and 0 < size <= header - offset, 'member identity/range')
+        folded.add(name.casefold())
+        files[name] = {'offset': offset, 'sizeBytes': size, 'kind': kind}
+        ranges.append((offset, offset + size))
+    ranges.sort()
+    require(all(left[1] <= right[0] for left, right in zip(ranges, ranges[1:])), 'overlapping members')
+    for kind, location, size in ((3, deps, deps_size), (4, config, config_size)):
+        values = [item for item in files.values() if item['kind'] == kind]
+        require(len(values) == 1 and (values[0]['offset'], values[0]['sizeBytes']) == (location, size), 'configuration binding')
+    return files
+
+
+def read_member(stream, files, name, kind):
+    value = files.get(name)
+    require(value is not None and value['kind'] == kind, 'required member: ' + name)
+    stream.seek(value['offset'])
+    return take(stream, value['sizeBytes'])
+
+
+def verify_publish(path, project, sdk):
+    with path.open('rb') as stream:
+        files = read_bundle(stream)
+        main = read_member(stream, files, 'NexusPipeline.' + project + '.dll', 1)
+        require(main[:2] == b'MZ', 'managed entry')
+        if project in ('Maintenance', 'Uninstaller'):
+            prefix = 'NexusPipeline.' + project
+            require(set(files) == {prefix + suffix for suffix in ('.dll', '.deps.json', '.runtimeconfig.json')},
+                    'standalone entry closure')
+            if project == 'Maintenance':
+                require(path.stat().st_size <= 512 * 1024, 'update window size limit')
+        else:
+            require(read_member(stream, files, 'NexusPipeline.Extensibility.dll', 1) == sdk, 'shared SDK producer bytes')
+        config = json.loads(read_member(stream, files, 'NexusPipeline.' + project + '.runtimeconfig.json', 4))['runtimeOptions']
+        frameworks = config.get('frameworks', [config['framework']] if 'framework' in config else [])
+        expected = {'Microsoft.NETCore.App', 'Microsoft.AspNetCore.App'} if project == 'Host' else {'Microsoft.NETCore.App'}
+        require('includedFrameworks' not in config and {item['name'] for item in frameworks} == expected and
+                all(re.fullmatch(r'10\.\d+\.\d+', item['version']) for item in frameworks), 'framework-dependent runtime')
+        require('System.Private.CoreLib.dll' not in files and 'coreclr.dll' not in files, 'embedded shared runtime')
+        return {'bundleVersion': '6.0', 'memberCount': len(files), 'frameworks': frameworks}
+
+
+def pe_subsystem(path):
+    data = Path(path).read_bytes()
+    if len(data) < 64 or data[:2] != b'MZ':
+        raise ValueError('Not a Windows PE executable')
+    offset = struct.unpack_from('<I', data, 60)[0]
+    if offset + 94 > len(data) or data[offset:offset + 4] != b'PE\0\0':
+        raise ValueError('Missing PE optional header')
+    return struct.unpack_from('<H', data, offset + 24 + 68)[0]
+
+
+def embedded_manifest(path):
+    data = Path(path).read_bytes()
+    if data[:2] != b"MZ":
+        raise ValueError("Not a Windows PE executable")
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("Missing PE signature")
+    sections, optional_size = struct.unpack_from("<H12xH", data, pe + 6)
+    optional = pe + 24
+    magic = struct.unpack_from("<H", data, optional)[0]
+    directories = optional + (112 if magic == 0x20B else 96)
+    resource_rva = struct.unpack_from("<I", data, directories + 16)[0]
+    section_table = optional + optional_size
+
+    def offset(rva):
+        for number in range(sections):
+            entry = section_table + 40 * number
+            virtual_size, virtual_address, raw_size, raw_pointer = struct.unpack_from("<IIII", data, entry + 8)
+            if virtual_address <= rva < virtual_address + max(virtual_size, raw_size):
+                return raw_pointer + rva - virtual_address
+        raise ValueError("Resource address does not belong to a PE section")
+
+    base = offset(resource_rva)
+
+    def entries(relative):
+        position = base + relative
+        named, indexed = struct.unpack_from("<HH", data, position + 12)
+        return [struct.unpack_from("<II", data, position + 16 + 8 * index)
+                for index in range(named + indexed)]
+
+    candidates = [target for identifier, target in entries(0) if identifier == 24]
+    if len(candidates) != 1:
+        raise ValueError("Expected exactly one manifest resource type")
+    target = candidates[0]
+    while target & 0x80000000:
+        children = entries(target & 0x7FFFFFFF)
+        if len(children) != 1:
+            raise ValueError("Expected one manifest identity/language")
+        _, target = children[0]
+    rva, size = struct.unpack_from("<II", data, base + target)
+    return data[offset(rva):offset(rva) + size]
+
+
+def verify_execution_level(path, expected):
+    root = ET.fromstring(embedded_manifest(path))
+    settings = [(element.get('level'), element.get('uiAccess')) for element in root.iter()
+                if element.tag.endswith('requestedExecutionLevel')]
+    if settings != [(expected, 'false')]:
+        raise ValueError(f'{Path(path).name}: expected execution level {expected} and uiAccess=false, found {settings}')

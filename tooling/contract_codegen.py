@@ -3,6 +3,12 @@ import argparse
 import json
 from pathlib import Path
 import re
+from copy import deepcopy
+import hashlib
+from urllib.parse import urldefrag, urljoin
+from source_lint import check_text, source_names
+from version_guard import emit as emit_versions, inspect as inspect_versions
+
 
 ROOT = Path(__file__).resolve().parent.parent
 SDK_NAMESPACE = "NexusPipeline.Extensibility.Protocol"
@@ -173,9 +179,6 @@ def protocol_outputs(schemas, public):
 
 def public_contract_files(root):
     """Build the in-memory public SDK contract closure for NuGet packaging."""
-    from schema_exports import load_exports, public_schemas
-    from contract_identity import compatibility
-    from ui_codegen import load_ui_abi
     schemas = load_schemas(root)
     exports = load_exports(root, schemas)
     selected = public_schemas(schemas, exports)
@@ -197,9 +200,6 @@ def public_contract_files(root):
 
 
 def expected_outputs(root, shapes_only):
-    from schema_exports import load_exports, public_schemas, web_outputs
-    from contract_identity import compatibility
-    from ui_codegen import load_ui_abi, ui_outputs
     schemas = load_schemas(root)
     exports = load_exports(root, schemas)
     selected = public_schemas(schemas, exports)
@@ -267,6 +267,334 @@ def main():
     if mismatches:
         raise ValueError(f"Generated protocol shapes differ: {mismatches}")
     print(f"{'Checked' if args.check else 'Generated'} {len(outputs)} protocol source files")
+
+
+NAME = re.compile(r"^[a-z0-9-]+\.schema\.json$")
+
+
+def load_exports(root, schemas):
+    value = json.loads((root / "contracts/sdk-exports.json").read_bytes())
+    if set(value) != {"format", "version", "pluginRoots", "controlRoots", "internalRoots", "sharedDocuments", "sharedFragments"} or \
+            value["format"] != "nexus.sdk.exports" or value["version"] != 1:
+        raise ValueError("Unknown SDK export definition")
+    groups = [value[key] for key in ("pluginRoots", "controlRoots", "internalRoots", "sharedDocuments")]
+    listed = [name for group in groups for name in group]
+    if any(not NAME.fullmatch(name) for name in listed) or len(set(listed)) != len(listed) or set(listed) != set(schemas):
+        raise ValueError("Every authoritative schema needs exactly one reviewed export classification")
+    fragments = value["sharedFragments"]
+    if len(set(fragments)) != len(fragments):
+        raise ValueError("Repeated SDK dependency")
+    for reference in fragments:
+        resolve(schemas, reference, current=None)
+    return value
+
+
+def resolve(schemas, reference, current):
+    name, _, fragment = reference.partition("#")
+    name = name or current
+    if name is None or not NAME.fullmatch(name) or name not in schemas:
+        raise ValueError("SDK reference is not an offline authoritative schema")
+    parts = fragment.split("/") if fragment else []
+    if parts and (len(parts) != 3 or parts[0] != "" or parts[1] not in ("$defs", "properties") or not parts[2]):
+        raise ValueError("Only reviewed top-level definition or property references are exported")
+    node = schemas[name] if not parts else schemas[name][parts[1]][parts[2].replace("~1", "/").replace("~0", "~")]
+    return name, fragment, node
+
+
+def without_definitions(node):
+    if isinstance(node, list):
+        return [without_definitions(item) for item in node]
+    if isinstance(node, dict):
+        return {key: deepcopy(value) if key in ("const", "enum", "default", "examples") else without_definitions(value)
+                for key, value in node.items() if key != "$defs"}
+    return node
+
+
+def public_schemas(schemas, exports):
+    roots = set(exports["pluginRoots"])
+    allowed = set(exports["sharedFragments"])
+    pending = [(name, "") for name in sorted(roots)]
+    visited, result = set(), {}
+    while pending:
+        name, fragment = pending.pop()
+        if (name, fragment) in visited:
+            continue
+        visited.add((name, fragment))
+        if len(visited) > 256:
+            raise ValueError("SDK public reference closure exceeds its fixed limit")
+        _, _, original = resolve(schemas, name + ("#" + fragment if fragment else ""), current=None)
+        node = without_definitions(deepcopy(original))
+        target = result.setdefault(name, {key: schemas[name][key] for key in ("$schema", "$id") if key in schemas[name]})
+        if fragment:
+            if name not in roots and (name, "") not in visited:
+                target["not"] = {}
+            key = fragment.split("/")[-1].replace("~1", "/").replace("~0", "~")
+            target.setdefault(fragment.split("/")[1], {})[key] = node
+        else:
+            target.pop("not", None)
+            target.update(node)
+
+        def inspect(value):
+            if isinstance(value, dict):
+                if any(key in value for key in ("$dynamicRef", "$recursiveRef", "$anchor", "$dynamicAnchor")):
+                    raise ValueError("Unreviewed dynamic SDK schema reference")
+                if "$ref" in value:
+                    doc, part, _ = resolve(schemas, value["$ref"], name)
+                    reference = doc + ("#" + part if part else "")
+                    if doc in exports["internalRoots"]:
+                        raise ValueError("SDK reference reaches an internal schema: " + reference)
+                    if doc not in roots and reference not in allowed:
+                        raise ValueError("SDK reference exceeds its reviewed export closure: " + reference)
+                    pending.append((doc, part))
+                for key, child in value.items():
+                    if key not in ("const", "enum", "default", "examples"):
+                        inspect(child)
+            elif isinstance(value, list):
+                for child in value:
+                    inspect(child)
+        inspect(node)
+    return dict(sorted(result.items()))
+
+
+def schema_semantics(node):
+    if isinstance(node, list):
+        return [schema_semantics(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    result = {}
+    for key, value in node.items():
+        if key in ("$comment", "description", "title", "examples"):
+            continue
+        if key in ("properties", "$defs", "patternProperties", "dependentSchemas"):
+            result[key] = {name: schema_semantics(child) for name, child in value.items()}
+        elif key in ("const", "enum", "default"):
+            result[key] = value
+        else:
+            result[key] = schema_semantics(value)
+    return result
+
+
+def schema_closure(schemas, references):
+    pending = list(references)
+    visited, result = set(), {}
+    while pending:
+        reference = pending.pop()
+        name, fragment, original = resolve(schemas, reference, current=None)
+        identity = (name, fragment)
+        if identity in visited:
+            continue
+        visited.add(identity)
+        if len(visited) > 4096:
+            raise ValueError("Web schema closure exceeds its supported size")
+        node = without_definitions(deepcopy(original))
+        target = result.setdefault(name, {key: schemas[name][key] for key in ("$schema", "$id") if key in schemas[name]})
+        if fragment:
+            group, key = fragment.strip('/').split('/')
+            target.setdefault(group, {})[key.replace('~1', '/').replace('~0', '~')] = node
+        else:
+            target.update(node)
+
+        def inspect(value):
+            if isinstance(value, dict):
+                if any(key in value for key in ("$dynamicRef", "$recursiveRef", "$anchor", "$dynamicAnchor")):
+                    raise ValueError("Web schemas require explicit offline references")
+                if "$ref" in value:
+                    document, part, _ = resolve(schemas, value["$ref"], name)
+                    pending.append(document + ("#" + part if part else ""))
+                for key, child in value.items():
+                    if key not in ("const", "enum", "default", "examples"):
+                        inspect(child)
+            elif isinstance(value, list):
+                for child in value:
+                    inspect(child)
+        inspect(node)
+    return dict(sorted(result.items()))
+
+
+def web_outputs(root, schemas, generator, namespace, shared_types=None):
+    roots = json.loads((root / "contracts/web-roots.json").read_bytes())
+    if set(roots) != {"format", "version", "types"} or \
+            roots["format"] != "nexus.web.schema-roots" or roots["version"] != 1:
+        raise ValueError("Unknown browser schema roots")
+    types = roots["types"]
+    if not isinstance(types, list) or not types or len(set(types)) != len(types) or any("#" in name for name in types):
+        raise ValueError("Browser wire roots must be unique complete message shapes")
+    selected = schema_closure(schemas, types)
+    protocol = generator(selected, types)
+    protocol.generate(namespace=namespace, excluded=frozenset())
+    header = "// <auto-generated from contracts/schemas by tooling/contract_codegen.py />\n"
+    shared_types = shared_types or {}
+    shared = [name for name, body in sorted(protocol.typescript.items()) if shared_types.get(name) == body]
+    if shared:
+        header += "import type {\n  " + ",\n  ".join(shared) + "\n} from '@nexuspipeline/extension-sdk';\n"
+        header += "export type { " + ", ".join(shared) + " };\n\n"
+    return {
+        "apps/web/src/control/wire.generated.ts": header +
+            "\n\n".join(body for name, body in sorted(protocol.typescript.items()) if name not in shared) + "\n",
+    }
+
+
+def canonical(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def api_descriptor(root, name, expected):
+    value = json.loads((root / "contracts" / name).read_bytes())
+    if set(value) != {"format", "version", "assembly", "declarations"} or \
+            value["format"] != expected or value["version"] != 1 or not value["declarations"]:
+        raise ValueError("Invalid public API descriptor")
+    return value
+
+
+def compatibility(root, schemas, ui):
+    dotnet = api_descriptor(root, "sdk-public-api.json", "nexus.sdk.dotnet-public-api")
+    frontend = api_descriptor(root, "sdk-frontend-api.json", "nexus.sdk.frontend-public-api")
+    value = {"schemas": {name: schema_semantics(schema) for name, schema in schemas.items()},
+             "ui": ui, "dotnetApi": dotnet, "frontendApi": frontend}
+    return digest(value), value
+
+
+def load_ui_abi(root):
+    catalog = json.loads((root / "contracts/ui-elements.json").read_bytes())
+    shared = json.loads((root / "contracts/ui-types.json").read_bytes())
+    if set(catalog) != {"abiVersion", "eventPolicy", "elements"} or catalog["abiVersion"] != 1 or not isinstance(catalog["elements"], dict):
+        raise ValueError("UI catalog does not match the canonical ABI structure")
+    for name, value in catalog["elements"].items():
+        if not re.fullmatch(r"nexus-[a-z]+(?:-[a-z]+)*", name):
+            raise ValueError("Unknown UI name: " + name)
+        if set(value) != {"properties", "defaults", "slots", "events"}:
+            raise ValueError("UI element contains unexpected or missing ABI fields: " + name)
+        if set(value["properties"]) != set(value["defaults"]):
+            raise ValueError("Every public UI property needs an explicit default: " + name)
+    if len(catalog["elements"]) != 40:
+        raise ValueError("Public UI registry must contain the forty retained elements")
+    return catalog, shared
+
+
+def ui_outputs(root):
+    catalog, shared = load_ui_abi(root)
+    known = set(shared["aliases"]) | {name.split("<")[0] for name in shared["interfaces"]} | {"T"}
+
+    def kind(text):
+        primitives = {"string": "string", "boolean": "boolean", "number": "number", "null": "null", "date": "string", "HTMLElement": "HTMLElement", "File": "File"}
+        if text in primitives: return primitives[text]
+        if text in known: return text
+        if text.startswith("Change<") and text.endswith(">"):
+            return "Change<" + kind(text[7:-1]) + ">"
+        if text == "HH:mm|string-empty": return "string"
+        if text == "{from:date|null,to:date|null}": return "DateRange"
+        if text == "readonly(file|folder)[]": return "readonly ('file' | 'folder')[]"
+        if "|" in text:
+            return " | ".join(kind(part) if part in primitives or part in known or part.endswith("[]") else json.dumps(part) for part in text.split("|"))
+        if text.startswith("readonly ") and text.endswith("[]"):
+            return "readonly " + kind(text[9:-2]) + "[]"
+        if text.endswith("[]"):
+            return "readonly " + kind(text[:-2]) + "[]"
+        raise ValueError("Unknown public UI property type: " + text)
+
+    def interface(name, fields, readonly):
+        prefix = "  readonly " if readonly else "  "
+        return "export interface " + name + " {\n" + "\n".join(prefix + key + ": " + kind(value) + ";" for key, value in fields.items()) + "\n}\n"
+
+    lines = ['// <auto-generated from contracts/ui-elements.json and contracts/ui-types.json by tooling/contract_codegen.py />',
+             'export const uiAbiVersion = 1 as const;']
+    for name, value in shared["aliases"].items(): lines.append("export type " + name + " = " + kind(value) + ";")
+    for name, value in shared["interfaces"].items(): lines.append(interface(name, value, readonly=True))
+    projections, definitions, events = [], {}, []
+    for name, value in catalog["elements"].items():
+        projected = "".join(part.title() for part in name.split("-")) + "Properties"
+        lines.append(interface(projected, value["properties"], readonly=False))
+        projections.append("  " + json.dumps(name) + ": " + projected + ";")
+        definitions[name] = {key: value[key] for key in ("properties", "defaults", "slots")}
+        details = ["    " + json.dumps(event) + ": " + ("MouseEvent" if detail == "native MouseEvent" else "CustomEvent<" + kind(detail) + ">") + ";"
+                   for event, detail in value["events"].items()]
+        events.append("  " + json.dumps(name) + ": {\n" + "\n".join(details) + "\n  };")
+    lines.append("export interface UiElementProperties {\n" + "\n".join(projections) + "\n}\n")
+    lines.append("export type UiElementName = keyof UiElementProperties;\n")
+    lines.append("export type UiElement<N extends UiElementName> = HTMLElement & UiElementProperties[N];")
+    lines.append("export interface UiElementEvents {\n" + "\n".join(events) + "\n}")
+    lines.append("export const uiElementDefinitions = " + json.dumps(definitions, ensure_ascii=False, indent=2) + " as const;")
+    return {"sdk/frontend/src/ui-elements.generated.ts": "\n\n".join(lines) + "\n"}
+
+
+def check_generated(root):
+    outputs = expected_outputs(root, shapes_only=False)
+    reject_unexpected_shapes(root, outputs, shapes_only=False)
+    for name, expected in outputs.items():
+        if (root / name).read_bytes() != expected.encode('utf-8'):
+            raise ValueError('Generated contract output differs: ' + name)
+    return len(outputs)
+
+
+def check_source(root, records=None):
+    from web_build import verify_lock
+    frozen = None if records is None else [record['path'] for record in records]
+    if emit_versions(inspect_versions(root, frozen=frozen)):
+        return 1
+    verify_lock(root)
+    check_generated(root)
+    return check_text(root, source_names(root) if frozen is None else frozen)
+
+
+def no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate contract field: {key}")
+        result[key] = value
+    return result
+
+
+def strict_json(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicates,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Non-finite JSON")))
+
+
+def check_contracts(root):
+    documents = {}
+    for path in (root / "contracts").rglob("*.json"):
+        value = strict_json(path)
+        if path.parent == root / "contracts/schemas":
+            identifier = value["$id"]
+            if identifier in documents:
+                raise ValueError("Duplicate schema identity")
+            if value["$schema"] != "https://json-schema.org/draft/2020-12/schema":
+                raise ValueError("Unexpected schema dialect")
+            documents[identifier] = value
+
+    references = []
+
+    def inspect(value, base):
+        if isinstance(value, dict):
+            if isinstance(value.get("format"), str) and value["format"] not in ("uuid", "date-time", "uri"):
+                raise ValueError("Schema uses an unregistered format")
+            if "$ref" in value:
+                references.append(urljoin(base, value["$ref"]))
+            for child in value.values():
+                inspect(child, base)
+        elif isinstance(value, list):
+            for child in value:
+                inspect(child, base)
+
+    for identifier, schema in documents.items():
+        inspect(schema, identifier)
+    for reference in references:
+        identifier, fragment = urldefrag(reference)
+        if identifier not in documents:
+            raise ValueError("Schema reference is not registered offline")
+        value = documents[identifier]
+        for segment in fragment.strip("/").split("/") if fragment else []:
+            value = value[segment.replace("~1", "/").replace("~0", "~")]
+    output_count = check_generated(root)
+    if (root / "contracts/sdk-public").exists():
+        raise ValueError("Generated contracts/sdk-public mirror must not be committed to source")
+    staged = public_contract_files(root)
+    print(f"contracts check: {len(documents)} schemas, {len(references)} offline references, {output_count} generated outputs, {len(staged)} staged SDK files")
+    return 0
 
 
 if __name__ == "__main__":

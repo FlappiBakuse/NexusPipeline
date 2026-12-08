@@ -8,10 +8,10 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tooling'))
-from binary_inputs import hash_file
+from source_snapshot import hash_file
 from product_assembly import assemble_product, copy_initial
 from product_publish import desktop_execution_level, inventory, publish_product
-from product_assets import build_assets, prepare_output, write_archive
+from asset_qualification import build_assets, prepare_output, write_archive
 from artifact_lock import artifact_lock
 from source_snapshot import write_json
 

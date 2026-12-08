@@ -1,21 +1,24 @@
 """Merge verified Host and maintenance publications into the application layout."""
 import hashlib
+import ast
+from base64 import b64decode
+from datetime import datetime, timezone
+from time import time_ns
+from types import SimpleNamespace
+from uuid import uuid4
 import json
 import os
 import re
-from binary_inputs import hash_file
 from desktop_bundle import require_no_links, safe_name
 from pathlib import Path
 from product_publish import desktop_execution_level, inventory
-from source_snapshot import external_directory, ordinary_path, write_json
-from store_workspace import verify_store
+from source_snapshot import digest, external_directory, hash_file, manifest_records, ordinary_path, tree_files, write_json
+from release_build import verify_store
 
 
 def assemble_product(workspace, output, bundle_root, replace_application):
     workspace = ordinary_path(workspace).resolve()
     output = external_directory(Path(__file__).resolve().parent.parent, output)
-    require_no_links(workspace)
-    require_no_links(output)
     if workspace == output or workspace in output.parents or output in workspace.parents:
         raise ValueError('Assembly and publication workspaces must be disjoint')
     pointer = json.loads((workspace / 'publish-current.json').read_bytes())
@@ -33,67 +36,61 @@ def assemble_product(workspace, output, bundle_root, replace_application):
     initial, initial_receipt = collect_initial(bundle_root, published['profile']) if bundle_root is not None else ({}, None)
     expected = [verified[name] for name in sorted(verified)]
     ownership = output / 'assembly.json'
-    application = output
-    previous = dict(files=[])
+    previous = []
     if output.exists() and any(output.iterdir()):
         if not ownership.is_file():
             raise ValueError('Existing assembly has no matching ownership receipt')
-        previous = json.loads(ownership.read_bytes())
-        if (previous.get('format') != 'nexus.product.assembly' or previous.get('version') != 1 or
-                previous.get('publicationWorkspace') != str(workspace) or owned_inventory(application, previous['files']) != previous['files']):
+        saved = json.loads(ordinary_path(ownership).read_bytes())
+        previous = saved['files']
+        if (saved['format'], saved['version'], saved['publicationWorkspace']) != ('nexus.product.assembly', 1, str(workspace)):
             raise ValueError('Existing application has changed or unowned files')
-        if previous['files'] != expected and not replace_application:
+        if owned_inventory(output, previous) != previous:
+            raise ValueError('Existing application has changed or unowned files')
+        if previous != expected and not replace_application:
             raise ValueError('Preserve existing acceptance data before replacing the application')
-    application.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     record = dict(format='nexus.product.assembly', version=1, status='ASSEMBLY_INCOMPLETE',
-        profile=published['profile'], acceptance=published['acceptance'], executionLevel=execution_level,
-        source=published['source'], publicationWorkspace=str(workspace),
-        publishReceipt=pointer, initialExtensions=initial_receipt, toolSha256=hash_file(Path(__file__)),
-        scope='Host, GUI launcher, maintenance runtime, desktop shell and declared default bundle. Runtime acceptance is separate.')
+                  profile=published['profile'], acceptance=published['acceptance'], executionLevel=execution_level,
+                  source=published['source'], publicationWorkspace=str(workspace), publishReceipt=pointer,
+                  initialExtensions=initial_receipt, toolSha256=hash_file(Path(__file__)))
     try:
-        copy_application(application, sources, expected, previous['files'])
-        if not (application / 'runtime/instance.json').exists():
-            copy_initial(application, initial)
+        copy_application(output, sources, expected, previous)
+        if not (output / 'runtime/instance.json').exists():
+            copy_initial(output, initial)
     except BaseException:
-        records = expected + previous['files']
-        known = {(item['path'], item['sizeBytes'], item['sha256']) for item in records}
-        record['files'] = [item for item in owned_inventory(application, records)
-                           if (item['path'], item['sizeBytes'], item['sha256']) in known]
+        known = {tuple(sorted(row.items())) for row in expected + previous}
+        record['files'] = [row for row in owned_inventory(output, expected + previous) if tuple(sorted(row.items())) in known]
         write_json(ownership, record)
         raise
     record.update(status='PASS_APPLICATION_ASSEMBLED', files=expected)
     write_json(ownership, record)
-    return dict(status='PASS_APPLICATION_ASSEMBLED', application=str(application), receipt=str(ownership))
+    return dict(status=record['status'], application=str(output), receipt=str(ownership))
+
 
 
 def ordered_inventory(directory):
     return sorted(inventory(directory), key=lambda item: item['path'])
 
 
+PUBLIC_ENTRIES = ('NexusPipeline.exe', 'NexusPipeline.update.exe', 'README.md', 'resources')
+
+
 def owned_inventory(directory, records):
-    paths = {}
-    for record in records:
-        name = safe_name(record['path'])
-        parts = name.split('/')
-        if parts[0] not in ('NexusPipeline.exe', 'NexusPipeline.update.exe', 'README.md', 'resources'):
+    for row in records:
+        if safe_name(row['path']).split('/')[0] not in PUBLIC_ENTRIES:
             raise ValueError('Unknown public application ownership')
-    for name in ('NexusPipeline.exe', 'NexusPipeline.update.exe', 'README.md', 'resources'):
-        path = directory / name
-        require_no_links(path)
-        if not path.exists():
-            continue
-        if name == 'resources':
-            if not path.is_dir():
-                raise ValueError('Application resources changed shape')
-            for child in path.rglob('*'):
-                require_no_links(child)
-                if child.is_file():
-                    paths[child.relative_to(directory).as_posix()] = child
-        elif path.is_file():
-            paths[name] = path
-        else:
-            raise ValueError('Application entry changed shape')
-    return [dict(path=name, sizeBytes=path.stat().st_size, sha256=hash_file(path)) for name, path in sorted(paths.items())]
+    files = []
+    for name in PUBLIC_ENTRIES:
+        path = ordinary_path(directory / name)
+        if path.exists():
+            if name == 'resources' and path.is_dir():
+                files.extend(child for child, _ in tree_files(path, excluded=()))
+            elif name != 'resources' and path.is_file():
+                files.append(path)
+            else:
+                raise ValueError('Application entry changed shape')
+    return [dict(path=path.relative_to(directory).as_posix(), sizeBytes=path.stat().st_size, sha256=hash_file(path))
+            for path in sorted(files, key=lambda path: path.relative_to(directory).as_posix())]
 
 
 def copy_application(application, sources, expected, previous):
@@ -118,8 +115,6 @@ def copy_application(application, sources, expected, previous):
         destination.parent.mkdir(parents=True, exist_ok=True)
         if not destination.exists():
             copy_file(sources[item['path']], destination, item, immutable_slot=None)
-    if owned_inventory(application, expected) != expected:
-        raise ValueError('Assembly changed while copying verified inputs')
 
 
 def copy_file(source, target, expected, *, immutable_slot):
@@ -160,63 +155,55 @@ def copy_initial(application, inputs):
 
 
 def collect_inputs(workspace, published):
-    sources = {}
-    verified = {}
-    for project, records in published['published'].items():
-        entries = {'Host': 'NexusPipeline.exe', 'Maintenance': 'NexusPipeline.update.exe',
-                   'Launcher': 'resources/desktop/NexusPipeline.Launcher.exe'}
-        if project not in entries:
-            raise ValueError('Unknown product publication')
-        directory = workspace / 'publish' / project.lower()
-        if inventory(directory) != records:
-            raise ValueError('Published component changed')
-        for record in records:
-            name = entries[project]
-            if record['path'] != 'NexusPipeline.' + project + '.exe':
-                raise ValueError('Product publication must contain its single-file entry')
-            path = directory / record['path']
-            if name in sources and hash_file(sources[name]) != record['sha256']:
-                raise ValueError('Product component byte conflict: ' + name)
-            sources[name] = path
-            verified[name] = dict(record, path=name)
-    desktop = workspace / 'desktop'
-    if hash_file(desktop / 'desktop-bundle.json') != published['desktopReceiptSha256']:
-        raise ValueError('Desktop ownership receipt changed')
-    bundle = json.loads((desktop / 'desktop-bundle.json').read_bytes())
-    actual = inventory(desktop)
-    expected = [dict(path=item['path'], sizeBytes=item['sizeBytes'], sha256=item['sha256']) for item in bundle['files']]
-    if (bundle.get('status') != 'PASS' or sorted(expected, key=lambda item: item['path']) !=
-            sorted((item for item in actual if item['path'] != 'desktop-bundle.json'), key=lambda item: item['path'])):
-        raise ValueError('Desktop publication changed')
-    for record in expected:
-        name = 'resources/desktop/' + record['path']
+    sources, files = {}, {}
+
+    def add(name, path, row):
         if name in sources:
             raise ValueError('Desktop runtime conflicts with a published product entry')
-        sources[name] = desktop / record['path']
-        verified[name] = dict(record, path=name)
-    for entry in ('NexusPipeline.exe', 'NexusPipeline.update.exe', 'resources/desktop/NexusPipeline.Launcher.exe',
-                  'resources/desktop/NexusPipeline.Desktop.exe'):
-        if entry not in sources:
-            raise ValueError('Product entry is missing: ' + entry)
+        sources[safe_name(name)] = path
+        files[name] = dict(path=name, sizeBytes=row['sizeBytes'], sha256=row['sha256'])
+
+    entries = {'Host': 'NexusPipeline.exe', 'Maintenance': 'NexusPipeline.update.exe',
+               'Launcher': 'resources/desktop/NexusPipeline.Launcher.exe'}
+    missing = entries.keys() - published['published'].keys()
+    if missing:
+        raise ValueError('Product entry is missing: ' + ', '.join(sorted(missing)))
+    if published['published'].keys() - entries.keys():
+        raise ValueError('Unknown product publication')
+    for project, name in entries.items():
+        directory = workspace / 'publish' / project.lower()
+        expected = published['published'][project]
+        actual = inventory(directory)
+        filename = f'NexusPipeline.{project}.exe'
+        if actual != expected or len(actual) != 1 or actual[0]['path'] != filename:
+            raise ValueError('Published component changed or is missing its single-file entry')
+        add(name, directory / filename, actual[0])
+    desktop = workspace / 'desktop'
+    receipt = ordinary_path(desktop / 'desktop-bundle.json')
+    if hash_file(receipt) != published['desktopReceiptSha256']:
+        raise ValueError('Desktop ownership receipt changed')
+    bundle = json.loads(receipt.read_bytes())
+    expected = [{key: row[key] for key in ('path', 'sizeBytes', 'sha256')} for row in bundle['files']]
+    actual = ordered_inventory(desktop)
+    actual = [row for row in actual if row['path'] != receipt.name]
+    if bundle['status'] != 'PASS' or sorted(expected, key=lambda row: row['path']) != actual:
+        raise ValueError('Desktop publication changed')
+    for row in actual:
+        add('resources/desktop/' + row['path'], desktop / row['path'], row)
+    if 'resources/desktop/NexusPipeline.Desktop.exe' not in sources:
+        raise ValueError('Desktop executable is missing')
     source = published['source']
-    source_manifest = Path(source['sourceManifestPath'])
-    if hash_file(source_manifest) != source['sourceSnapshotHash']:
-        raise ValueError('Published source manifest changed')
-    record = next(item for item in json.loads(source_manifest.read_bytes())['files'] if item['path'] == 'tooling/application-readme.md')
-    readme = Path(source['exportRoot']) / record['path']
-    require_no_links(readme)
-    if readme.stat().st_size != record['sizeBytes'] or hash_file(readme) != record['sha256']:
+    row = next(row for row in manifest_records(source) if row['path'] == 'tooling/application-readme.md')
+    readme = ordinary_path(Path(source['exportRoot']) / row['path'])
+    if readme.stat().st_size != row['sizeBytes'] or hash_file(readme) != row['sha256']:
         raise ValueError('Application README differs from its bound source')
-    sources['README.md'] = readme
-    verified['README.md'] = dict(path='README.md', sizeBytes=record['sizeBytes'], sha256=record['sha256'])
+    add('README.md', readme, row)
     manifest = published['applicationManifest']
-    path = ordinary_path(Path(manifest['path']))
+    path = ordinary_path(manifest['path'])
     if workspace not in path.parents or hash_file(path) != manifest['sha256']:
         raise ValueError('Application manifest differs from its bound publication')
-    sources['resources/payload-manifest.json'] = path
-    verified['resources/payload-manifest.json'] = dict(path='resources/payload-manifest.json',
-                                                      sizeBytes=path.stat().st_size, sha256=manifest['sha256'])
-    return sources, verified
+    add('resources/payload-manifest.json', path, dict(manifest, sizeBytes=path.stat().st_size))
+    return sources, files
 
 
 PREFIX = 'package-info/initial-extensions/'
@@ -270,3 +257,107 @@ def from_assembly(assembly):
     if actual != bound:
         raise ValueError('Initial distribution inputs changed')
     return inputs
+
+
+def fixture_key(host):
+    source = (host / "tests/fixtures/StorageSeed/UpdateSourceSeed.cs").read_text(encoding="utf-8")
+    literal = source.split("const string FixtureKey = ", 1)[1].split(";", 1)[0].strip()
+    encoded = ast.literal_eval(literal)
+    return b64decode(encoded, validate=True)
+
+
+def next_sequence(root):
+    from orchestrate_build import atomic_json, document
+    ledger = root / "store-sequence.json"
+    last = document(ledger)["sequence"] if ledger.exists() else 0
+    sequence = max(last + 1, time_ns() // 1_000_000)
+    atomic_json(ledger, dict(version=1, sequence=sequence))
+    return sequence
+
+
+def sign_store(log, host, root, package_set, channel, sequence, producer_sha256, packages):
+    from orchestrate_build import document
+    from release_build import create_catalog
+    output = root / channel
+    root.mkdir(parents=True, exist_ok=True)
+    package_set = Path(package_set)
+    if channel == "stable":
+        selected = document(package_set)
+        packages = [item for item in packages if item[0]["bundledByDefault"]]
+        labels = {item[0]["extensionId"] + "-package" for item in packages}
+        selected["runs"] = [item for item in selected["runs"] if item["label"] in labels]
+        package_set = root / "first-install-packages.json"
+        write_json(package_set, selected)
+    key = root / (channel + "-fixture.der")
+    with key.open("xb") as stream:
+        stream.write(fixture_key(host))
+    try:
+        result = create_catalog(SimpleNamespace(package_set=package_set, output=output, key=key,
+            node=Path(shutil.which("node")), key_id="fixture-only", generation=str(uuid4()), sequence=sequence,
+            published_at=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            metadata_root="https://store.example.test/metadata/store/1/",
+            artifact_root="https://assets.example.test/releases/download/", profile="test", channel=channel,
+            distribution_catalog=None, frozen_packages=packages, producer_sha256=producer_sha256))
+    finally:
+        key.unlink()
+    log.write_text(result["status"] + "\n", encoding="utf-8")
+    receipt = Path(result["receipt"])
+    return result, [receipt, package_set, *Path(result["bundle"]).iterdir()]
+
+
+def assemble(log, host, candidate, publication, plugins_result, sdk, stable, develop):
+    from orchestrate_build import document, invoke, python
+    app = candidate / "release-payload"
+    invoke(log, host, python(host, "tooling/nexus.py", "product-assemble", "--publication-root", publication,
+                            "--output", app, "--bundle-root", Path(stable["receipt"]).parent), signing_key=None)
+    receipt = app / "assembly.json"
+    record = document(receipt)
+    if record["status"] != "PASS_APPLICATION_ASSEMBLED" or not record["acceptance"]:
+        raise ValueError("Complete acceptance application is missing")
+    packages = document(Path(plugins_result["packageSet"]))["runs"]
+    if len(packages) != 14 or len(plugins_result["frontends"]) != 5:
+        raise ValueError("Acceptance requires 14 plugins and 5 frontend modules")
+    paths = [receipt, *[app / row["path"] for row in record["files"] + record["initialExtensions"]["files"]]]
+    stores = {}
+    for channel, store in (("stable", stable), ("develop", develop)):
+        bundle = candidate / "stores" / channel
+        bundle.mkdir(parents=True)
+        for row in document(Path(store["receipt"]))["files"]:
+            target = bundle / row["path"]
+            copy_file(Path(store["bundle"]) / row["path"], target, row, immutable_slot=candidate.parents[1])
+            paths.append(target)
+        stores[channel] = dict(bundle=str(bundle))
+    catalog = document(candidate / "stores/develop/catalog.json")
+    identities = {row["extensionId"]: [row["packageVersion"], row["artifact"]["sha256"], row["manifestSha256"]]
+                  for row in catalog["entries"]}
+    if len(catalog["entries"]) != 14 or len(identities) != 14:
+        raise ValueError("Develop store must contain the 14 candidate package identities")
+    wrapper = candidate / "plugins.json"
+    write_json(wrapper, dict(store=stores["develop"], initialStore=stores["stable"], sdk=sdk["receipt"],
+                             packageCount=len(packages), packages=packages))
+    paths.append(wrapper)
+    return dict(status=record["status"], receipt=str(receipt), candidateRoot=str(candidate), packageCount=len(packages),
+                packageIdentities=identities, frontendCount=len(plugins_result["frontends"])), paths
+
+
+def finish_acceptance(log, run, host, slot_root, publication, compiled, sdk, batch):
+    from orchestrate_build import document, file_record
+    from release_build import package_inputs
+    if (batch.get("format"), batch.get("version"), batch.get("status")) != ("nexus.plugins.batch", 1, "PASS"):
+        raise ValueError("Plugin batch receipt did not qualify")
+    package_set = run.run / "package-set.json"
+    entries = [dict(label=row["extensionId"] + "-package", receipt=row["receipt"], sha256=hash_file(Path(row["receipt"])))
+               for row in batch["packages"]]
+    write_json(package_set, dict(status="PASS", sdkReceiptSha256=batch["sdkReceiptSha256"], runs=entries))
+    producer_hash = digest(json.dumps(document(Path(compiled["source"]["sourceManifestPath"]))["files"], sort_keys=True).encode())
+    frontends = document(run.slot / "plugins/frontend/build-receipt.json")["selectedExtensions"]
+    packages = package_inputs(package_set)
+    stores = {}
+    for channel in ("develop", "stable"):
+        sequence = next_sequence(slot_root)
+        stores[channel], _ = sign_store(run.run / ("store-" + channel + ".log"), host,
+            run.slot / "stores" / str(sequence), package_set, channel, sequence, producer_hash, packages)
+    result, paths = assemble(log, host, run.slot / "candidates" / run.run.name, publication,
+        dict(packageSet=str(package_set), frontends=frontends), sdk, stores["stable"], stores["develop"])
+    run.nodes["application"]["files"] = [file_record(path) for path in paths]
+    return result

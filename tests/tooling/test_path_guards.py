@@ -5,7 +5,7 @@ from unittest.mock import patch
 from ci_fixture import GitFixture
 from source_snapshot import export_source
 from build_product import build_product
-from test_runner import run_tests, prepare_output
+from nexus import run_tests, prepare_output
 from sdk_packages import build_sdk
 
 
@@ -44,7 +44,7 @@ class PathGuardTests(GitFixture):
     def test_refuses_tests(self):
         link, target = self.linked_output()
         try:
-            with patch("test_runner.source_files", side_effect=AssertionError("Output guard must precede source reads")):
+            with patch("nexus.update_export", side_effect=AssertionError("Output guard must precede source reads")):
                 for build, output in ((link / "build", self.scope / "results"), (self.scope / "build", link / "results")):
                     with self.subTest(build=str(build), output=str(output)), self.assertRaisesRegex(ValueError, "[Ll]ink|reparse"):
                         run_tests(self.repo, build, output, "tooling", fixture_volume_root=None, method=None, desktop_bundle=None)
