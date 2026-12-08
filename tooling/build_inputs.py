@@ -129,6 +129,8 @@ def solution_inputs(root, profile, environment, projects, source_records, *, sdk
         paths.update(project.parent.rglob("*.resx"))
         if (project.parent / "packages.lock.json").exists():
             paths.add(project.parent / "packages.lock.json")
+        for reference in tree.iter("ProjectReference"):
+            pending.extend(expand(project.parent, reference.attrib["Include"]))
         for node in tree.iter():
             tag = node.tag
             if tag not in {"Project", "PropertyGroup", "ItemGroup", "Target", "Error", "Exec", "LogicalName",
@@ -142,9 +144,7 @@ def solution_inputs(root, profile, environment, projects, source_records, *, sdk
                 raise ValueError("Custom project evaluation requires a complete source comparison")
             if tag == "EnableDefaultCompileItems" and node.text != "true":
                 raise ValueError("Custom default compile evaluation")
-            if tag == "ProjectReference":
-                pending.extend(expand(project.parent, node.attrib["Include"]))
-            elif tag == "Compile":
+            if tag == "Compile":
                 if "Include" in node.attrib:
                     included = node.attrib["Include"]
                     if included.startswith("$(NexusPluginFixturesRoot)/"):
