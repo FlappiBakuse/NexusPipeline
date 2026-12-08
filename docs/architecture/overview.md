@@ -65,7 +65,7 @@ flowchart LR
 
 ## 依赖边界与隔离
 
-Host 的 `ExecutionRuntimeServices` 负责组合 `ConfigurationSessionFactory`，由 `StepWriterScope` 提供真实的进程停止事实；配置与执行之间只交换类型化的绑定、成员和现场证据，各自保留事务与恢复归属。编译期依赖边界由 [SourceBoundaries](../../tooling/boundaries/SourceBoundaries.cs) 校验（仅覆盖其声明的规则集合）。
+Host 的 `ExecutionRuntimeServices` 负责组合 `ConfigurationSessionFactory`，由 `StepWriterScope` 提供真实的进程停止事实；配置与执行之间只交换类型化的绑定、成员和现场证据，各自保留事务与恢复归属。
 
 公共 UI 组件只接收窄能力接口和具名动作；SDK 不反向依赖 `apps`，插件仅通过公开 API 访问 Host。Web、CLI 与 MCP 共用同一套业务用例和权限策略，桌面原生动作则另受[桌面原生授权](../reference/desktop-authorization.md)约束。
 

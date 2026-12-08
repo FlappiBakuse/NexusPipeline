@@ -40,7 +40,7 @@
 - 未发布迭代原地维护当前实现和测试，禁止递增内部版本或保留旧格式兼容与 fallback。运行版本守卫 `python -B tooling/nexus.py check --scope versions`。守卫报错须暂停版本变更，向用户说明位点、理由和影响，取得明确授权后再决定后续操作。
 
 - 按 [CONTRIBUTING](CONTRIBUTING.md) 集中完成选定代码、必要断言与文档修改，再合并执行去重的定向验证；遇到失败时只补修并复验受影响项。
-- 文本与源码规则检查：`python -B tooling/nexus.py check --scope source`。统一 Lint 入口为 `python -B tooling/nexus.py check --scope lint`；涉及契约改动时追加 `check --scope contracts`。
+- `python -B tooling/nexus.py check --scope lint` 检查源码文本与性能规则；`check --scope source` 另核对登记的生成物，涉及契约改动时追加 `check --scope contracts`。
 - C# 定向编译示例：`python -B tooling/nexus.py build --profile test --project NexusPipeline.Core --output <仓外构建槽>`。
 - 产品假设验证按[验证规范](docs/development/validation.md)选择当前有效的 group/method；Web 验证参数见[前端验证](docs/development/frontend-testing.md)。文档修改须检查链接与路径，并运行 `git diff --check`。
 - `PASS`、`FAIL`、`NOT_RUN`、`BLOCKED` 须按实际执行范围如实记录。未提交输入记为 `local-uncommitted`，commit/tree 填 `null`；原有产物保留其冻结身份。

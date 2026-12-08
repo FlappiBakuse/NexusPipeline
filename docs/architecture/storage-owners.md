@@ -1,6 +1,6 @@
 # Storage 用例归属
 
-各领域的编排与持久化 owner 位于 `src/platform/<Domain>`。Host Control 处理传输协议、当前权限与入口参数，Core 维护纯领域规则。共享 SQLite、文件和恢复基础设施位于 [Storage](../../src/platform/Storage)。Roslyn 源码守卫 `STORAGE_NO_UPWARD_DEPENDENCY` 阻止该目录引用上层业务命名空间。
+各领域的编排与持久化 owner 位于 `src/platform/<Domain>`。Host Control 处理传输协议与权限，Core 维护纯领域规则。共享 SQLite、文件与恢复基础设施位于 [Storage](../../src/platform/Storage)。
 
 | 控制面用例入口 | 流程 owner | Core 纯规则 | SQL 与文件介质 | 恢复与副作用边界 |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@
 | `NotificationUseCases` | `NotificationCatalogService`、`NotificationDeliveryService` | `NotificationRoutingPolicy` | 通知任务、投递 intent 与回执 | 网络结果未知时禁止自动重放 |
 | `ExtensionUseCases` | `ExtensionPackageService`、`ExtensionApplyCoordinator`、`InstalledActivationService` | 扩展适用性与更新规则 | 已安装修订、候选与发布计划 | 使用期引用、激活门禁与载荷恢复各自独立 |
 | `SettingsUseCases` 与秘密端点 | `HostSettingsService`、`SecretFieldService`、`ControlTokenService` | `HostSettingsPolicy`、秘密 `keep`/`set`/`clear` | 设置修订、密文与秘密准备记录 | 普通 DTO 禁止明文，秘密发布与撤销独立核验 |
-| `HostMaintenanceController` | `HostUpdateService`、`MaintenancePendingStore` | `AutomaticUpdatePolicy` | 可信 feed、维护操作与 payload journal | 排空、跨进程交接与候选载荷校验 |
+| `HostMaintenanceController` | `HostUpdateService`、`UpdateOperations` | `AutomaticUpdatePolicy` | 可信 feed、更新记录与暂存载荷 | 排空、跨进程交接与回滚 |
 | `RuntimeStorageControl` | `RuntimeConfigStore`、`StorageAdmission`、`LocalExplorer` | 本机控制来源与资源归属 | `data/config`、运行媒体目录与 WAL 状态库 | 外部修复检查、数据库恢复确认和受控资源定位 |
 
 ## 共享基础设施与主调用链
@@ -24,7 +24,7 @@
 
 Platform 组合入口注册运行库和实例租约钩子。新库在建库事务内初始化设置和凭据身份。写事务经配置快照、运行配置与秘密绑定的同步回调提交 SQLite，随后发布扩展资产和变更信号。提交失败时，配置快照和扩展资产按原顺序清理。维护域的启动编排构造各域的恢复 handler，由通用恢复协调器执行。
 
-`NexusStateDatabase` 单写门、`InstanceLease`、`ResourceLeaseManager` 与 `RecoveryIndex` 提供全局并发与安全基础设施，但不充当第二套业务状态权威。普通启动由 `StateDatabase.OpenCurrent` 与 `StartupJournalRecovery` 负责身份、格式与当前恢复候选核验；显式完整诊断则经 `JournalStartupAdmission` 在单次核验作用域内复用同一只读 `NexusStateDatabase` 检查全部历史库存与停止证明（当前 schema 为唯一准入，旧版或未知原字节只读拒绝）。各 journal 类型的 typed owner 各自维护计划与物理证据，未知副作用一律不自动重放。
+`NexusStateDatabase` 单写门、`InstanceLease`、`ResourceLeaseManager` 与 `RecoveryIndex` 提供共享并发与恢复设施。启动时在实例租约内核验数据库身份与结构，各领域 owner 依据活动操作记录和现场凭证恢复。未知副作用保留隔离。
 
 主要调用链说明：
 
@@ -41,7 +41,7 @@ Platform 组合入口注册运行库和实例租约钩子。新库在建库事�
 
 | 边界 | 当前行为 |
 |---|---|
-| 依赖边界 | 配置绑定、收尾与恢复入口仅消费类型化执行事实与操作；Roslyn 边界检查拦截对执行私有编解码器的引用 |
+| 依赖边界 | 配置绑定、收尾与恢复入口仅消费类型化执行事实与操作 |
 | 正常收尾 | 原配置进度、原现场与终态回执保持准确；writer 未核验停止、成员或摘要错绑时拒绝发布 |
 | 重试接续 | 同一次运行的下一调用读取上一轮已封存进度，新 attempt 沿用已登记来源；篡改调用归属时拒绝接续 |
 | 冷恢复 | 只读启动预检核验完整绑定；中断的 intent 由既有恢复 owner 按原操作 ID 与同一发布边界接续 |
@@ -74,7 +74,7 @@ Notifications 构造提交入口，负责通知目录、目标与凭据快照、
 
 | 边界 | 当前行为 |
 |---|---|
-| 依赖边界 | 通知入口与回读仅消费调度绑定与类型化证据，调度侧通过自身 owner 与中立持久化规则读取；Roslyn 双向拦截私有实现引用 |
+| 依赖边界 | 通知入口与回读仅消费调度绑定与类型化证据，调度侧通过自身 owner 与中立持久化规则读取 |
 | 队列触发 | 定时与启动队列按原身份触发；等待中队列重验来源，已受理调用保持冻结，重复扫描与重启沿用原有去重规则 |
 | 通知投递 | 定时与手动通知按原目标发布；篡改来源、失效回调或不完整扇出直接拒绝，扇出失败整体回滚，提交后的队列活动保留至工作结清 |
 | 重试与去重 | 相同请求返回原受理结果，冲突请求拒绝；发布失败沿原来源接续，已确认发送的回执不重复投递，网络结果未知保持未知 |

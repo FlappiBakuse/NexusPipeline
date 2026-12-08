@@ -107,21 +107,21 @@
 
 ## 六、自动化 Lint 规则映射与 LLM 时代工程原则
 
-运行 `python -B tooling/nexus.py check --scope lint` 获取规则报告。命令退出码以硬错误为准，债项和提示用于定向审查。
+运行 `python -B tooling/nexus.py check --scope lint` 检查文本、Python 语法与下列性能规则。其余编码规范由代码审查把关。
 
 | 原则或性能反模式 | Lint Rule ID | 人工审查项 |
 |---|---|---|
-| 无依据的同步刷盘、SQLite 持久级别与命名互斥量 | `PERF_NO_WRITETHROUGH_OR_FSYNC`、`PERF_NO_SQLITE_UNSAFE_PRAGMA`、`PERF_NO_NAMED_MUTEX` | 审查临界事务的刷盘范围、故障恢复和进程所有权。 |
-| 热路径重复哈希与非秘密缓冲区清零 | `PERF_SHA256_HOT_PATH_GUARD`、`PERF_ZEROMEMORY_PROVEN_NONSECRET` | 核对可信来源、缓存失效条件和秘密所有权。 |
-| 内部 Schema 求值与 JSON 往返自比 | `PERF_NO_RUNTIME_JSON_SCHEMA`、`PERF_NO_ROUNDTRIP_DEEP_EQUALS` | 核对外部输入边界与比较操作的业务语义。 |
-| 高频忙等、固定轮询、全扫及注册表访问 | `PERF_NO_BUSY_POLLING`、`PERF_NO_FRONTEND_POLLING`、`PERF_NO_HOT_REGISTRY_OR_FULL_SCAN` | 检查事件驱动、空闲唤醒、索引与查询计划。 |
+| 同步刷盘与 SQLite 持久级别 | `PERF_NO_WRITETHROUGH_OR_FSYNC`、`PERF_NO_SQLITE_UNSAFE_PRAGMA` | 审查临界事务的刷盘范围和故障恢复。 |
+| 热路径重复哈希与非秘密缓冲区清零 | 人工审查 | 核对可信来源、缓存失效条件和秘密所有权。 |
+| 内部 Schema 求值与 JSON 往返自比 | 人工审查 | 核对外部输入边界与比较操作的业务语义。 |
+| 忙等与前端固定轮询 | `PERF_NO_BUSY_POLLING`、`PERF_NO_FRONTEND_POLLING` | 检查事件驱动、空闲唤醒与取消。 |
 | 资源树复制与闲置中间进程 | 人工审查 | 核对复制量、句柄数、进程生命周期和隔离收益。 |
-| 内部 XML 文档注释 | `LLM_NO_INTERNAL_XML_DOC` | 将领域说明放在规则所有者处。 |
-| 线性优于嵌套 | `LLM_MAX_NESTING_DEPTH` | 控制流最多 4 层，线性 `else if` 链计 1 层。函数超过 200 行，或超过 100 行且嵌套超过 4 层时审查拆分。 |
-| 内聚优于拆分 | `LLM_MAX_FILE_LINES`、`LLM_NO_FRAGMENTED_FILE`、`LLM_FOLDER_FANOUT_HINT` | 生产源码最多 800 个物理行。核对不足 40 个有效行的文件是否具备独立边界，并检查末级目录的共改关系。 |
-| 代码优于注释 | `LLM_NO_NOISE_COMMENTS` | 用命名表达职责，保留资源归属和事务时序等边界说明。 |
-| Lint 优于约定 | `LINT_UNJUSTIFIED_SUPPRESSION` | 核对豁免的适用位置、原因和架构边界。 |
-| 暴露优于隐藏 | `LLM_NO_DEFAULT_PARAMETERS`、`LLM_NO_SILENT_CATCH`、`LLM_NO_BARREL_REEXPORT` | 显式传递行为参数，处理具名异常，核对公开导出。 |
-| 实测优于 Mock | `TEST_NO_MOCK_FRAMEWORKS`、`TEST_REAL_DEPENDENCY_PREFERRED`、`TEST_NO_MICRO_TEST_FILES` | 用真实依赖和临时目录断言可观察行为，按同一行为场景组织测试。 |
+| 内部 XML 文档注释 | 人工审查 | 将领域说明放在规则所有者处。 |
+| 线性优于嵌套 | 人工审查 | 控制流最多 4 层，线性 `else if` 链计 1 层。函数超过 200 行，或超过 100 行且嵌套超过 4 层时审查拆分。 |
+| 内聚优于拆分 | 人工审查 | 生产源码最多 800 个物理行。核对不足 40 个有效行的文件是否具备独立边界，并检查末级目录的共改关系。 |
+| 代码优于注释 | 人工审查 | 用命名表达职责，保留资源归属和事务时序等边界说明。 |
+| Lint 优于约定 | 人工审查 | 核对豁免的适用位置、原因和架构边界。 |
+| 暴露优于隐藏 | 人工审查 | 显式传递行为参数，处理具名异常，核对公开导出。 |
+| 实测优于 Mock | 人工审查 | 用真实依赖和临时目录断言可观察行为，按同一行为场景组织测试。 |
 
 需要豁免时，在命中行或其上一行写 `// lint-allow: <RULE_ID> - <原因>`。Python 使用 `#` 注释，保留相同指令和理由格式。豁免限于检查器支持的规则，原因须说明实际边界或必要性。

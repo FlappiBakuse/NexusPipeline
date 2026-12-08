@@ -18,9 +18,9 @@
 
 ## 安装事务、冷启动还原与结果查询
 
-- **安装与最终提交**：安装、升级与移除统一使用 `extensionApply`（宿主更新另用 `updateApply`）。先核对主体与请求摘要做幂等重放，排空当前活跃 scope 后才由物理 journal 创建工作区、备份旧树并按固定句柄移动候选（不覆盖或合并已有目标）。`Applied` 仅代表物理文件到位，不代表插件已启用；必须待激活回调实际返回并在同一 inventory 发布 scope 后，最终 SQL 事务才原子提交安装修订、首次偏好 CAS 与 `Committed`。
-- **冷启动还原**：恢复先取得旧 writer 完整停止证明。若移除已完成全部物理步骤，核验目标缺失、旧树保全与修订后补齐移除记录即可；尚未完成前向 `Applied` 的前缀可进入冷还原；仅当激活回调明确观测到失败且已登记资源清理成功时，才由安装 owner 持久化失败事实并恢复原安装（超时、取消、晚到回调或清理失败保持隔离）。反向步骤由原计划与物理记录闭集推导，拒绝未知子项或替换对象，最终 `Committed` 仅表示原安装已还原，不推进安装修订也不改启用偏好。
-- **操作结果查询**：按已验证主体读取原 operation 与 journal（不签发执行权），准确区分 `Pending`、`NotExecuted`、`Installed`、`Removed` 与 `OriginalRestored`；初始物理日志尚未落盘时仅只读核对计划与 Pending outbox，不重复安装；后续升级、卸载或关闭 scope 不改写原操作历史结果。
+- **安装与最终提交**：`extension.apply` 按主体与请求摘要查找已有操作。候选写入暂存目录，排空旧 scope 后交换正式目录与备份。需要即时激活时先等待候选回调返回，再发布 scope，并在同一 SQLite 事务提交安装修订、启用偏好与操作回执。
+- **冷启动还原**：按安装登记与未完成的 `extension.apply` 记录核对备份、暂存目录与正式目录。已提交的安装保留正式载荷，未提交的交换恢复原目录并收口回执。
+- **操作结果查询**：按已验证主体读取操作回执，区分 `Pending`、`NotExecuted`、`Installed`、`Removed` 与 `OriginalRestored`。
 
 ### 插件列表时间
 
@@ -47,18 +47,16 @@ Portable 的 `package-info/initial-extensions` 与 Setup 的安装临时输入�
 每个 `InstanceLease` 绑定唯一的 `ExtensionActivator` 与 `ResourceLeaseManager`，安装激活、启动激活与重新启用共用同一加载与清理链路（缺少生产信任时标为不可用，绝不回退测试信任根）。退出时先停执行服务与保留进程监视，再撤销 scope 并等待回调与资源排空（清理失败阻止释放 ALC 与包保护句柄，保持隔离）。
 
 - **managed 加载与原生库**：从已验证包解析入口与依赖，SDK 程序集名大小写无关识别并严格核对完整程序集身份（包内副本不可冒充第二份 SDK），仅接受 `Entry(ExtensionActivationContext)` 构造。`managed.nativeLibraries` 仅允许签名 manifest 声明的最多 32 个本包 AMD64 DLL，仅读取 PE 头/导入表校验精确绝对路径与固定系统依赖，拒绝目录内额外 DLL 或跨包同名冲突，按 scope 逆序释放。provider 每次获取与消费前核对完整 `Committed` 证据、安装行、启用偏好与 published registration，禁用立即阻断新准入。
-- **安装证明复用（`InstalledConsumptionFacts`）**：绑定已发布激活，持续保护安装 journal、计划、包与祖先目录直至 scope 排空。每次消费仍复核借用、调用者、启用状态、安装修订、物理身份与新增 journal；SQL 事实按同连接 `data_version` 失效；同目录共享签名校验但仍核对信任根与水位。列表、详情与图标只读加载所需清单/文档/词典/图标，跳过无关大 DLL；provider 直接使用受保护包树不重解原 ZIP。
+- **运行时消费**：`InstalledExtensionConsumption` 借用当前 scope 与插件资源引用。`InstalledActivation` 按当前安装修订和启用偏好核验调用资格。列表与详情按需读取清单、文档和图标，provider 从已安装成员和原包回执读取声明输入。
 - **通用框架直驱**：managed 驱动可声明绑向自身的受限 adapter、compiler 与 execution provider（供 MaaFramework 使用）；data-specialized 仍禁止自引用，MaaEnd 与 MaaStellaSora 保持纯数据包形态。
 
 ## 废弃工作目录清理
 
-已终结安装操作的旧工作树通过 `fileCleanup` 日志与 outbox 分页清理（当前每页最多 64 节点，格式上限 256，叶子先于目录，`.work` 枚举器跨页续做，每名额最多查 16 目录），私有 proof 固定 producer、终结证据、workspace 与每节点物理身份，下一页链接前页链且迭代校验。清理期间允许当前正式 scope 保持活动，但待删目录须与活动载荷和当前 footprint 物理分离；仅在原 producer 进程停止后清理（当前进程产生的工作区留待下次启动），外部未停 writer 至多每分钟重查，服务就绪不等待旧树回收。新受理分页可在有界作用域复用已验证绑定，终态 SQL 提交后释放保护，清理完成不影响原安装回执重放。
+安装交换提交后清理已知备份与暂存目录。冷启动按安装登记和未完成操作恢复遗留交换。
 
 ## 历史包与展开内容退役
 
-候选仅取自已提交 `extensionApply` 的冻结源 ZIP 或 before/candidate 成员；当前安装（含禁用）、未决事务、执行输入、配置、资产、秘密、通知与其他共享引用一律保护。终结记录保留签名目录、计划、包身份、成员元数据、物理回执、SQL 与 outbox，仅释放已退役内容字节。
-
-工作目录循环每秒推进；归档预检每批最多查 16 来源、受理 1 个 ZIP 清理，稳定扫描后停读并按数据库或 scope 变化续作（活动执行或待通知期间暂停归档扫描）。归档预检在冷历史图之间按 50 ms 或 2 MiB 逻辑读取预算分段暂停（片间至少冷却 5 秒，并按本片耗时 49 倍与 256 KiB/s 下限取较大值），冷历史预热按 `journalId` 每页 32 项续作；实际删除在原生 DELETE 保护句柄内单遍核验摘要与完整引用（引用复用详见[回收引用读取](storage.md#回收引用读取)）。
+归档包与展开载荷由安装记录和当前引用保护。冷启动在恢复完成后回收无引用载荷。
 
 ## 编译预览内存预算与验证入口
 

@@ -48,15 +48,13 @@ $NexusReportRoot = 'C:\NexusWork\nexus-validation\reports'
 
 ```powershell
 python -B tooling/nexus.py check --scope source
-python -B tooling/nexus.py check --scope lint --build-root <build-root>
+python -B tooling/nexus.py check --scope lint
 python -B tooling/nexus.py check --scope contracts
 ```
 
-`source` 检查负责验证文本编码与换行、Python 语法及已登记的生成物一致性（PR 优先复用原生构建阶段已执行的源码检查，其余场景独立运行一次）。`lint` 使用 Host 构建槽中的 Boundaries 程序和锁定的 Web 依赖，运行 Python、前端、Roslyn 语法和语义检查以及源码边界检查。前端构建另行检查 TS/Vue 语法、组件依赖边界与类型；命名及文件职责划分由代码审查把关。
+`lint` 检查文本编码与换行、Python 语法及源码性能规则。`source` 还检查已登记的生成物一致性。前端使用锁定的依赖执行构建与类型检查，命名及模块职责由代码审查把关。
 
 按改动范围选用检查：契约未变时无需为了凑齐四项而重复跑 `contracts` 检查。若 schema 或权威定义确有变化，应在编码阶段通过权威生成器更新目标文件，再到统一验证阶段核对一致性；切勿通过手工修改生成物或旧指纹让验证阶段悄悄改动源码。
-
-当前 AST、程序集边界与生成一致性检查所需的工具可共用一次编译；构建脚本中合并执行的各项职责分项报告，保留各自的依赖与边界校验结果。
 
 ### typecheck 与必要准备
 

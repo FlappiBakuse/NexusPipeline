@@ -20,7 +20,7 @@
 
 执行终态写入后依据待投影的尝试记录发布 `run.json` 和历史索引。正常启动只处理仍待恢复或发布的尝试。账号摘要按绑定、账号和脚本查询 `binding_latest_results` 索引。坏库恢复在后台逐条重建历史索引，关闭时可停止重建，下次启动继续处理。
 
-`runtime/state/nexus.db` 使用 WAL、`synchronous=NORMAL`、内存临时存储、5 秒 busy timeout 和外键校验。历史运行、步骤、账号与绑定最近结果属于可重建索引。操作去重、秘密字段、通知投递及来源、日程水位、待重试项与活跃备份标记保存持久事实。通往外部动作的写入可提高同步强度。数据库支持在线备份与 `PASSIVE` checkpoint。
+`runtime/state/nexus.db` 使用 WAL、`synchronous=NORMAL`、内存临时存储、5 秒 busy timeout 和外键校验。当前 [SQLite schema](../../src/platform/Storage/Sqlite/NexusStateSchema.sql) 定义 56 张表。历史运行、步骤、账号与绑定最近结果属于可重建索引。操作去重、秘密字段、通知投递及来源、日程水位、待重试项与活跃备份标记保存持久事实。通往外部动作的写入可提高同步强度。数据库支持在线备份与 `PASSIVE` checkpoint。
 
 启动发现数据库损坏时把原库及伴随文件改名保全，再重建状态库。删除状态库也会触发受限恢复。此时仍可浏览、诊断和修复配置。核对原先的外部操作后，本机可向 `/control/v1/runtime/storage/confirm-recovery` 提交 `{"confirm":true}` 解除恢复限制。配置诊断继续约束依赖相关文件的工作。
 

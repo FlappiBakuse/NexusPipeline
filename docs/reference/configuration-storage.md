@@ -38,7 +38,7 @@
 
 ## 运行配置组
 
-`ConfigurationRunStore` 将运行组绑定至父 attempt、步骤与全部配置子计划，在同一接受事务登记组、资源、模式、outbox 与原修订，进入 `Running` 前复核全部现场已安装且修订未变。编辑与运行共用同一原生 writer owner，停止收据按组核对完整 journal 集合，配置来源与停止核验借用活动 attempt 的只读保护（见[活动执行读取](execution.md#活动执行读取)）。
+`ConfigurationRunStore` 将运行组绑定至父 attempt、步骤与全部配置子计划，在同一受理事务登记会话、资源、原修订与恢复归属。编辑与运行共用原生 writer owner，停止证明按组核对。
 
 `ScriptConfigRunSession` 在配置作用域内管理安装、启动、定时采样与收尾：周期采样只认当前组的真实 writer 计时与最新阶段，在不可变副本上还原初始任务开关、校验声明文档与收缩保护后经 `RunProgressStore` 原子发布（无变化不增修订）。结束时先关闭准入、停止 writer 并封存原始输出，再还原外部原现场，最后原子提交最终同步与组终态；跨进程收尾使用停止闭包冻结的单调时长，绝不以墙钟差授权同步。`ConfigurationRecoveryHolds` 统一投影未结束的编辑与运行占用（按单次事务读取并随恢复索引修订发布）；已核验停止与收集的配置恢复故障仅隔离受影响配置槽与物理对象，不牵连其他绑定或插件。`AttemptRuntimeSession` 组合运行组、周期同步与收尾。
 
