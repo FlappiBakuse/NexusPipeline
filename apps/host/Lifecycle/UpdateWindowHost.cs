@@ -321,7 +321,7 @@ internal static class RuntimeReadiness
                 return null;
             }
             HostPayloadExchange.Recover(instance, roots.HostPayloadRoot, database, lease);
-            ExtensionInstallService.Recover(database, roots.ExtensionPayloadRoot);
+            ExtensionInstallService.Recover(instance, database, roots.ExtensionPayloadRoot);
         }
         using var executor = new Platform.Processes.ProcessIdentityScope(lease.ExecutorIdentity);
         var incomplete = !lease.IsSimulation && !database.Recovery.RequiresConfirmation &&

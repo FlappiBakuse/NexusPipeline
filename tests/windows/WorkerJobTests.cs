@@ -54,6 +54,29 @@ public sealed class WorkerJobTests
         Assert.Equal(stoppedLength, new FileInfo(marker).Length);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegistrationObservesSuspendedWorkerInItsJob(bool redirect)
+    {
+        var directory = Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!;
+        var fixture = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
+        var marker = Path.Combine(directory, "job-registration-" + Guid.NewGuid().ToString("N"));
+        using var job = new OwnedWorkerJob(kernelIdentityOnly: true);
+        using var output = redirect ? new OwnedProcessOutput() : null;
+        var root = job.Start(fixture, ["process-output", "family-root", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ =>
+        {
+            Assert.Equal(1u, job.GetAccounting().ActiveProcesses);
+            Assert.False(File.Exists(marker));
+        }, output);
+        Assert.Equal(0, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(10), default));
+        await AwaitFileAsync(marker);
+        File.WriteAllText(marker + ".release", "exit");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await job.AwaitEmptyFamilyAsync(deadline.Token);
+        Assert.Empty(job.ActiveProcessIds());
+    }
+
     private static async Task AwaitFileAsync(string path)
     {
         var elapsed = Stopwatch.StartNew();

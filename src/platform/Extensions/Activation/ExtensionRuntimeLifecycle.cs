@@ -164,7 +164,6 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
                 lock (_gate) _waiting.Remove(id);
                 continue;
             }
-            if (Directory.Exists(AtomicDirectorySwap.BackupPath(_roots.ExtensionPayloadRoot, id))) continue;
             var installed = ExtensionInstalledRows.Read(_database, id);
             if (installed is not { Metadata.IsInstalled: true }) continue;
             var settings = new HostSettingsStore(_database).Read();
@@ -274,7 +273,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         await Task.Yield();
         if (!_lease.IsSimulation)
         {
-            ExtensionInstallService.Recover(_database, _roots.ExtensionPayloadRoot);
+            ExtensionInstallService.Recover(_instance, _database, _roots.ExtensionPayloadRoot);
             await ReconcileFilesAsync(cancellation).ConfigureAwait(false);
         }
         var settings = new HostSettingsStore(_database).Read().Revision;

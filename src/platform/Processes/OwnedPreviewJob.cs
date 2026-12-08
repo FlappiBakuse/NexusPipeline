@@ -49,15 +49,7 @@ internal sealed class OwnedPreviewJob : IDisposable
         }
     }
 
-    internal void AssignSuspended(SafeKernelHandle process)
-    {
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_closing || !JobNative.AssignProcessToJobObject(_job, process) ||
-                !JobNative.IsProcessInJob(process, _job, out var member) || !member) throw Invalid();
-        }
-    }
+    internal SafeKernelHandle StartupJob => Monitor.IsEntered(_gate) && !_closing ? _job : throw Invalid();
 
     internal T UseObservedMember<T>(ProcessIdentity identity, Func<T> action)
     {

@@ -163,34 +163,32 @@ public sealed class OwnedWorkerJob : IDisposable
         if (commandLine.Length >= 32767)
             throw new ArgumentException("Worker command line is too long");
         _observer ??= new ProcessStartObserver(_job, null);
-        var startup = new JobNative.StartupInfo { Size = (uint)Marshal.SizeOf<JobNative.StartupInfo>() };
+        SafeKernelHandle[] jobs = actualParent is not null ? [actualParent._job, _job] :
+            actualPreview is not null ? [actualPreview.StartupJob, _job] : [_job];
         // Windows PowerShell's CLR bootstrap rejects an extended image spelling even for a short path.
         var nativeImage = image.Length < 260 ? image : PhysicalPathPolicy.NativePath(image);
-        JobNative.ProcessInformation created;
-        const uint createSuspended = 0x4, createNewConsole = 0x10, createNoWindow = 0x08000000, createUnicodeEnvironment = 0x400;
-        var flags = createSuspended | (newConsole ? createNewConsole : createNoWindow) | (frozenEnvironment is null ? 0u : createUnicodeEnvironment);
-        if (!(output is null ? JobNative.CreateProcessW(nativeImage, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags,
-                frozenEnvironment?.Pointer ?? IntPtr.Zero, directory, ref startup, out created) : output.Create(nativeImage, commandLine, directory, out created, null, 0)))
-            throw NativeFailure();
-        using var thread = new SafeKernelHandle(created.Thread);
-        var process = new SafeKernelHandle(created.Process);
+        SafeKernelHandle? thread = null, process = null;
         var retained = false;
         try
         {
+            OwnedWorkerIdentity identity;
+            lock (_handleGate)
+            {
+                // Job notifications can arrive from inside CreateProcess. Record the root's frozen image proof first.
+                var created = CreateSuspended(nativeImage, commandLine, directory, output, jobs,
+                    frozenEnvironment?.Pointer ?? IntPtr.Zero, newConsole);
+                thread = new(created.Thread);
+                process = new(created.Process);
+                _processHandles.Add(process);
+                retained = true;
+                ReserveObservedIdentity(process, checked((int)created.ProcessId));
+                identity = ReadIdentity(process, checked((int)created.ProcessId), instanceId, attemptId, imageProtection);
+            }
             if (actualParent is not null)
             {
-                // Root-first assignment keeps the helper and its descendants in the existing writer's recovery family.
-                if (!JobNative.AssignProcessToJobObject(actualParent._job, process)) throw NativeFailure();
-                actualParent.RetainObservedProcess(checked((int)created.ProcessId), process);
-                _ = actualParent.ObserveIdentity(process, checked((int)created.ProcessId), null);
+                actualParent.RetainObservedProcess(identity.ProcessId, process);
+                _ = actualParent.ObserveIdentity(process, identity.ProcessId, null);
             }
-            actualPreview?.AssignSuspended(process);
-            if (!JobNative.AssignProcessToJobObject(_job, process))
-                throw NativeFailure();
-            ReserveObservedIdentity(process, checked((int)created.ProcessId));
-            // Failed registration still leaves an owned suspended process whose original handle is needed for stop proof.
-            lock (_handleGate) { _processHandles.Add(process); retained = true; }
-            var identity = ReadIdentity(process, checked((int)created.ProcessId), instanceId, attemptId, imageProtection);
             if (!string.Equals(identity.ImagePath, image, StringComparison.OrdinalIgnoreCase) || imageProtection is not null && identity.ImageSha256 != imageProtection.Sha256)
                 throw new IOException("Started worker image identity differs from its frozen input");
             persistBeforeExecution(identity);
@@ -201,10 +199,38 @@ public sealed class OwnedWorkerJob : IDisposable
         }
         catch
         {
-            JobNative.TerminateProcess(process, 1);
-            if (!retained) process.Dispose();
+            if (process is not null)
+            {
+                JobNative.TerminateProcess(process, 1);
+                if (!retained) process.Dispose();
+            }
             throw;
         }
+        finally { thread?.Dispose(); }
+    }
+
+    private static JobNative.ProcessInformation CreateSuspended(string image, StringBuilder commandLine, string directory,
+        OwnedProcessOutput? output, SafeKernelHandle[] jobs, IntPtr environment, bool newConsole)
+    {
+        if (output is not null)
+        {
+            output.Create(image, commandLine, directory, out var redirected, jobs, environment);
+            return redirected;
+        }
+
+        using var attributes = new ProcessHandleAttributes([], jobs);
+        var startup = new JobNative.ExtendedStartupInfo
+        {
+            Startup = new() { Size = (uint)Marshal.SizeOf<JobNative.ExtendedStartupInfo>() },
+            Attributes = attributes.Pointer
+        };
+        const uint createSuspended = 0x4, createNewConsole = 0x10, createNoWindow = 0x08000000,
+            createUnicodeEnvironment = 0x400, extendedStartupInfoPresent = 0x80000;
+        var flags = extendedStartupInfoPresent | createSuspended | (newConsole ? createNewConsole : createNoWindow) |
+            (environment == IntPtr.Zero ? 0u : createUnicodeEnvironment);
+        if (!JobNative.CreateProcessExtended(image, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags,
+            environment, directory, ref startup, out var created)) throw NativeFailure();
+        return created;
     }
 
     public async Task<int?> AwaitRootAsync(OwnedWorkerIdentity identity, TimeSpan timeout, CancellationToken cancellationToken)

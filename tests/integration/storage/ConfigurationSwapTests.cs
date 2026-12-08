@@ -84,10 +84,12 @@ public sealed partial class ConfigurationSwapTests
         Assert.Equal(new byte[] { 0, 1, 255 }, File.ReadAllBytes(backup));
     }
 
-    [Fact(DisplayName = "A Stopped Configuration Restores Its Durable Original After The Adjacent Copy Disappears")]
-    public void ResumesStagedBackup()
+    [Theory(DisplayName = "A Stopped Configuration Restores Its Durable Original After The Adjacent Copy Disappears")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResumesStagedBackup(bool sameContents)
     {
-        var fixture = Create("file", "file");
+        var fixture = Create("file", "file", sameContents: sameContents);
         var instance = new InstanceRoot(new()).OpenExisting(fixture.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var backups = new ActiveRunBackups(instance, lease);
@@ -121,7 +123,8 @@ public sealed partial class ConfigurationSwapTests
         Assert.Equal(fixture.Plan.Before.OriginalObjects, PhysicalTreeIdentity.Capture(fixture.Plan.TargetPath, restored));
     }
 
-    private static Fixture Create(string before, string candidate, Action<RuntimeInstance>? initialize = null)
+    private static Fixture Create(string before, string candidate, Action<RuntimeInstance>? initialize = null,
+        bool sameContents = false)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
@@ -137,7 +140,7 @@ public sealed partial class ConfigurationSwapTests
         var target = Path.Combine(parent, "target");
         var input = Path.Combine(root, "input");
         Prepare(target, before, [0, 1, 255]);
-        Prepare(input, candidate, [255, 1, 0]);
+        Prepare(input, candidate, sameContents ? [0, 1, 255] : [255, 1, 0]);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,

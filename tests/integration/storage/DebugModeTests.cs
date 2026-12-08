@@ -92,6 +92,43 @@ public sealed class DebugModeTests
         Assert.Equal(NexusStateDatabase.SchemaDigest, DatabaseSchema.VerifyCatalog(connection, null));
     }
 
+    [Fact]
+    public async Task PreservesRealArchiveWhenVerifiedRestoreHasLostACredential()
+    {
+        var instance = NewInstance();
+        var coordinator = Enable(instance);
+        SecretFieldStatus credential;
+        using (var lease = InstanceLease.Acquire(instance, new()))
+        {
+            var database = RuntimeStorage.Initialize(instance, lease);
+            using var value = new SecretValue("restore-fixture");
+            var fields = new SecretFieldStore(instance, database, null);
+            credential = await fields.ApplyAsync(Guid.NewGuid(), new("fixture-extension", Guid.NewGuid(), "credential"), 0,
+                SecretDisposition.Set, value, default);
+        }
+        var initial = Start(instance, coordinator);
+        _ = coordinator.Request(initial, DebugProfile.Empty, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        var empty = Start(instance, coordinator);
+        _ = coordinator.Request(empty, DebugProfile.Off, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        var restoring = 0;
+        var interruption = new DebugRuntimeCoordinator(instance, phase =>
+        {
+            if (phase == DebugStoragePhase.Restoring && ++restoring == 2)
+                throw new OperationCanceledException("restore verification persisted");
+        });
+        Assert.Throws<OperationCanceledException>(() => Start(instance, interruption));
+        var name = $"{credential.SecretId!.Value:D}.dpapi";
+        var backup = Path.Combine(instance.RuntimeRoot, "debug-backup", "real", "secrets", name);
+        var restored = Path.Combine(instance.RuntimeRoot, "secrets", name);
+        Assert.Equal(File.ReadAllBytes(backup), File.ReadAllBytes(restored));
+        var original = File.ReadAllBytes(backup);
+        File.Delete(restored);
+
+        Assert.ThrowsAny<IOException>(() => Start(instance, coordinator));
+
+        Assert.Equal(original, File.ReadAllBytes(backup));
+    }
+
     private static JsonDocument ParseLogEvent(string? line, string kind)
     {
         Assert.StartsWith("data: ", line);

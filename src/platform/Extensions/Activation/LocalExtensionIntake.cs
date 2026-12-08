@@ -92,7 +92,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
                 _selections = new(StringComparer.Ordinal);
                 _items = views.Select(item =>
                 {
-                    if (item.State != "pendingUpdate") return item;
+                    if (item.State is not ("pendingUpdate" or "pendingApproval")) return item;
                     var installedRevision = Original(item.ExtensionId)?.Metadata.Revision ?? 0;
                     var frozen = new LocalSelection(item.CandidateId, installedRevision, revision, item.UpdateCatalog);
                     var digest = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(frozen)));
@@ -124,6 +124,8 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
                 var attributes = File.GetAttributes(path);
                 if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
                 var folder = (attributes & FileAttributes.Directory) != 0;
+                if (folder && (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".staging", StringComparison.OrdinalIgnoreCase))) continue;
                 if (folder && File.Exists(Path.Combine(path, "index.json")) && File.Exists(Path.Combine(path, "catalog.json")) &&
                     File.Exists(Path.Combine(path, "catalog.sig.json")))
                 { bundles.Add(path); continue; }
@@ -259,7 +261,10 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
                 input.Tree is null ? "extension_local_package_invalid" : "extension_local_official_verification_required"));
             return;
         }
-        views.Add(View(input, "unavailable", "extension_local_source_unverified"));
+        if (LocalExtensionEvidence.ValidId(input.Manifest.ExtensionId) && installed?.Metadata.IsInstalled != true)
+            views.Add(database.Recovery.Reason is null ? View(input, "pendingApproval", null) :
+                View(input, "awaitingVerification", "extension_registry_not_installed"));
+        else views.Add(View(input, "unavailable", "extension_local_source_unverified"));
     }
 
     internal async Task<LocalExtensionApply> EnableAsync(string id, Guid operation, string subject)
@@ -291,16 +296,36 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
             if ((installed?.Metadata.Revision ?? 0) != shown.InstallationRevision ||
                 new HostSettingsStore(database).Read().Revision != shown.SettingsRevision)
                 throw new IOException("extension_local_candidate_changed");
-            var expected = shown.UpdateCatalog ?? throw new IOException("extension_local_candidate_changed");
-            var catalog = runtime.Catalog is { } store
-                ? await store.ReadCachedAsync(expected.Channel, stopping).ConfigureAwait(false) : null;
-            var entry = catalog?.Entries.SingleOrDefault(item => Match(input, item));
-            if (catalog?.Identity != expected || entry is null || installed?.Metadata.IsInstalled != true ||
-                !CanUpdate(installed, entry, expected)) throw new IOException("extension_local_candidate_changed");
-            var paired = FindArchive(input, entry, inputs);
-            var source = paired is null ? input : input with { ArchivePath = paired.Path };
-            var receipt = await ApplyAsync(source, expected, entry, id, operation, subject, installed, shown.SettingsRevision)
-                .ConfigureAwait(false);
+            var expected = shown.UpdateCatalog;
+            LocalExtensionInput? paired = null;
+            LocalExtensionApply receipt;
+            if (expected is null)
+            {
+                if (!LocalExtensionEvidence.ValidId(input.Manifest.ExtensionId) || RegisteredOfficial(installed) ||
+                    installed?.Metadata.IsInstalled == true || database.Recovery.Reason is not null)
+                    throw new IOException("extension_local_candidate_changed");
+                using var draft = input.Tree is null ? null : input.MakeArchive(instance, stopping);
+                var entry = draft is null ? input.Entry : input.Entry with
+                {
+                    ArtifactBytes = draft.Input.Length,
+                    ArtifactSha256 = Convert.ToHexStringLower(SHA256.HashData(draft.Input))
+                };
+                var source = draft is null ? input : input with { ArchivePath = draft.Path };
+                receipt = await ApplyAsync(source, null, entry, id, operation, subject, installed, shown.SettingsRevision)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                var catalog = runtime.Catalog is { } store
+                    ? await store.ReadCachedAsync(expected.Channel, stopping).ConfigureAwait(false) : null;
+                var entry = catalog?.Entries.SingleOrDefault(item => Match(input, item));
+                if (catalog?.Identity != expected || entry is null || installed?.Metadata.IsInstalled != true ||
+                    !CanUpdate(installed, entry, expected)) throw new IOException("extension_local_candidate_changed");
+                paired = FindArchive(input, entry, inputs);
+                var source = paired is null ? input : input with { ArchivePath = paired.Path };
+                receipt = await ApplyAsync(source, expected, entry, id, operation, subject, installed, shown.SettingsRevision)
+                    .ConfigureAwait(false);
+            }
             if (receipt.Status == "installed")
             {
                 ArchiveProcessed(input);
@@ -316,7 +341,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
         finally { mutation.Release(); }
     }
 
-    private async Task<LocalExtensionApply> ApplyAsync(LocalExtensionInput input, ExtensionCatalogIdentity catalog,
+    private async Task<LocalExtensionApply> ApplyAsync(LocalExtensionInput input, ExtensionCatalogIdentity? catalog,
         ExtensionCatalogEntry entry, string? approval, Guid operation, string subject, ExtensionInstallation? installed, long? settingsRevision)
     {
         var action = installed?.Metadata.IsInstalled == true ? PayloadAction.Upgrade : PayloadAction.Install;

@@ -34,8 +34,8 @@ public sealed class OwnedProcessOutput : IDisposable
         catch { _output.Dispose(); throw; }
     }
 
-    internal bool Create(string image, StringBuilder commandLine, string directory, out JobNative.ProcessInformation process,
-        SafeKernelHandle? maintenanceStartupJob, IntPtr frozenEnvironment)
+    internal void Create(string image, StringBuilder commandLine, string directory, out JobNative.ProcessInformation process,
+        SafeKernelHandle[] startupJobs, IntPtr frozenEnvironment)
     {
         lock (_gate)
         {
@@ -46,7 +46,7 @@ public sealed class OwnedProcessOutput : IDisposable
             {
                 using var attributes = new ProcessHandleAttributes([
                     _input.ClientSafePipeHandle.DangerousGetHandle(), _output.ClientSafePipeHandle.DangerousGetHandle(),
-                    _error.ClientSafePipeHandle.DangerousGetHandle()], maintenanceStartupJob);
+                    _error.ClientSafePipeHandle.DangerousGetHandle()], startupJobs);
                 var startup = new JobNative.ExtendedStartupInfo
                 {
                     Startup = new() { Size = (uint)Marshal.SizeOf<JobNative.ExtendedStartupInfo>(), Flags = 0x100,
@@ -54,12 +54,10 @@ public sealed class OwnedProcessOutput : IDisposable
                         Error = _error.ClientSafePipeHandle.DangerousGetHandle() },
                     Attributes = attributes.Pointer
                 };
-                // Maintenance has explicit pipes and must not add a console host to its startup family.
-                var flags = (maintenanceStartupJob is null ? 0x08080004U : 0x0108000CU) |
+                var flags = 0x08080004U |
                     (frozenEnvironment == IntPtr.Zero ? 0U : 0x400U);
                 if (!JobNative.CreateProcessExtended(image, commandLine, IntPtr.Zero, IntPtr.Zero, true, flags,
                     frozenEnvironment, directory, ref startup, out process)) throw new Win32Exception(Marshal.GetLastPInvokeError());
-                return true;
             }
             finally
             {
@@ -108,15 +106,17 @@ internal sealed class ProcessHandleAttributes : IDisposable
 {
     internal IntPtr Pointer { get; private set; }
     private IntPtr _handles, _jobList;
-    private SafeKernelHandle? _job;
-    private bool _jobRetained, _initialized;
+    private readonly SafeKernelHandle[] _jobs;
+    private int _retainedJobs;
+    private bool _initialized;
 
-    internal ProcessHandleAttributes(IntPtr[] handles, SafeKernelHandle? maintenanceStartupJob)
+    internal ProcessHandleAttributes(IntPtr[] handles, SafeKernelHandle[]? startupJobs)
     {
+        _jobs = startupJobs ?? [];
         try
         {
-            if (handles.Length == 0 && maintenanceStartupJob is null) throw new ArgumentException("worker_attributes_empty");
-            var count = (handles.Length == 0 ? 0 : 1) + (maintenanceStartupJob is null ? 0 : 1);
+            var count = (handles.Length == 0 ? 0 : 1) + (_jobs.Length == 0 ? 0 : 1);
+            if (count == 0) throw new ArgumentException("worker_attributes_empty");
             UIntPtr size = 0;
             JobNative.InitializeProcThreadAttributeList(IntPtr.Zero, count, 0, ref size);
             if (size == 0 || size > 65536) throw new IOException("worker_handle_attributes_invalid");
@@ -131,25 +131,32 @@ internal sealed class ProcessHandleAttributes : IDisposable
                 if (!JobNative.UpdateProcThreadAttribute(Pointer, 0, 0x00020002, _handles,
                     (UIntPtr)(handles.Length * IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw Failure();
             }
-            if (maintenanceStartupJob is not null)
-            {
-                _job = maintenanceStartupJob;
-                _job.DangerousAddRef(ref _jobRetained);
-                if (_job.IsInvalid || _job.IsClosed) throw new IOException("maintenance_startup_job_closed");
-                _jobList = Marshal.AllocHGlobal(IntPtr.Size);
-                Marshal.WriteIntPtr(_jobList, _job.DangerousGetHandle());
-                if (!JobNative.UpdateProcThreadAttribute(Pointer, 0, 0x0002000D, _jobList,
-                    (UIntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) throw Failure();
-            }
+            if (_jobs.Length != 0) AddStartupJobs();
         }
         catch { Dispose(); throw; }
+    }
+
+    private void AddStartupJobs()
+    {
+        var jobBytes = checked(_jobs.Length * IntPtr.Size);
+        _jobList = Marshal.AllocHGlobal(jobBytes);
+        foreach (var job in _jobs)
+        {
+            if (job.IsInvalid || job.IsClosed) throw new IOException("worker_startup_job_closed");
+            var retained = false;
+            job.DangerousAddRef(ref retained);
+            Marshal.WriteIntPtr(_jobList, _retainedJobs++ * IntPtr.Size, job.DangerousGetHandle());
+        }
+        // Windows assigns startup jobs in list order, from the outer family to the worker's owning job.
+        if (!JobNative.UpdateProcThreadAttribute(Pointer, 0, 0x0002000D, _jobList,
+            (UIntPtr)jobBytes, IntPtr.Zero, IntPtr.Zero)) throw Failure();
     }
 
     public void Dispose()
     {
         if (_initialized) { JobNative.DeleteProcThreadAttributeList(Pointer); _initialized = false; }
         if (_jobList != IntPtr.Zero) { Marshal.FreeHGlobal(_jobList); _jobList = IntPtr.Zero; }
-        if (_jobRetained) { _job!.DangerousRelease(); _jobRetained = false; }
+        while (_retainedJobs > 0) _jobs[--_retainedJobs].DangerousRelease();
         if (_handles != IntPtr.Zero) { Marshal.FreeHGlobal(_handles); _handles = IntPtr.Zero; }
         if (Pointer != IntPtr.Zero) { Marshal.FreeHGlobal(Pointer); Pointer = IntPtr.Zero; }
     }

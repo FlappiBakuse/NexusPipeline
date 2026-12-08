@@ -55,7 +55,7 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
         var spent = Path.Combine(prepared.WorkPath, "spent");
         if (IsMissing(plan.TargetPath) && (MatchesRoot(spent, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared)) ||
             MatchesRoot(Path.Combine(prepared.WorkPath, "candidate"), plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared)))) return;
-        if (!MatchesRoot(plan.TargetPath, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared)) && MatchesRestored(prepared)) return;
+        if (MatchesRestored(prepared)) return;
         RequireRoot(plan.TargetPath, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared));
         RequireMissing(spent);
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
@@ -146,8 +146,9 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
         var target = scanner.Capture(plan.TargetPath, default);
         var backupMissing = IsMissing(backup);
         var stageMissing = IsMissing(RestorePath(prepared));
-        var restored = backupMissing && stageMissing && SameTree(target, plan.Before.Snapshot);
         var targetCandidate = SameTree(target, plan.Candidate.Snapshot) && MatchesRoot(plan.TargetPath, target.Shape, CandidateIdentity(prepared));
+        var restored = backupMissing && stageMissing && SameTree(target, plan.Before.Snapshot) &&
+            (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing || !targetCandidate);
         if (!restored && !targetCandidate && target.Shape != FileObjectKind.Missing) return unverified;
         if (!backupMissing && !Matches(backup, plan.Before.Snapshot, plan.Before.OriginalObjects)) return unverified;
         var candidateReady = Matches(candidate, plan.Candidate.Snapshot, prepared.CandidateObjects);
@@ -177,6 +178,9 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
 
     private bool MatchesRestored(PreparedConfigurationExchange prepared)
     {
+        var plan = prepared.Plan;
+        if (plan.Candidate.Snapshot.Shape != FileObjectKind.Missing &&
+            MatchesRoot(plan.TargetPath, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared))) return false;
         if (!IsMissing(Path.Combine(prepared.WorkPath, "before")) || !IsMissing(RestorePath(prepared))) return false;
         return SameTree(scanner.Capture(prepared.Plan.TargetPath, default), prepared.Plan.Before.Snapshot);
     }

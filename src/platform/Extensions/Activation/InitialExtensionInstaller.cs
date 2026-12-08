@@ -41,7 +41,7 @@ public sealed class InitialExtensionInstaller(RuntimeInstance instance, NexusSta
             if (state is not null || RequiresSource(source)) throw new IOException("initial_extensions_source_missing");
             return;
         }
-        ExtensionInstallService.Recover(database, roots.ExtensionPayloadRoot);
+        ExtensionInstallService.Recover(instance, database, roots.ExtensionPayloadRoot);
         var selectionBytes = LocalExtensionInstaller.Read(source, "selection.json", 16384);
         using var selection = StrictJson.Parse(selectionBytes);
         var json = selection.RootElement;

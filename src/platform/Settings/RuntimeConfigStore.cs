@@ -43,7 +43,10 @@ internal sealed class RuntimeConfigStore : IDisposable
 
     private sealed record Content(byte[] Bytes, ConfigFingerprint Fingerprint);
     private sealed record Publication(RuntimeConfigStore Store, string Revision, Dictionary<string, byte[]?> Changes,
-        Func<Exception>? Conflict);
+        Func<Exception>? Conflict)
+    {
+        internal Guid? NotificationPublication { get; set; }
+    }
 
     internal RuntimeConfigStore(RuntimeInstance instance, bool watch, Action? beforeCapture)
     {
@@ -121,19 +124,24 @@ internal sealed class RuntimeConfigStore : IDisposable
     }
 
     internal void PrepareInside(SqliteConnection connection, SqliteTransaction transaction, string expectedRevision,
-        Dictionary<string, byte[]?> changes, Func<Exception>? conflict)
+        Dictionary<string, byte[]?> changes, Func<Exception>? conflict, Guid? notificationPublication = null)
     {
         var publication = Publications.GetOrAdd(transaction, _ => new(this, expectedRevision,
             new(StringComparer.Ordinal), conflict));
         if (publication.Revision != expectedRevision || publication.Store._gate != _gate)
             throw new RuntimeConfigConflictException();
         foreach (var (name, bytes) in changes) publication.Changes.Add(name, bytes);
+        if (notificationPublication is not null) publication.NotificationPublication = notificationPublication;
     }
 
     internal static void Commit(SqliteTransaction transaction, Action commit)
     {
         if (!Publications.TryRemove(transaction, out var publication)) { commit(); return; }
-        try { publication.Store.Save(publication.Revision, publication.Changes, false, commit); }
+        try
+        {
+            publication.Store.Save(publication.Revision, publication.Changes, false, commit,
+                notificationPublication: publication.NotificationPublication);
+        }
         catch (RuntimeConfigConflictException) when (publication.Conflict is not null) { throw publication.Conflict(); }
     }
 
@@ -143,7 +151,7 @@ internal sealed class RuntimeConfigStore : IDisposable
         Publications[transaction].Changes["bindings.json"] = bytes;
 
     internal RuntimeConfigSnapshot Save(string expectedRevision, Dictionary<string, byte[]?> changes, bool overwrite,
-        Action? commit = null, bool preserveDebug = false)
+        Action? commit = null, bool preserveDebug = false, Guid? notificationPublication = null)
     {
         if (changes.Count is 0 or > 8201 || changes.Any(pair => !IsTarget(pair.Key) || pair.Value is null && !IsJudgementTarget(pair.Key))) throw new ArgumentException("config_targets_invalid");
         lock (_gate)
@@ -172,10 +180,14 @@ internal sealed class RuntimeConfigStore : IDisposable
                 throw new RuntimeConfigValidationException(diagnostics);
             var staged = new Dictionary<string, AtomicFile.StagedFile>(StringComparer.Ordinal);
             var published = new Stack<string>();
+            var notificationFile = NotificationConfigDocument.FileName;
+            var pending = notificationPublication is null ? null : new NotificationConfigPublication(_instance);
+            var pendingWritten = false;
             try
             {
                 foreach (var (name, bytes) in changes)
-                    if (bytes is not null) staged.Add(name, AtomicFile.Stage(_instance.RuntimeRoot, PathFor(name), bytes));
+                    if (bytes is not null && (pending is null || name != notificationFile))
+                        staged.Add(name, AtomicFile.Stage(_instance.RuntimeRoot, PathFor(name), bytes));
                 _beforeWrite?.Invoke();
                 if (Inspect(out _).Revision != current.Revision) throw new RuntimeConfigConflictException();
                 foreach (var (name, bytes) in changes)
@@ -183,6 +195,12 @@ internal sealed class RuntimeConfigStore : IDisposable
                     try
                     {
                         if (bytes is null) File.Delete(PathFor(name));
+                        else if (pending is not null && name == notificationFile)
+                        {
+                            pending.Prepare(notificationPublication!.Value, before[notificationFile].Bytes, bytes);
+                            pendingWritten = true;
+                            pending.Publish(bytes);
+                        }
                         else staged[name].Publish();
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -194,14 +212,17 @@ internal sealed class RuntimeConfigStore : IDisposable
             catch
             {
                 foreach (var name in published)
-                    if (before.TryGetValue(name, out var original)) AtomicFile.Write(_instance.RuntimeRoot, PathFor(name), original.Bytes);
+                    if (pending is not null && name == notificationFile) pending.Publish(before[name].Bytes);
+                    else if (before.TryGetValue(name, out var original)) AtomicFile.Write(_instance.RuntimeRoot, PathFor(name), original.Bytes);
                     else File.Delete(PathFor(name));
+                if (pendingWritten) pending!.Complete();
                 throw;
             }
             finally
             {
                 foreach (var file in staged.Values) file.Dispose();
             }
+            if (pendingWritten) pending!.Complete();
             _current = Inspect(out _);
             Changed?.Invoke();
             return _current;

@@ -114,7 +114,7 @@ internal sealed record NotificationConfigDocument(long Revision, int MaximumTask
                         field => field.Value.SecretId!.Value))).ToImmutableArray(), current.Routes) { PublicationId = operationId };
         store.PrepareInside(connection, transaction, snapshot.Revision,
             new(StringComparer.Ordinal) { [FileName] = RuntimeDocumentFile.Encode(next) },
-            static () => new NotificationTaskException("notification_revision_conflict"));
+            static () => new NotificationTaskException("notification_revision_conflict"), operationId);
         return next;
     }
 
@@ -141,14 +141,7 @@ internal sealed record NotificationConfigVersion(long Revision, string Fingerpri
         NotificationConfigDocument document)
     {
         var current = Describe(document);
-        NotificationConfigVersion? saved = null;
-        if (document.PublicationId is { } publication)
-        {
-            using var command = DatabaseConnections.Command(connection, transaction,
-                "SELECT json_extract(receipt_json,'$.version') FROM operation_deduplication WHERE operation_id=$0;", publication.ToString("D"));
-            if (command.ExecuteScalar() is string value)
-                saved = JsonSerializer.Deserialize<NotificationConfigVersion>(value, RuntimeDocumentFile.Json);
-        }
+        var saved = document.PublicationId is { } publication ? ReadReceipt(connection, transaction, publication) : null;
         if (saved?.Revision == current.Revision && saved.Fingerprint == current.Fingerprint ||
             saved is null && document.Revision == 0 && document.MaximumTasks == 10 && document.Tasks.IsEmpty)
             return document;
@@ -158,6 +151,15 @@ internal sealed record NotificationConfigVersion(long Revision, string Fingerpri
             Tasks = [.. document.Tasks.Select(task => saved?.Tasks.GetValueOrDefault(task.Id) == current.Tasks[task.Id]
                 ? task : task with { Revision = Derived(current.Tasks[task.Id]) })]
         };
+    }
+
+    internal static NotificationConfigVersion? ReadReceipt(SqliteConnection connection, SqliteTransaction? transaction, Guid publication)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT json_extract(receipt_json,'$.version') FROM operation_deduplication WHERE operation_id=$0;", publication.ToString("D"));
+        return command.ExecuteScalar() is string value
+            ? JsonSerializer.Deserialize<NotificationConfigVersion>(value, RuntimeDocumentFile.Json)
+            : null;
     }
 
     private static ulong Hash<T>(T value) => ConfigFingerprint.Hash(RuntimeDocumentFile.Encode(value));

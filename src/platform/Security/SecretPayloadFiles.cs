@@ -45,8 +45,17 @@ internal sealed class SecretPayloadFiles(RuntimeInstance instance, UserSecretPro
     {
         var path = PathFor(id);
         if (File.Exists(path)) throw new IOException("secret_candidate_path_occupied");
-        AtomicFile.Write(instance.RuntimeRoot, path, payload.Ciphertext.Span);
-        try { return HoldVerified(new(id, payload.ProtectionScheme, payload.OwnerSid, payload.Sha256, payload.Ciphertext.Length), true); }
+        var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output)
+            {
+                output.Write(payload.Ciphertext.Span);
+                // lint-allow: PERF_NO_WRITETHROUGH_OR_FSYNC - persist new ciphertext before committing its reference and reclaiming its predecessor
+                output.Flush(flushToDisk: true);
+            }
+            return HoldVerified(new(id, payload.ProtectionScheme, payload.OwnerSid, payload.Sha256, payload.Ciphertext.Length), true);
+        }
         catch { Delete(id); throw; }
     }
 

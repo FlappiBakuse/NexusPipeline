@@ -50,6 +50,42 @@ public sealed class SecretStoreTests
         }
     }
 
+    [Fact]
+    public async Task RotationRetainsThePriorCiphertextUntilTheNewPayloadIsPrepared()
+    {
+        var fixture = Create();
+        using var before = new SecretValue(Canary);
+        var original = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, before, default);
+        var originalFile = Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot));
+        byte[]? candidate = null;
+        var operation = Guid.NewGuid();
+        var observer = new PreparationObserver((point, id) =>
+        {
+            Assert.Equal(operation, id);
+            if (point != SecretPreparationPoint.CiphertextFlushed) return;
+            var newPath = Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot), path => path != originalFile);
+            candidate = File.ReadAllBytes(newPath);
+            Assert.NotEmpty(candidate);
+            Assert.True(File.Exists(originalFile));
+            Assert.Equal(original, fixture.Store.GetStateAsync(fixture.Key, default).GetAwaiter().GetResult());
+        });
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), null, null);
+        var rotating = new SecretFieldStore(fixture.Instance, database, observer);
+        using var after = new SecretValue("rotated-fixture");
+        var result = await rotating.ApplyAsync(operation, fixture.Key, 1, SecretDisposition.Set, after, default);
+        Assert.NotEqual(original.SecretId, result.SecretId);
+        Assert.False(File.Exists(originalFile));
+        Assert.NotNull(candidate);
+        Assert.Equal(candidate, File.ReadAllBytes(Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot))));
+        using var readable = await rotating.ReadAsync(fixture.Key, default);
+        readable.Use(chars => Assert.True(chars.SequenceEqual("rotated-fixture")));
+    }
+
+    private sealed class PreparationObserver(Action<SecretPreparationPoint, Guid> reached) : ISecretPreparationObserver
+    {
+        public void Reached(SecretPreparationPoint point, Guid operationId) => reached(point, operationId);
+    }
+
     private sealed record Fixture(string Root, RuntimeInstance Instance, SecretFieldStore Store, SecretFieldKey Key);
     private static Fixture Create()
     {

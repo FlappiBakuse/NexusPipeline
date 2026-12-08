@@ -46,7 +46,7 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         var id = request.ExtensionId;
         var claims = new List<ResourceClaim> { new("extension:" + id, ResourceClaimMode.Mutation),
             new("settings:host", ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference) };
-        if (request.Catalog is not null) claims.Add(new("extensions:catalog", ResourceClaimMode.Reference));
+        if (request.Candidate is not null) claims.Add(new("extensions:catalog", ResourceClaimMode.Reference));
         using var root = (await resources.AcquireAsync(operationId, claims, cancellation, lease.PublishExecution)
             .ConfigureAwait(false)).Lease ?? throw new IOException("extension_apply_host_unavailable");
         if (Replay(identity) is not null) return ReadReceipt(database, operationId);
@@ -54,7 +54,7 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         var intent = _settings.ReadExtensionIntent(id, original is null);
         if (intent.SettingsRevision != request.ExpectedSettingsRevision)
             throw new ExtensionApplyException("extension_settings_revision_conflict");
-        var catalog = ReadCatalog(request);
+        var catalog = ReadCatalog(request, input);
         var package = request.Candidate is { } entry ? Package(entry) : null;
         if (original is not null && (original.Catalog is null) != (catalog is null) && package is not null)
             throw new ExtensionApplyException("extension_package_source_changed");
@@ -77,32 +77,32 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         Directory.CreateDirectory(_directory);
         var target = PathGuard.Resolve(_directory, id);
         if (missingOnly && Path.Exists(target)) throw new IOException("extension_files_changed");
-        var staging = AtomicDirectorySwap.StagingPath(_directory, id);
-        if (Directory.Exists(AtomicDirectorySwap.BackupPath(_directory, id)))
-            throw new IOException("extension_installation_recovery_pending");
-        if (Directory.Exists(target) && original is { Metadata.IsInstalled: true } &&
-            PhysicalObjectIdentity.Read(target) != original.RootIdentity)
+        var originalIdentity = ExtensionDirectoryExchange.Read(target);
+        if (originalIdentity is not null && original is { Metadata.IsInstalled: true } && originalIdentity != original.RootIdentity)
             throw new IOException("extension_files_changed");
         if (Path.Exists(target) && originalRevision?.IsInstalled != true && !request.ImportTarget)
             throw new IOException("extension_installation_target_occupied");
-        if (Directory.Exists(staging)) OwnedDirectoryTree.DeleteDirectory(staging);
+        if (request.ImportTarget && (input?.Tree is null || input.ObjectIdentity != originalIdentity ||
+            !StringComparer.OrdinalIgnoreCase.Equals(input.Path, target)))
+            throw new IOException("extension_local_candidate_changed");
 
-        ExtensionInstallation? candidate = null;
+        var exchange = new ExtensionDirectoryExchange(instance, _directory, id, operationId);
+        exchange.Register(originalIdentity);
+        var accepted = false;
         try
         {
             var now = DateTimeOffset.UtcNow;
-            if (package is not null)
-                candidate = await StageAsync(identity.OperationId, request, package, original, catalog, input, bundleArchive,
-                    staging, now, cancellation).ConfigureAwait(false);
+            var candidate = package is null ? null : await StageAsync(identity.OperationId, request, package, original, catalog, input,
+                bundleArchive, exchange.Staging, now, cancellation).ConfigureAwait(false);
+            exchange.Prepare(candidate?.RootIdentity);
             cancellation.ThrowIfCancellationRequested();
             using var reservation = await runtime.Activator.ReserveForApplyAsync(root, id, cancellation, false).ConfigureAwait(false);
             reservation.RequireNativeUnmapped();
             Accept(identity, request, now);
-            var replacementStarted = false;
+            accepted = true;
             try
             {
-                AtomicDirectorySwap.Swap(_directory, id, remove: candidate is null);
-                replacementStarted = true;
+                exchange.Swap();
                 var next = candidate ?? original! with { Metadata = originalRevision! with
                 {
                     Revision = checked(originalRevision!.Revision + 1), IsInstalled = false, InstallOperationId = identity.OperationId
@@ -124,19 +124,20 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
                     if (activation is null) Commit();
                     else activation.Publish(Commit);
                 });
-                AtomicDirectorySwap.Recover(_directory, id, published: true);
+                exchange.Cleanup(published: true);
                 return receipt;
             }
             catch
             {
                 var committed = ReadReceipt(database, identity.OperationId);
                 if (committed.Outcome != ExtensionApplyOutcome.Pending) throw;
-                AtomicDirectorySwap.Recover(_directory, id, published: false);
+                var restored = exchange.Restore();
                 Finish(identity.OperationId, committed with
                 {
-                    Outcome = replacementStarted ? ExtensionApplyOutcome.OriginalRestored : ExtensionApplyOutcome.NotExecuted,
+                    Outcome = restored ? ExtensionApplyOutcome.OriginalRestored : ExtensionApplyOutcome.NotExecuted,
                     Revision = originalRevision?.Revision
                 });
+                exchange.Cleanup();
                 if (policy.MustDeactivateExistingScope && original is { Metadata.IsInstalled: true } && !cancellation.IsCancellationRequested)
                 {
                     reservation.Dispose();
@@ -147,7 +148,7 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         }
         finally
         {
-            if (Directory.Exists(staging)) OwnedDirectoryTree.DeleteDirectory(staging);
+            if (!accepted) exchange.Cleanup();
         }
     }
 
@@ -159,16 +160,28 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         activation.Publish();
     }
 
-    private VerifiedExtensionCatalog? ReadCatalog(ExtensionApplyRequest request)
+    private VerifiedExtensionCatalog? ReadCatalog(ExtensionApplyRequest request, LocalExtensionInput? input)
     {
         if (request.Action == PayloadAction.Remove) return null;
-        if (request.Catalog is null) throw new IOException("extension_local_source_unverified");
+        if (request.Catalog is null)
+        {
+            if (!request.IsLocalApproval || input?.Manifest.ExtensionId != request.ExtensionId)
+                throw new IOException("extension_local_source_unverified");
+            if (runtime.Catalog is { } official &&
+                (HasOfficialId(official.ReadCached(ExtensionStoreChannel.Stable)) ||
+                 HasOfficialId(official.ReadCached(ExtensionStoreChannel.Develop))))
+                throw new IOException("extension_local_id_conflict");
+            return null;
+        }
         var catalog = runtime.Catalog?.ReadCached(request.Catalog.Channel)
             ?? throw new IOException("extension_release_trust_unprovisioned");
         if (catalog.Identity != request.Catalog ||
             catalog.Entries.SingleOrDefault(item => item.ExtensionId == request.ExtensionId) != request.Candidate)
             throw new IOException("extension_apply_selection_changed");
         return catalog;
+
+        bool HasOfficialId(VerifiedExtensionCatalog? signed) =>
+            signed?.Entries.Any(entry => entry.ExtensionId == request.ExtensionId) == true;
     }
 
     private async Task<ExtensionInstallation> StageAsync(Guid operationId, ExtensionApplyRequest request,
@@ -258,7 +271,10 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         DatabaseConnections.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operation);
     }
 
-    internal static ExtensionApplyReceipt ReadReceipt(NexusStateDatabase database, Guid operation)
+    internal static ExtensionApplyReceipt ReadReceipt(NexusStateDatabase database, Guid operation) =>
+        FindReceipt(database, operation) ?? throw new IOException("extension_operation_receipt_missing");
+
+    private static ExtensionApplyReceipt? FindReceipt(NexusStateDatabase database, Guid operation)
     {
         using var connection = database.Open();
         using var command = DatabaseConnections.Command(connection, null,
@@ -266,52 +282,30 @@ internal sealed class ExtensionInstallService(RuntimeInstance instance, NexusSta
         return command.ExecuteScalar() is string json
             ? JsonSerializer.Deserialize<ExtensionApplyReceipt>(json, RuntimeDocumentFile.Json)
                 ?? throw new IOException("extension_operation_receipt_invalid")
-            : throw new IOException("extension_operation_receipt_missing");
+            : null;
     }
 
-    internal static void Recover(NexusStateDatabase database, string directory)
+    internal static void Recover(RuntimeInstance instance, NexusStateDatabase database, string directory)
     {
-        if (!Directory.Exists(directory)) return;
-        using var connection = database.Open();
-        using var command = DatabaseConnections.Command(connection, null,
-            "SELECT operation_id FROM main.operations WHERE operation_kind='extension.apply' AND status='accepted';");
-        var operations = new List<Guid>();
-        using (var rows = command.ExecuteReader())
-            while (rows.Read()) operations.Add(Guid.ParseExact(rows.GetString(0), "D"));
-        var pending = operations.ToDictionary(operation => operation, operation => ReadReceipt(database, operation));
-        var requested = pending.Values.Select(receipt => receipt.Request.ExtensionId).ToHashSet(StringComparer.Ordinal);
-        var restored = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var backup in Directory.EnumerateDirectories(directory, "*.bak"))
+        foreach (var (id, operation, exchange) in ExtensionDirectoryExchange.ReadPending(instance, directory))
         {
-            var id = Path.GetFileNameWithoutExtension(backup);
-            var installed = ExtensionInstalledRows.Read(database, id);
-            if (installed is null && !requested.Contains(id)) continue;
-            var target = PathGuard.Resolve(directory, id);
-            var published = installed is { Metadata.IsInstalled: false } && !Directory.Exists(target) ||
-                installed is { Metadata.IsInstalled: true } && Directory.Exists(target) &&
-                PhysicalObjectIdentity.Read(target) == installed.RootIdentity;
-            AtomicDirectorySwap.Recover(directory, id, published);
-            if (!published) restored.Add(id);
-        }
-        foreach (var staging in Directory.EnumerateDirectories(directory, "*.staging"))
-        {
-            var id = Path.GetFileNameWithoutExtension(staging);
-            if (requested.Contains(id) || ExtensionInstalledRows.Read(database, id) is not null)
-                OwnedDirectoryTree.DeleteDirectory(PathGuard.Resolve(directory, staging));
-        }
-        foreach (var (operation, receipt) in pending)
-        {
-            var id = receipt.Request.ExtensionId;
-            var original = ExtensionInstalledRows.Read(database, id);
-            database.Write((writer, transaction) =>
+            var receipt = FindReceipt(database, operation);
+            if (receipt is not null && receipt.Request.ExtensionId != id) throw new IOException("extension_exchange_receipt_mismatch");
+            if (receipt?.Outcome == ExtensionApplyOutcome.Pending)
             {
-                Complete(writer, transaction, operation, receipt with
+                var original = ExtensionInstalledRows.Read(database, id);
+                var restored = exchange.Restore();
+                database.Write((writer, transaction) =>
                 {
-                    Outcome = restored.Contains(id) ? ExtensionApplyOutcome.OriginalRestored : ExtensionApplyOutcome.NotExecuted,
-                    Revision = original?.Metadata.Revision
-                });
-                return true;
-            }, durable: true);
+                    Complete(writer, transaction, operation, receipt with
+                    {
+                        Outcome = restored ? ExtensionApplyOutcome.OriginalRestored : ExtensionApplyOutcome.NotExecuted,
+                        Revision = original?.Metadata.Revision
+                    });
+                    return true;
+                }, durable: true);
+            }
+            exchange.Cleanup(published: receipt?.Outcome is ExtensionApplyOutcome.Installed or ExtensionApplyOutcome.Removed);
         }
     }
 }
@@ -326,6 +320,9 @@ internal sealed record ExtensionApplyRequest(PayloadAction Action, string Extens
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ImportTarget { get; init; }
 
+    internal bool IsLocalApproval => Action == PayloadAction.Install && Catalog is null &&
+        LocalUpdateConfirmation is not null && LocalExtensionEvidence.ValidId(ExtensionId);
+
     internal OperationIdentity Identity(Guid operationId, string subject)
     {
         if (!Enum.IsDefined(Action) || ExtensionId is not { Length: >= 1 and <= 80 } ||
@@ -335,8 +332,8 @@ internal sealed record ExtensionApplyRequest(PayloadAction Action, string Extens
             ExpectedInstalledRevision is < 0 or > 9007199254740991 ||
             ExpectedSettingsRevision is < 0 or > 9007199254740991 ||
             (Action == PayloadAction.Remove) != (Candidate is null) ||
-            (Action == PayloadAction.Remove) != (Catalog is null) ||
-            LocalUpdateConfirmation is not null && (Action != PayloadAction.Upgrade || Catalog is null ||
+            (Action == PayloadAction.Remove) != (Catalog is null && !IsLocalApproval) ||
+            LocalUpdateConfirmation is not null && (!IsLocalApproval && Action != PayloadAction.Upgrade ||
                 !LocalExtensionEvidence.IsDigest(LocalUpdateConfirmation)) ||
             Action != PayloadAction.Remove && Candidate!.ExtensionId != ExtensionId ||
             ImportTarget && Action != PayloadAction.Install ||

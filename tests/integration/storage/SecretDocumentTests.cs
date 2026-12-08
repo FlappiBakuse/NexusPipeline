@@ -49,6 +49,28 @@ public sealed class SecretDocumentTests
         using var second = await store.ReadAsync(new(Extension, subjects[1], field), default);
         first.Use(chars => Assert.True(chars.SequenceEqual("alpha-fixture")));
         second.Use(chars => Assert.True(chars.SequenceEqual("beta-fixture")));
+
+        var key = new SecretFieldKey(Extension, subjects[0], field);
+        var before = await store.GetStateAsync(key, default);
+        var previousPath = Path.Combine(fixture.Instance.RuntimeRoot, "secrets", $"{before.SecretId!.Value:D}.dpapi");
+        var observed = false;
+        var rotating = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(),
+            new ObservePreparedSecret(() =>
+            {
+                Assert.True(File.Exists(previousPath));
+                Assert.Equal(before, store.GetStateAsync(key, default).GetAwaiter().GetResult());
+                AssertDocument(fixture, Document, 1, Json(1));
+                observed = true;
+            }), null);
+        using var rotated = new SecretValue("rotated-fixture");
+        var result = await rotating.WriteAsync(Guid.NewGuid(), "editor", Extension, Document, 1, Json(2),
+            [new(subjects[0], field, 1, SecretDisposition.Set, rotated)], () => { }, default, null, null);
+        Assert.Equal(2, result.Revision);
+        Assert.True(observed);
+        Assert.False(File.Exists(previousPath));
+        AssertDocument(fixture, Document, 2, Json(2));
+        using var current = await store.ReadAsync(key, default);
+        current.Use(chars => Assert.True(chars.SequenceEqual("rotated-fixture")));
     }
 
     private static byte[] Json(int revision) => JsonSerializer.SerializeToUtf8Bytes(new { formatVersion = 1, revision, tasks = Array.Empty<object>() });

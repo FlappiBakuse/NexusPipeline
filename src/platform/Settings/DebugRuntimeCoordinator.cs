@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
@@ -79,6 +80,8 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         if (state is not null || intent is not null) WindowsSecretDirectory.Protect(_root);
         if (state is not null) Validate(state);
         if (intent is not null) Validate(intent);
+        if (intent is not null && state is (null or { Phase: DebugStoragePhase.Active }))
+            new NotificationConfigPublication(instance).Recover();
         var enabled = state is null or { Phase: DebugStoragePhase.Active } &&
             ReadPermission(_layout.Config, requireValid: state is not null) == true;
 
@@ -195,14 +198,21 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
                 RuntimeDocumentFile.Replace(PathFor(_layout.Config, "settings.json"), HostSettingsDocument.Encode(settings, false), durable: true);
             }
             VerifyRestored(state.DisableOnRestore);
-            state = Save(state with { RestoreVerified = true });
+            Save(state with { RestoreVerified = true });
+        }
+        else
+        {
+            VerifyRestored(state.DisableOnRestore, verifyIntegrity: true);
+            if (!state.Sources.Where(source => InTree(source.Path, "secrets"))
+                .SequenceEqual(Inventory(instance.RuntimeRoot, ["secrets"])))
+                throw new IOException("debug_restore_credentials_inventory_mismatch");
         }
         DeleteTree(Real);
         File.Delete(IntentFile);
         File.Delete(StateFile);
     }
 
-    private void VerifyRestored(bool disabled)
+    private void VerifyRestored(bool disabled, bool verifyIntegrity = false)
     {
         using var connection = OpenDatabase(_layout.Database);
         VerifyDatabase(connection);
@@ -211,6 +221,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         if (snapshot.Diagnostics.Count != 0 || snapshot.DebugEnabled == disabled)
             throw new IOException("debug_restore_configuration_invalid");
         using var transaction = DatabaseConnections.BeginRead(connection);
+        if (verifyIntegrity) DatabaseInspector.VerifyIntegrity(connection, transaction);
         _ = HostSettingsRows.ReadHead(connection, transaction, config);
         SecretFieldStore.VerifyFiles(instance, connection, transaction);
         new ProfileSnapshotService(instance).VerifyCurrentFingerprints(connection, transaction);

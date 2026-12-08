@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Runtime.CompilerServices;
@@ -46,6 +47,7 @@ internal static class RuntimeStorage
         layout.CreateUserDirectories(lease.IsSimulation ? Path.Combine(instance.RuntimeRoot, "debug-backup", "desktop-profile") : null);
         var state = lease.OpenState();
         using var config = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+        new NotificationConfigPublication(instance).Recover();
         config.Initialize();
         state.Profiles.Reconcile(state, (file, _) => state.RecordStorageDiagnostic(file, "configuration_profile_recovery_unverified", null));
         return state;

@@ -42,6 +42,87 @@ public sealed class UpgradeRemoveTests
     }
 
     [Fact]
+    public async Task StartupPreservesUnregisteredBackupAndStagingDirectories()
+    {
+        using var fixture = new InstallRuntimeFixture(savedEnabled: false);
+        await fixture.InstallAsync();
+        var owner = fixture.Package.Catalog;
+        using var mutation = new SemaphoreSlim(1);
+        var intake = new LocalExtensionIntake(owner.Instance, owner.Database, owner.Contracts, fixture.Roots,
+            fixture.Runtime, fixture.Installer, (_, _, _) => throw new InvalidOperationException(),
+            (_, _) => throw new InvalidOperationException(), mutation, default);
+        var paths = new[] { fixture.Target + ".bak", fixture.Target + ".staging" };
+        var manifest = File.ReadAllBytes(Path.Combine(fixture.Target, "manifest.json"));
+        foreach (var path in paths)
+        {
+            Directory.CreateDirectory(path);
+            File.WriteAllBytes(Path.Combine(path, "manifest.json"), manifest);
+            File.WriteAllText(Path.Combine(path, "user.txt"), path);
+        }
+
+        try
+        {
+            await fixture.Runtime.StartAsync(default);
+            _ = await intake.ScanAsync();
+            foreach (var path in paths)
+            {
+                Assert.Equal(manifest, File.ReadAllBytes(Path.Combine(path, "manifest.json")));
+                Assert.Equal(path, File.ReadAllText(Path.Combine(path, "user.txt")));
+            }
+        }
+        finally { await fixture.Runtime.StopAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstLocalApprovalIsBoundToTheScannedPackage(bool folder)
+    {
+        using var fixture = new InstallRuntimeFixture(savedEnabled: false);
+        var owner = fixture.Package.Catalog;
+        using var package = new BoundPackageFixture("data-specialized",
+            manifestEdit: manifest => manifest["extensionId"] = "local-fixture-adapter", catalog: owner);
+        var path = Path.Combine(fixture.Roots.ExtensionPayloadRoot, folder ? "local-fixture-adapter" : "LocalFixture.zip");
+        if (folder) Directory.Move(package.Deployed, path);
+        else File.Copy(package.Archive, path);
+        using var mutation = new SemaphoreSlim(1);
+        var intake = new LocalExtensionIntake(owner.Instance, owner.Database, owner.Contracts, fixture.Roots,
+            fixture.Runtime, fixture.Installer, (_, _, _) => throw new InvalidOperationException(),
+            (_, _) => throw new InvalidOperationException(), mutation, default);
+        const string subject = "local:operator";
+        var shown = Assert.Single((await intake.ScanAsync()).Items);
+        Assert.Equal("pendingApproval", shown.State);
+        Assert.Empty(fixture.Runtime.ReadStates());
+        if (folder) File.WriteAllText(Path.Combine(path, "adapter", "main.js"), "return { changed: true };");
+        else
+        {
+            using var changed = new BoundPackageFixture("data-specialized",
+                manifestEdit: manifest => manifest["extensionId"] = "local-fixture-adapter",
+                payloadEdit: root => File.WriteAllText(Path.Combine(root, "adapter", "main.js"), "return { changed: true };"),
+                catalog: owner);
+            File.Copy(changed.Archive, path, overwrite: true);
+        }
+        var failure = await Assert.ThrowsAsync<IOException>(() => intake.EnableAsync(shown.CandidateId, Guid.NewGuid(), subject));
+        Assert.Equal("extension_local_candidate_changed", failure.Message);
+        Assert.Empty(fixture.Runtime.ReadStates());
+
+        try
+        {
+            var rescanned = Assert.Single((await intake.ScanAsync()).Items);
+            Assert.Equal("pendingApproval", rescanned.State);
+            Assert.NotEqual(shown.CandidateId, rescanned.CandidateId);
+            var operation = Guid.NewGuid();
+            var approved = await intake.EnableAsync(rescanned.CandidateId, operation, subject);
+            Assert.Equal("installed", approved.Status);
+            var active = Assert.Single(fixture.Runtime.ReadStates());
+            Assert.True(active.IsInstalled && active.DesiredEnabled);
+            Assert.NotNull(active.ActivationId);
+            Assert.Equal(approved, await intake.EnableAsync(rescanned.CandidateId, operation, subject));
+        }
+        finally { await fixture.Runtime.StopAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Fact]
     public async Task RejectsStableReplacement()
     {
         using var fixture = new InstallRuntimeFixture(savedEnabled: false);
