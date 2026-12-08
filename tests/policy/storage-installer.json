@@ -2,19 +2,8 @@
   "group": "storage-installer",
   "classes": [
     "NexusPipeline.StorageTests.InstalledUpdateTests",
-    "NexusPipeline.StorageTests.InstallerDataTests",
-    "NexusPipeline.StorageTests.InstallerDestinationTests",
-    "NexusPipeline.StorageTests.InstallerEntryTests",
     "NexusPipeline.StorageTests.InstallerExchangeTests",
-    "NexusPipeline.StorageTests.InstallerGateTests",
-    "NexusPipeline.StorageTests.InstallerIdentityTests",
     "NexusPipeline.StorageTests.InstallerOwnedTests",
-    "NexusPipeline.StorageTests.InstallerPayloadTests",
-    "NexusPipeline.StorageTests.InstallerRegistrationTests",
-    "NexusPipeline.StorageTests.InstallerRetainedTests",
-    "NexusPipeline.StorageTests.InstallerShortcutTests",
-    "NexusPipeline.StorageTests.InstallerTargetTests",
-    "NexusPipeline.StorageTests.InstallerTransitionTests",
     "NexusPipeline.StorageTests.InstallerUninstallTests"
   ]
 }

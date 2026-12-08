@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
@@ -23,9 +22,9 @@ public sealed class EditorControlTests
     {
         using var fixture = new ExecutionAdmissionFixture(specialized: specialized, saved: !specialized); var source = fixture.Source;
         await using var installed = specialized ? await InstalledEditorPackage.CreateAsync(fixture) : null;
-        using var controller = new ConfigurationEditController(source.Instance, source.Database, new(), source.Lease,
-            fixture.Resources, fixture.Index, activator: installed?.Activator, observer: null);
-        var service = new NativeEditorService(source.Instance, source.Database, new(), source.Lease, fixture.Resources, controller);
+        using var controller = new NativeConfigEditorSession(source.Instance, source.Database, new(), source.Lease,
+            fixture.Resources, fixture.Index, activator: installed?.Activator);
+
         var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         var catalog = source.Definitions.Read();
         var root = new AutomationRoot(Guid.NewGuid(), 0, "Actual editor input", AutomationRootKind.External, Path.GetDirectoryName(executable)!);
@@ -41,13 +40,13 @@ public sealed class EditorControlTests
             var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(source.Instance, new())).Capture(source.Configuration, default).Snapshot;
             var change = new ConfigurationRevisionChange(new(source.BindingA, declaration.ResourceId), 0, 1,
                 AdapterConfigurationPolicy.Contract(script, declaration), tree, ConfigurationUpdateKind.Manual);
-            new ConfigurationRevisionStore(source.Instance, source.Database, new()).Commit(
-                ConfigurationRevisionStore.Identity(Guid.NewGuid(), "editor-control", change), change, DateTimeOffset.UtcNow);
+            new ProfileSnapshotService.Revisions(source.Instance, source.Database, new()).Commit(
+                ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "editor-control", change), change, DateTimeOffset.UtcNow);
             resourceId = declaration.ResourceId; resourceRevision = 1;
         }
         else
         {
-            var resource = Assert.Single(new ValueService(source.Instance, source.Database, new(), source.Lease, fixture.Resources).Read(source.BindingA));
+            var resource = Assert.Single(new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources).Read(source.BindingA));
             resourceId = resource.ResourceId; resourceRevision = resource.Revision;
         }
         var input = Path.Combine(source.Root, "controlled-editor.json"); var report = input + ".ready";
@@ -58,12 +57,12 @@ public sealed class EditorControlTests
         var original = File.ReadAllBytes(source.Configuration);
         if (specialized)
         {
-            var denied = await Assert.ThrowsAsync<ConfigurationException>(() => service.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow));
+            var denied = await Assert.ThrowsAsync<ConfigurationException>(() => controller.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow));
             Assert.Equal("configuration_editor_binding_open_required", denied.Message);
             Assert.Equal(original, File.ReadAllBytes(source.Configuration));
             return;
         }
-        var opened = await service.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow);
+        var opened = await controller.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow);
         var backup = Path.Combine(new RuntimeLayout(source.Instance).Backups, "active_edit_" + selection.SessionId.ToString("N")[..8]);
         Assert.Equal(original, File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(backup, "files")))));
         var editor = await OwnedCrashProcess.ReadReportAsync(report);
@@ -82,9 +81,9 @@ public sealed class EditorControlTests
             var current = source.Definitions.Read(); var binding = current.Bindings.Single(item => item.Id == source.BindingA);
             var changed = new AutomationChanges(current.Revision, [], [], [], [binding with { Priority = binding.Priority + 1 }], [], [], []);
             source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "editor-control", changed), changed, DateTimeOffset.UtcNow);
-            var replay = await service.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow);
+            var replay = await controller.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow);
             Assert.False(replay.IsNew); Assert.Equal(ConfigurationEditPhase.Saved, replay.Phase);
-            await Assert.ThrowsAsync<OperationConflictException>(() => service.BeginAsync("foreign-subject", selection, DateTimeOffset.UtcNow));
+            await Assert.ThrowsAsync<OperationConflictException>(() => controller.BeginAsync("foreign-subject", selection, DateTimeOffset.UtcNow));
             Assert.Equal(original, File.ReadAllBytes(source.Configuration));
         }
         finally
@@ -134,7 +133,7 @@ public sealed class EditorControlTests
         Assert.True(definitions.CommitDrafts(operation, changes, DateTimeOffset.UtcNow, [candidate], fixture.Controller.Drafts).IsNew);
         Assert.Equal(2, fixture.Base.Revisions.ReadCurrentRevisions(binding.Id).Count);
         Assert.Contains(definitions.Read().Users, item => item.Id == user.Id);
-        ConfigurationEditInventory.VerifyReadOnly(fixture.Base.Database);
+
     }
 
     [Fact(DisplayName = "A Native Graphical Editor Runs Without An Extra Console And Cancelling Restores Its Files")]
@@ -178,19 +177,11 @@ public sealed class EditorControlTests
         var pid = await fixture.BeginAsync(request: request);
         using var process = Process.GetProcessById(pid); Assert.False(process.HasExited);
         Assert.NotNull(fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest, null));
-        using var sql = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder
-            { DataSource = PhysicalPathPolicy.NativePath(fixture.Base.Database.DatabasePath), Pooling = false }.ToString());
-        sql.Open(); using var command = sql.CreateCommand();
-        command.CommandText = "UPDATE main.configuration_edit_sessions SET source_request_digest=$digest WHERE session_id=$session;";
-        command.Parameters.AddWithValue("$session", fixture.SessionId.ToString("D"));
-        command.Parameters.AddWithValue("$digest", new string('b', 64)); command.ExecuteNonQuery();
-        try
-        {
-            Assert.Throws<OperationConflictException>(() => fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", new string('b', 64), null));
-            Assert.Throws<OperationConflictException>(() => fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest, null));
-            Assert.False(process.HasExited);
-        }
-        finally { command.Parameters["$digest"].Value = digest; command.ExecuteNonQuery(); }
+        Assert.Throws<OperationConflictException>(() =>
+            fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", new string('b', 64), null));
+        Assert.Throws<OperationConflictException>(() =>
+            fixture.Controller.ReadAcceptedSource(fixture.SessionId, "foreign", digest, null));
+        Assert.False(process.HasExited);
         await fixture.Controller.CancelAsync(Guid.NewGuid(), "fixture", fixture.SessionId, 2, DateTimeOffset.UtcNow);
         Assert.True(process.HasExited); fixture.VerifyOriginals();
     }

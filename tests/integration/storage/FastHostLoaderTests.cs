@@ -228,10 +228,10 @@ public sealed class FastHostLoaderTests
         var binding = definitions.Bindings.Single(item => item.Id == source.OtherBinding);
         File.WriteAllText(source.Configuration, """{"TaskEnabledList":{"mail":true},"TaskDefinitions":{"mail":"Mail"},"CompletionAction":"Exit"}""");
         var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(source.Instance, new())).Capture(source.Configuration, default).Snapshot;
-        var store = new ConfigurationRevisionStore(source.Instance, source.Database, new());
+        var store = new ProfileSnapshotService.Revisions(source.Instance, source.Database, new());
         var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
             AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
-        store.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "fast-loader", saved), saved, DateTimeOffset.UtcNow);
+        store.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "fast-loader", saved), saved, DateTimeOffset.UtcNow);
         return new(Guid.NewGuid(), binding.Id, binding.Revision, "bettergi", installedRevision, [new(resource.ResourceId, 1, "")], default);
     }
 

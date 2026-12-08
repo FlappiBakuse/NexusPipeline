@@ -21,7 +21,7 @@ public sealed class BindingDrafts : IDisposable
     private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(30);
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
-    private readonly ConfigurationBatchService _batches;
+    private readonly ProfileSnapshotService.Revisions _batches;
     private readonly Dictionary<Guid, Candidate> _candidates = new();
     private readonly object _gate = new();
     private readonly TimeProvider _clock;
@@ -31,7 +31,7 @@ public sealed class BindingDrafts : IDisposable
     {
         _instance = instance;
         _database = database;
-        _batches = new(instance, database, contracts, null);
+        _batches = new(instance, database, contracts);
         _clock = clock ?? TimeProvider.System;
         _expiry = _clock.CreateTimer(_ => { lock (_gate) Expire(); }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
@@ -179,7 +179,7 @@ public sealed class BindingDrafts : IDisposable
                     var child = new Guid(SHA256.HashData(BoundedJson.Serialize(new { operation.OperationId, BindingId = id }, null)).AsSpan(0, 16));
                     value.Batch.Use((batch, manifests) =>
                     {
-                        if (!OperationRows.Accept(connection, transaction, ConfigurationBatchService.Identity(child, operation.SubjectId, batch), acceptedAt).IsNew)
+                        if (!OperationRows.Accept(connection, transaction, ProfileSnapshotService.Revisions.Identity(child, operation.SubjectId, batch), acceptedAt).IsNew)
                             throw new OperationConflictException();
                         var saved = _batches.PublishInside(connection, transaction, child, batch, manifests, null);
                         DatabaseConnections.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", child);

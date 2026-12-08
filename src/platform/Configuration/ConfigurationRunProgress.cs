@@ -54,8 +54,8 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDat
         var blobs = new RuntimePayloadStore(instance, contracts);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
         var archive = new RuntimeTreeTransfer(scanner, blobs);
-        var swap = new ConfigurationSwap(scanner, archive);
-        var revisions = new ConfigurationRevisionStore(instance, database, contracts);
+        var swap = new ScriptConfigSwapService(scanner, archive);
+        var revisions = new ProfileSnapshotService.Revisions(instance, database, contracts);
         var result = ImmutableArray.CreateBuilder<RunProgressItem>();
         foreach (var resource in session.Resources)
         {
@@ -103,7 +103,7 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDat
             result.Add(new(resource, saved, candidate, reason));
         }
         var sample = new ConfigurationRunProgress(session, checked((long)elapsed.TotalMilliseconds), wasExecuted, result.ToImmutable());
-        return sample.Batch is { } batch ? sample with { Prepared = new ConfigurationBatchService(instance, database, contracts, null).Prepare(batch) } : sample;
+        return sample.Batch is { } batch ? sample with { Prepared = new ProfileSnapshotService.Revisions(instance, database, contracts).Prepare(batch) } : sample;
     }
 
 }

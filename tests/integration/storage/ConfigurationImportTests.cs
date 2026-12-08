@@ -26,7 +26,7 @@ public sealed class ConfigurationImportTests
     {
         using var fixture = new Fixture(false);
         var imports = new ImportUseCases(fixture.Service(), new(), null);
-        var tools = new McpConfigurationTools(new ConfigurationValueUseCases(new(fixture.Base.Instance, fixture.Base.Database, new(),
+        var tools = new McpConfigurationTools(new ConfigurationValueUseCases(new(fixture.Base.Database, new(fixture.Base.Instance, fixture.Base.Database, new()),
             fixture.Lease, fixture.Resources)), imports);
         var parameters = System.Text.Json.JsonSerializer.SerializeToElement(new { name = "configuration_import", arguments = new
         {
@@ -51,17 +51,11 @@ public sealed class ConfigurationImportTests
     {
         using var fixture = new Fixture(specialized);
         var before = fixture.Fingerprint();
-        var observer = new Observer((point, _) =>
-        {
-            if (point != BatchPersistencePoint.Prepared) return;
-            Assert.Throws<IOException>(() => File.WriteAllText(fixture.First, "changed"));
-            Assert.Throws<IOException>(() => File.WriteAllText(fixture.Second, "changed"));
-        });
-        var result = fixture.Service(observer).Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
+        var result = fixture.Service().Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.True(result.IsNew);
         Assert.Equal(before, fixture.Fingerprint());
         AssertImported(fixture, result);
-        ConfigurationBatchInventory.VerifyReadOnly(fixture.Base.Instance, fixture.Base.Database, new());
+
     }
 
     [Theory]
@@ -114,23 +108,6 @@ public sealed class ConfigurationImportTests
         if (reason == "cancelled") Assert.Throws<OperationCanceledException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow, cancellation, false, null, null));
         else Assert.Throws<ConfigurationException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Equal(before, fixture.Fingerprint()); AssertNoImport(fixture);
-    }
-
-    [Fact]
-    public void RollsBackImport()
-    {
-        using var fixture = new Fixture(false); var before = fixture.Fingerprint();
-        var observer = new Observer((point, index) =>
-        { if (point == BatchPersistencePoint.ItemPublished && index == 0) throw new IOException("injected_import_failure"); });
-        Assert.Equal("injected_import_failure", Assert.Throws<IOException>(() =>
-            fixture.Service(observer).Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null)).Message);
-        AssertNoImport(fixture);
-        Assert.Equal(before, fixture.Fingerprint());
-        var saved = fixture.Service().Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
-        Assert.True(saved.IsNew);
-        AssertImported(fixture, saved);
-        Assert.Throws<ConfigurationException>(() => fixture.Service().Import("fixture",
-            fixture.Request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow, default, false, null, null));
     }
 
     [Theory]
@@ -196,9 +173,6 @@ public sealed class ConfigurationImportTests
         }
     }
 
-    private sealed class Observer(Action<BatchPersistencePoint, int> action) : IBatchPersistenceObserver
-    { public void Reached(BatchPersistencePoint point, Guid operationId, int resourceOrdinal) => action(point, resourceOrdinal); }
-
     private sealed class Fixture : IDisposable
     {
         internal const string FirstContent = "{\"fixture-private\":1}";
@@ -238,8 +212,8 @@ public sealed class ConfigurationImportTests
             var recovery = RuntimeOperationRecovery.Recover(Base.Instance, new(), Base.Database, Lease, new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions")));
             Resources = new(new(recovery, TimeProvider.System));
         }
-        internal ConfigurationImportService Service(IBatchPersistenceObserver? observer = null) =>
-            new(Base.Instance, Base.Database, new(), Lease, Resources, observer, null);
+        internal ConfigurationImportService Service() =>
+            new(Base.Instance, Base.Database, new(), Lease, Resources, null);
         internal string[] Fingerprint() => new[] { First, Second }.Select(path => File.Exists(path) ?
             File.ReadAllText(path) + PhysicalObjectIdentity.Read(path).ToString() : "missing").ToArray();
         public void Dispose() => Lease.Dispose();

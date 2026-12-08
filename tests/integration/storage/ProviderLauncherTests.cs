@@ -233,7 +233,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
             Assert.Equal("{\"fixture\":true}", marker.RootElement.GetProperty("observedConfiguration").GetString());
             Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
             Assert.Equal(originalIdentity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
-            Assert.Equal(2, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!.Revision);
+            Assert.Equal(2, new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!.Revision);
         }
         var capacity = JournalCapacityPolicy.Measure(state.Total);
         var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);

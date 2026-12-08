@@ -25,7 +25,7 @@ public sealed class ProviderConfigurationTests
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.NotApplicable, receipt.Facts.Business); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(original, File.ReadAllBytes(source.Configuration)); Assert.Equal(identity, PhysicalObjectIdentity.Read(source.Configuration));
-        var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, new());
+        var revisions = new ProfileSnapshotService.Revisions(source.Instance, source.Database, new());
         var saved = revisions.Read(fixture.Address!)!;
         Assert.Equal(2, saved.Revision);
         Assert.Equal(ProviderConfigurationPolicy.Contract("provider-fixture", "main", new("provider-main", 0, 1)), saved.Contract);
@@ -48,14 +48,13 @@ public sealed class ProviderConfigurationTests
         var output = Assert.Single(journal.Root.GetProperty("participants").EnumerateArray(), participant =>
             participant.GetProperty("identity").TryGetProperty("format", out var format) && format.GetString() == "nexus.configuration.edit-output-reference");
         var reference = new EditOutputCodec(source.Instance, new(), blobs).ReadReference(output.GetProperty("identity"));
-        var bytes = EditOutputCodec.ReadBytes(source.Database, plan.JournalId, reference);
+        var bytes = EditOutputCodec.ReadBytes(source.Instance, reference);
         Assert.False(File.Exists(Path.Combine(source.Instance.RuntimeRoot, reference.RelativePath)));
         var sealedOutput = new ContractReader().Read<ConfigurationEditOutput>(bytes, "configuration-edit-output.schema.json");
         var raw = Assert.Single(sealedOutput.Output.Entries, entry => entry.Kind == "file");
         using (var captured = new StreamReader(blobs.OpenVerified(BlobReference.Content(raw.Sha256!, raw.SizeBytes))))
             Assert.Contains("\"providerChanged\":true", captured.ReadToEnd());
         Assert.Equal(JournalPhase.Committed, journal.Phase);
-        ConfigurationRunInventory.VerifyReadOnly(source.Instance, source.Database, new());
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
     }
 

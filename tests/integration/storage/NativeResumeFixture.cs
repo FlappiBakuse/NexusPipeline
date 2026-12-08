@@ -61,8 +61,8 @@ internal sealed class NativeResumeFixture : IAsyncDisposable
             var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new())).Capture(path, default).Snapshot;
             var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                 AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
-            new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(
-                ConfigurationRevisionStore.Identity(Guid.NewGuid(), "native-resume", saved), saved, DateTimeOffset.UtcNow);
+            new ProfileSnapshotService.Revisions(Source.Instance, Source.Database, new()).Commit(
+                ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "native-resume", saved), saved, DateTimeOffset.UtcNow);
         }
         Service = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index,
             Execution.Inbox, new(15, 15, 15), payloadRoots: Installation.Roots, observer: null, judgementRuntime: null, providers: null);

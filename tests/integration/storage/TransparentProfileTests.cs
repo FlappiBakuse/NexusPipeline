@@ -36,11 +36,11 @@ public sealed class TransparentProfileTests
         }], [], [], [], [], []);
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "profile", change), change, DateTimeOffset.UtcNow);
         script = source.Definitions.Read().Scripts.Single(item => item.Id == binding.ScriptId);
-        var import = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Resources, null, null);
+        var import = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Resources, null);
         var request = new ConfigurationImportRequest(Guid.NewGuid(), binding.Id, binding.Revision, script.Revision,
             resourceIds.Select(id => new ConfigurationImportResource(id, 0)).ToImmutableArray());
         Assert.Equal(resourceIds.Length, import.Import("profile", request, DateTimeOffset.UtcNow, default, false, null, null).Items.Length);
-        var snapshots = new ConfigurationRevisionStore(source.Instance, source.Database, new());
+        var snapshots = new ProfileSnapshotService.Revisions(source.Instance, source.Database, new());
         var account = source.Definitions.Read().Users.Single(item => item.Id == binding.UserId);
         var directory = Path.Combine(new RuntimeLayout(source.Instance).Profiles,
             RuntimeFileNames.ProfileDirectory(account.Name, account.Id), RuntimeFileNames.ProfileDirectory(script.Name, script.Id));
@@ -90,7 +90,7 @@ public sealed class TransparentProfileTests
         var script = catalog.Scripts.Single(item => item.Id == fixture.ScriptId);
         var address = new NexusPipeline.Core.Configuration.ConfigurationAddress(fixture.BindingA,
             GenericConfigurationPolicy.ResourceId(Assert.Single(script.ConfigurationPaths)));
-        var revisions = new ConfigurationRevisionStore(fixture.Instance, fixture.Database, new());
+        var revisions = new ProfileSnapshotService.Revisions(fixture.Instance, fixture.Database, new());
         var revision = Assert.IsType<NexusPipeline.Core.Configuration.ConfigurationRevision>(revisions.Read(address));
         var profile = Path.Combine(fixture.Instance.RuntimeRoot, "data", "profiles");
         var accountDirectory = Path.Combine(profile, RuntimeFileNames.ProfileDirectory(account.Name, account.Id));

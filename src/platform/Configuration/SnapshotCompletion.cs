@@ -116,10 +116,10 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, NexusSta
 
     internal IDisposable HoldRestored(ConfigurationRunStatus session) => new ConfigurationSceneEvidence(instance, database, contracts).Hold(
         session.Resources.Select(resource => new ConfigurationSceneResource(resource.OperationId, resource.JournalId, JournalKind.ConfigExchange,
-            resource.Address, resource.PlanPath, resource.PlanDigest, default)).ToArray(), installed: false, candidates: null);
+            resource.Address, resource.PlanPath, resource.PlanDigest)).ToArray(), installed: false);
 
     private static ImmutableArray<string> Slots(ConfigurationRunStatus session) => session.Resources.Select(resource =>
-        ConfigurationRevisionService.ResourceKey(resource.Address)).Order(StringComparer.Ordinal).ToImmutableArray();
+        ProfileSnapshotService.Revisions.ResourceKey(resource.Address)).Order(StringComparer.Ordinal).ToImmutableArray();
 
     private static IOException Invalid() => new("configuration_snapshot_completion_evidence_unbound");
 }
@@ -192,7 +192,7 @@ internal static class SnapshotCompletionCursor
             completion.SessionId != session.SessionId || completion.ParentOperationId != session.OwnerOperationId ||
             completion.ParentJournalId != session.ParentJournalId || completion.GroupRevision != session.Revision ||
             completion.Terminal != terminal || !completion.SlotKeys.SequenceEqual(session.Resources.Select(item =>
-                ConfigurationRevisionService.ResourceKey(item.Address)).Order(StringComparer.Ordinal)))
+                ProfileSnapshotService.Revisions.ResourceKey(item.Address)).Order(StringComparer.Ordinal)))
             throw new IOException("configuration_snapshot_completion_evidence_unbound");
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.journal_effect_gates g USING(journal_id) " +

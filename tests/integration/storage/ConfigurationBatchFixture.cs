@@ -12,8 +12,8 @@ internal sealed class ConfigurationBatchFixture
     internal string Root { get; }
     internal RuntimeInstance Instance { get; }
     internal NexusStateDatabase Database { get; }
-    internal ConfigurationRevisionStore Revisions { get; }
-    internal ConfigurationBatchService Batches { get; }
+    internal ProfileSnapshotService.Revisions Revisions { get; }
+    internal ProfileSnapshotService.Revisions Batches { get; }
     internal Guid Binding { get; }
     internal Guid OtherBinding { get; }
 
@@ -26,7 +26,7 @@ internal sealed class ConfigurationBatchFixture
         var definitions = new AutomationDefinitionStore(Database);
         definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
         Binding = changes.Bindings[0].Id; OtherBinding = changes.Bindings[1].Id;
-        Revisions = new(Instance, Database, new()); Batches = new(Instance, Database, new(), null);
+        Revisions = Batches = new(Instance, Database, new());
     }
 
     internal ConfigurationRevisionChange Capture(string resource, string text, long expectedRevision = 0)
@@ -44,7 +44,7 @@ internal sealed class ConfigurationBatchFixture
     }
 
     internal ConfigurationBatchResult Save(ConfigurationRevisionBatch batch) =>
-        Save(ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch), batch);
+        Save(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "fixture", batch), batch);
 
     internal ConfigurationBatchResult Save(NexusPipeline.Core.Operations.OperationIdentity operation, ConfigurationRevisionBatch batch)
     {

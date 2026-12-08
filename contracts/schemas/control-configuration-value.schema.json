@@ -31,7 +31,8 @@
       "enum": [
         "json",
         "jsonWithComments",
-        "yaml"
+        "yaml",
+        "ini"
       ]
     },
     "patch": {

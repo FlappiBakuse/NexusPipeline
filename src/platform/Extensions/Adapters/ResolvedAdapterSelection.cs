@@ -135,7 +135,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             new("settings:host", ResourceClaimMode.Reference), new("extension:" + selection.ExtensionId, ResourceClaimMode.Reference)
         };
         claims.AddRange(selection.Resources.Select(resource => new ResourceClaim(
-            ConfigurationRevisionService.ResourceKey(new(selection.BindingId, resource.ResourceId)), ResourceClaimMode.Reference)));
+            ProfileSnapshotService.Revisions.ResourceKey(new(selection.BindingId, resource.ResourceId)), ResourceClaimMode.Reference)));
         if (actualRoot is null)
         {
             Root = resources.TryAcquire(selection.OperationId, claims).Lease ?? throw new IOException("adapter_resources_unavailable");
@@ -163,7 +163,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             var inputs = ImmutableArray.CreateBuilder<TaskDefinitionsResource>();
             var stamps = ImmutableArray.CreateBuilder<AdapterResourceStamp>();
             var blobs = new RuntimePayloadStore(instance, contracts);
-            var revisions = new ConfigurationRevisionStore(instance, database, contracts);
+            var revisions = new ProfileSnapshotService.Revisions(instance, database, contracts);
             long total = 0;
             foreach (var resource in selection.Resources)
             {

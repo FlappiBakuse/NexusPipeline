@@ -1,0 +1,45 @@
+using NexusPipeline.Core.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Storage;
+
+namespace NexusPipeline.Platform.Configuration;
+
+public sealed partial class NativeConfigEditorSession
+{
+    internal static void RecoverSessions(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        InstanceLease lease, RecoveryIndex index, PayloadApplyRoots? payloadRoots)
+    {
+        lease.VerifyHeld(instance);
+        try
+        {
+            if (!database.Recovery.RequiresConfirmation) new ActiveRunBackups(instance, lease).ReconcileCompleted();
+            var store = new ConfigurationEditStore(instance, database, contracts);
+            var journals = new OperationRecoveryStore(database);
+            foreach (var (sessionId, subject) in OpenSessions(database))
+            {
+                var session = store.Read(sessionId, subject)!;
+                if (!session.IsDraft && session.Phase != ConfigurationEditPhase.Prepared && !IsBindingProfile(session) ||
+                    session.Resources.Any(resource =>
+                    journals.FindJournal(resource.JournalId) is not { Phase: JournalPhase.Committed })) continue;
+                var cancel = new ConfigurationEditCancel(sessionId, session.Revision);
+                store.Cancel(ConfigurationEditStore.CancelIdentity(Guid.NewGuid(), subject, cancel), cancel, DateTimeOffset.UtcNow);
+            }
+            ConfigurationRecoveryHolds.Publish(database, index, payloadRoots);
+        }
+        catch { index.BlockUnknown("configuration_edit_reconciliation_required"); throw; }
+    }
+
+    private static IReadOnlyList<(Guid Id, string Subject)> OpenSessions(NexusStateDatabase database)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT s.session_id,o.subject_id FROM main.configuration_edit_sessions s JOIN main.operations o ON o.operation_id=s.session_id WHERE s.phase IN (0,1) LIMIT 4097;";
+        var sessions = new List<(Guid, string)>();
+        using var row = command.ExecuteReader();
+        while (row.Read()) sessions.Add((Guid.Parse(row.GetString(0)), row.GetString(1)));
+        if (sessions.Count > 4096) throw new IOException("configuration_edit_inventory_limit");
+        return sessions;
+    }
+}

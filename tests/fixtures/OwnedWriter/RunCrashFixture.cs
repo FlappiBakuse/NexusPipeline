@@ -2,7 +2,6 @@ using NexusPipeline.StorageTests;
 using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
@@ -25,7 +24,7 @@ internal static class RunCrashFixture
             var runtime = input.GetProperty("runtimeRoot").GetString()!; OwnedFixtureEvidence.RequirePath(runtime);
             var nativeReport = input.GetProperty("nativeReport").GetString()!; OwnedFixtureEvidence.RequirePath(nativeReport);
             var point = input.GetProperty("point").GetString()!;
-            if (point is not ("sealed" or "restored" or "no-job" or "intent-synced" or "intent-ahead" or "intent-fulfilled"))
+            if (point is not ("sealed" or "restored" or "no-job"))
                 throw new IOException("fixture_run_point_invalid");
             var request = input.GetProperty("request").Deserialize<ConfigurationRunRequest>()!;
             foreach (var resource in request.Resources) OwnedFixtureEvidence.RequirePath(resource.Target.TargetPath);
@@ -53,12 +52,6 @@ internal static class RunCrashFixture
             new RunAttemptAcceptance(instance, new(), database, null).Accept(new(owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
             var store = new ConfigurationRunStore(instance, database, new()); var parentId = Guid.Parse(parent.JournalId);
             var session = store.Begin(ConfigurationRunStore.BeginIdentity(sessionId, subject, parentId, stepId, prepared), parentId, stepId, prepared, DateTimeOffset.UtcNow);
-            if (point.StartsWith("intent-", StringComparison.Ordinal))
-            {
-                prepared.Dispose(); root.Dispose();
-                return await PrepareIntentAsync(instance, database, lease, resources, index, store, session, subject, point, report, children,
-                    input.GetProperty("completionOperationId").GetGuid());
-            }
             if (point == "no-job") return await PauseAsync(report, point, session, children, 0, 0);
             return await ExecuteAsync(instance, database, lease, store, session, subject, point, nativeReport, report, children, prepared);
         }
@@ -69,66 +62,12 @@ internal static class RunCrashFixture
         }
     }
 
-    private static async Task<int> PrepareIntentAsync(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex index, ConfigurationRunStore store, ConfigurationRunStatus session,
-        string subject, string point, string report, BlobReference[] children, Guid operationId)
-    {
-        var registry = new OperationRecoveryStore(database);
-        var parent = registry.ReadSnapshot().Journals.Single(item => item.JournalId == session.ParentJournalId);
-        new JournalEffectGate(database).SealUnentered(parent, 1);
-        var exchange = new ConfigurationEditExchange(instance, database, new(), null);
-        foreach (var resource in session.Resources)
-            if (exchange.Restore(resource.JournalId) != ConfigurationRecoveryResult.NotExecuted)
-                throw new IOException("fixture_run_no_job_restoration_failed");
-        new RecoveryCoordinator(registry, new OperationStateRecoveryEvidence(instance, new(instance, new()), null), index, null).VerifyAndPublish();
-        ConfigurationRecoveryHolds.Publish(database, index, null);
-        var completion = new RunCompletionService(instance, database, new(), lease, resources, index, null);
-        if (point == "intent-fulfilled")
-        {
-            var result = completion.CompleteInterrupted(operationId, subject, session.SessionId);
-            if (!result.IsNew || result.Session.Phase != ConfigurationRunPhase.Interrupted)
-                throw new IOException("fixture_run_completion_failed");
-        }
-        else
-        {
-            Execute(database, point == "intent-ahead" ? "CREATE TRIGGER main.fixture_intent_failure BEFORE UPDATE ON operation_journals " +
-                $"WHEN OLD.journal_id='{session.ParentJournalId:D}' BEGIN SELECT RAISE(ABORT,'fixture_intent_failure'); END;" :
-                "CREATE TRIGGER main.fixture_intent_failure BEFORE INSERT ON configuration_run_sync_items BEGIN SELECT RAISE(ABORT,'fixture_intent_failure'); END;");
-            try
-            {
-                try
-                {
-                    completion.CompleteInterrupted(operationId, subject, session.SessionId);
-                    throw new IOException("fixture_run_intent_failure_not_observed");
-                }
-                catch (SqliteException error) when (error.Message.Contains("fixture_intent_failure", StringComparison.Ordinal)) { }
-            }
-            finally { Execute(database, "DROP TRIGGER " + (point == "intent-ahead" ? "main" : "configuration") + ".fixture_intent_failure;"); }
-        }
-        var physical = new OperationStateStore(instance, new()).Read(session.ParentJournalId);
-        var sqlParent = registry.ReadSnapshot().Journals.Single(item => item.JournalId == session.ParentJournalId);
-        session = store.Read(session.SessionId, subject)!;
-        if (physical.Revision != 2 || sqlParent.Revision != (point == "intent-ahead" ? 1 : 2) ||
-            session.IsWriterAdmissionClosed != true || session.ClosedElapsedMilliseconds != 0)
-            throw new IOException("fixture_run_intent_boundary_unbound");
-        OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", point, processId = Environment.ProcessId,
-            sessionId = session.SessionId, completionOperationId = operationId, physicalParentRevision = physical.Revision,
-            sqlParentRevision = sqlParent.Revision, fulfilled = session.CompletionOperationId.HasValue, children });
-        await Task.Delay(Timeout.InfiniteTimeSpan); return 0;
-    }
-
-    private static void Execute(NexusStateDatabase database, string sql)
-    {
-        using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = database.DatabasePath, Pooling = false }.ToString());
-        connection.Open(); using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
-    }
-
     private static async Task<int> ExecuteAsync(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ConfigurationRunStore store,
         ConfigurationRunStatus session, string subject, string point, string nativeReport, string report, BlobReference[] children,
         PreparedConfigurationRun prepared)
     {
         using var writer = new RunWriterProcess(instance, database, new(), lease, session.SessionId, subject);
-        var exchange = new ConfigurationEditExchange(instance, database, new(), null);
+        var exchange = new ConfigurationEditExchange(instance, database, new());
         var backups = new ActiveRunBackups(instance, lease);
         prepared.Use(plans => { backups.Preserve(prepared.RunId, plans); return true; });
         foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);

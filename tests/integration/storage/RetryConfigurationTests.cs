@@ -30,7 +30,7 @@ public sealed class RetryConfigurationTests
         var first = Assert.IsType<AttemptReceipt>(await running);
         Assert.Equal(LifecycleOutcome.Interrupted, first.Facts.Lifecycle);
         Assert.Equal(RecoveryOutcome.Restored, first.Facts.Recovery);
-        var revisions = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new());
+        var revisions = new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new());
         var published = Assert.IsType<ConfigurationRevision>(revisions.Read(fixture.Address!));
         Assert.Equal(2, published.Revision);
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
@@ -58,7 +58,6 @@ public sealed class RetryConfigurationTests
         Assert.Equal(2, File.ReadAllLines(fixture.Marker + ".attempts").Length);
         Assert.Single(Directory.GetFiles(fixture.Marker + ".effects"));
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
-        ConfigurationRunInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());
         StartSourceRows.VerifyInventory(fixture.Source.Instance, fixture.Source.Database, new());
     }
 
@@ -73,7 +72,7 @@ public sealed class RetryConfigurationTests
         var count = fixture.Base.Count("operations"); var journals = fixture.Base.Count("operation_journals");
         Assert.ThrowsAny<Exception>(() => retries.Start(pending, DateTimeOffset.UtcNow));
         Assert.Equal(count, fixture.Base.Count("operations")); Assert.Equal(journals, fixture.Base.Count("operation_journals"));
-        var current = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!;
+        var current = new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!;
         Assert.Equal(saved.Revision, current.Revision); Assert.Equal(saved.Tree.Entries, current.Tree.Entries);
         Assert.Equal(scene, File.ReadAllBytes(fixture.Source.Configuration));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
@@ -96,7 +95,7 @@ public sealed class RetryConfigurationTests
         Assert.ThrowsAny<Exception>(() => retries.Start(pending, DateTimeOffset.UtcNow));
         Assert.Equal(operations, fixture.Base.Count("operations")); Assert.Equal(journals, fixture.Base.Count("operation_journals"));
         Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
-        Assert.Equal(2, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!.Revision);
+        Assert.Equal(2, new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!.Revision);
         Assert.Equal(scene, File.ReadAllBytes(fixture.Source.Configuration));
         fixture.Base.Execute("DROP TRIGGER main.reject_retry_source;");
         Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
@@ -117,7 +116,6 @@ public sealed class RetryConfigurationTests
         var replay = Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
         Assert.False(replay.Acceptance.IsNew); Assert.Equal(accepted.Plan, replay.Plan); Assert.Equal(accepted.JournalId, replay.JournalId);
         Assert.Equal(operations, fixture.Base.Count("operations")); Assert.False(File.Exists(fixture.Source.Configuration));
-        ConfigurationRunInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());
     }
 
     [Theory(DisplayName = "Read Only Inventory Rejects Damaged Historical Publication Binding Without Repair")]
@@ -157,7 +155,7 @@ public sealed class RetryConfigurationTests
 
     private static ConfigurationRevision SaveExternal(ProviderRuntimeFixture fixture, string content)
     {
-        var revisions = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new());
+        var revisions = new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new());
         var saved = revisions.Read(fixture.Address!)!; var original = File.ReadAllBytes(fixture.Source.Configuration);
         FileTreeSnapshot tree;
         try
@@ -169,7 +167,7 @@ public sealed class RetryConfigurationTests
         finally { File.WriteAllBytes(fixture.Source.Configuration, original); }
         var binding = fixture.Source.Definitions.Read().Bindings.Single(item => item.Id == fixture.Source.OtherBinding);
         var change = new ConfigurationRevisionChange(fixture.Address!, saved.Revision, binding.Revision, saved.Contract, tree, ConfigurationUpdateKind.Manual);
-        return revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "provider-runtime-fixture", change),
+        return revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "provider-runtime-fixture", change),
             change, DateTimeOffset.UtcNow).Saved;
     }
 

@@ -21,7 +21,7 @@ public sealed class ConfigurationSessionFactory(RuntimeInstance instance, NexusS
         var runs = new ConfigurationRunStore(instance, database, contracts);
         var identity = ConfigurationRunStore.BeginIdentity(sessionId, subject, parentJournalId, stepId, prepared);
         var session = runs.Begin(identity, parentJournalId, stepId, prepared, DateTimeOffset.UtcNow);
-        var exchange = new ConfigurationEditExchange(instance, database, contracts, null);
+        var exchange = new ConfigurationEditExchange(instance, database, contracts);
         foreach (var resource in session.Resources) exchange.Materialize(resource.JournalId);
     }
 
@@ -34,7 +34,7 @@ public sealed class ConfigurationSessionFactory(RuntimeInstance instance, NexusS
     {
         var session = new ConfigurationRunStore(instance, database, contracts).Read(sessionId, subject)
             ?? throw new IOException("configuration_run_missing");
-        var exchange = new ConfigurationEditExchange(instance, database, contracts, null);
+        var exchange = new ConfigurationEditExchange(instance, database, contracts);
         var backups = new ActiveRunBackups(instance, lease);
         foreach (var resource in session.Resources)
             if (cancellationAccepted)

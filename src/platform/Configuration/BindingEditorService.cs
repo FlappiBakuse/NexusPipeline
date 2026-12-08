@@ -25,9 +25,9 @@ public sealed record BindingEditorOpen(ConfigurationEditStatus? Session, IReadOn
 
 [SupportedOSPlatform("windows")]
 internal sealed class BindingEditorService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-    ResourceLeaseManager resources, ConfigurationEditController controller, NativeEditorService native, ScriptSourceService sources)
+    ResourceLeaseManager resources, NativeConfigEditorSession controller, ScriptSourceService sources)
 {
-    private readonly ConfigurationRevisionStore _revisions = new(instance, database, contracts);
+    private readonly ProfileSnapshotService.Revisions _revisions = new(instance, database, contracts);
 
     internal BindingEditorOpen? ReadOpen(string subject, BindingEditorSelection selection)
     {
@@ -71,7 +71,7 @@ internal sealed class BindingEditorService(RuntimeInstance instance, NexusStateD
             selection.Draft ?? throw new ConfigurationException("configuration_draft_missing")) : null;
         var root = catalog.Roots.Single(item => item.Id == script.RootId);
         if (script.Kind == AutomationKind.Generic)
-            return new(await native.BeginBindingAsync(subject, selection, catalog, binding, script, digest, prior), [], null, false);
+            return new(await controller.BeginBindingAsync(subject, selection, catalog, binding, script, digest, prior), [], null, false);
         if (prior is not null)
         {
             var source = prior.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId);
@@ -101,7 +101,7 @@ internal sealed class BindingEditorService(RuntimeInstance instance, NexusStateD
             binding.Source, binding.Source is not null || candidate is null ? saved : saved.Where(item => candidate.Resources.Any(resource =>
                 resource.Path.Equals(item.Key, StringComparison.OrdinalIgnoreCase))).ToDictionary(StringComparer.OrdinalIgnoreCase),
             scopes, sources, baseline, instance, contracts, controller);
-        var command = NativeEditorService.Command(root, editor.Executable, editor.Arguments.ToImmutableArray(),
+        var command = NativeConfigEditorSession.EditorCommand(root, editor.Executable, editor.Arguments.ToImmutableArray(),
             editor.ExclusiveProgram, exclusiveInUserSession);
         current(); cancellation.ThrowIfCancellationRequested();
         var status = await controller.BeginBindingAsync(selection.SessionId, subject,
@@ -154,10 +154,10 @@ internal sealed class BindingEditorService(RuntimeInstance instance, NexusStateD
     private static ImmutableArray<ConfigurationTarget> Targets(AutomationBinding binding, AutomationScript script,
         AutomationRoot root, ScriptSourceEditor editor)
     {
-        var executable = NativeEditorService.Resolve(root, editor.Executable);
+        var executable = NativeConfigEditorSession.ResolveEditorPath(root, editor.Executable);
         var paths = editor.Scopes.Select(path =>
         {
-            var target = NativeEditorService.Resolve(root, path);
+            var target = NativeConfigEditorSession.ResolveEditorPath(root, path);
             while (!Directory.Exists(Path.GetDirectoryName(target)!)) target = Path.GetDirectoryName(target)!;
             if (target.Equals(root.Path, StringComparison.OrdinalIgnoreCase) ||
                 BindingEditorTrees.Within(target.Replace('\\', '/'), executable.Replace('\\', '/')))

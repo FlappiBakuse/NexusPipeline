@@ -73,7 +73,7 @@ internal sealed class ScopedConfigurationRecovery(RuntimeInstance instance, Nexu
         {
             var child = registry.ReadJournal(childId);
             var reference = references.SingleOrDefault(item => item.RelativePath == child.PlanPath && item.Sha256 == child.PlanDigest);
-            var slot = ConfigurationRevisionService.ResourceKey(address);
+            var slot = ProfileSnapshotService.Revisions.ResourceKey(address);
             if (reference is null || child.Kind != JournalKind.ConfigExchange || !child.ResourceKeys.Contains(slot, StringComparer.Ordinal) ||
                 !parent.ResourceKeys.Contains(slot, StringComparer.Ordinal)) return null;
             var plan = plans.ReadStructure(reference, out var input);

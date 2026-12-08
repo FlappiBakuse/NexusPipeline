@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Configuration;
 namespace NexusPipeline.Host.Control.Configuration;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ConfigurationValueUseCases(ValueService values)
+internal sealed class ConfigurationValueUseCases(ConfigurationValueService values)
 {
     internal object Read(AuthenticatedControlRequest request, Guid bindingId)
     { request.Require(ControlCapability.ConfigurationRead); return new { bindingId, resources = values.Read(bindingId) }; }
@@ -27,28 +27,26 @@ internal sealed class ConfigurationValueUseCases(ValueService values)
         string relativePath, string sourceSha256, string syntax)
     {
         request.Require(ControlCapability.ConfigurationRead);
-        var parsedSyntax = syntax switch
-        {
-            "json" => ConfigurationSyntax.Json, "jsonWithComments" => ConfigurationSyntax.JsonWithComments,
-            "yaml" => ConfigurationSyntax.Yaml, _ => throw new ControlRequestException(400, "configuration_value_request_invalid")
-        };
-        return values.ReadDocument(bindingId, resourceId, revision, relativePath, sourceSha256, parsedSyntax);
+        return values.ReadDocument(bindingId, resourceId, revision, relativePath, sourceSha256, ParseSyntax(syntax));
     }
     internal object Execute(AuthenticatedControlRequest request, Guid bindingId, string action, JsonElement body)
     {
         request.Require(ControlCapability.ConfigurationEdit);
-        var syntax = body.GetProperty("syntax").GetString() switch
-        {
-            "json" => ConfigurationSyntax.Json, "jsonWithComments" => ConfigurationSyntax.JsonWithComments,
-            "yaml" => ConfigurationSyntax.Yaml, _ => throw new ControlRequestException(400, "configuration_value_request_invalid")
-        };
+        var syntax = ParseSyntax(body.GetProperty("syntax").GetString());
         // The request schema validates the embedded config-patch contract by reference.
-        var patch = body.GetProperty("patch");
+        var patch = ConfigurationPatchReader.DecodeValidated(body.GetProperty("patch"));
         var revision = body.GetProperty("expectedBindingRevision").GetInt64();
         var path = body.GetProperty("relativePath").GetString()!;
-        if (action == "preview") return values.PreviewValidated(request.SubjectId, bindingId, revision, path, syntax, patch);
+        if (action == "preview") return values.Preview(request.SubjectId, bindingId, revision, path, syntax, patch);
         if (action != "apply") throw new ControlRequestException(404, "control_not_found");
-        var result = values.ApplyValidated(request.SubjectId, bindingId, revision, path, syntax, patch, DateTimeOffset.UtcNow);
+        var result = values.Apply(request.SubjectId, bindingId, revision, path, syntax, patch, DateTimeOffset.UtcNow);
         return new { result.OperationId, bindingId, result.Saved.Address.ResourceId, result.Saved.Revision, result.IsNew, result.HasChanges };
     }
+
+    private static ConfigurationSyntax ParseSyntax(string? syntax) => syntax switch
+    {
+        "json" => ConfigurationSyntax.Json, "jsonWithComments" => ConfigurationSyntax.JsonWithComments,
+        "yaml" => ConfigurationSyntax.Yaml, "ini" => ConfigurationSyntax.Ini,
+        _ => throw new ControlRequestException(400, "configuration_value_request_invalid")
+    };
 }

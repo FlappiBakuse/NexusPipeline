@@ -46,7 +46,7 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, NexusStateD
             using var command = connection.CreateCommand(); command.Transaction = transaction;
             command.CommandText = "UPDATE main.configuration_run_sessions SET writer_gate=1,closed_elapsed_milliseconds=$elapsed WHERE session_id=$operation AND phase IN (0,1) " +
                 "AND (entered_running=1 OR $elapsed=0) AND ((writer_gate=0 AND closed_elapsed_milliseconds IS NULL) OR (writer_gate=1 AND closed_elapsed_milliseconds=$elapsed)) " +
-                "AND $elapsed>=COALESCE((SELECT MAX(elapsed_milliseconds) FROM main.configuration_run_syncs WHERE session_id=$operation),0) " +
+                "AND $elapsed>=COALESCE(json_extract(initial_sync_json,'$.elapsedMilliseconds'),0) " +
                 (requireNoJobs ? "AND phase=0 AND entered_running=0 AND sync_ordinal=0 AND $elapsed=0 " +
                     "AND EXISTS(SELECT 1 FROM main.configuration_run_resources WHERE session_id=$operation) " +
                     "AND NOT EXISTS(SELECT 1 FROM main.configuration_run_resources r LEFT JOIN main.operation_journals j ON j.journal_id=r.journal_id " +
@@ -97,7 +97,7 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, NexusStateD
                 "WHERE session_id=$session AND owner_operation_id=$owner AND parent_journal_id=$parent AND step_id=$step AND revision=$revision AND phase IN (0,1) " +
                 "AND ((writer_gate=0 AND closed_elapsed_milliseconds IS NULL) OR " +
                 "(writer_gate=1 AND closed_elapsed_milliseconds=$elapsed)) " +
-                "AND primary_job_name IS $primary AND $elapsed>=COALESCE((SELECT MAX(elapsed_milliseconds) FROM main.configuration_run_syncs WHERE session_id=$session),0);";
+                "AND primary_job_name IS $primary AND $elapsed>=COALESCE(json_extract(initial_sync_json,'$.elapsedMilliseconds'),0);";
             command.Parameters.AddWithValue("$primary", (object?)primaryName ?? DBNull.Value);
             command.Parameters.AddWithValue("$elapsed", elapsed);
             command.Parameters.AddWithValue("$owner", session.OwnerOperationId.ToString("D")); command.Parameters.AddWithValue("$parent", session.ParentJournalId.ToString("D"));

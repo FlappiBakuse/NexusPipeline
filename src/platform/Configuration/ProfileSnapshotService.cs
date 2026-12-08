@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Configuration;
 
-internal sealed class ProfileSnapshotService(RuntimeInstance instance)
+public sealed partial class ProfileSnapshotService(RuntimeInstance instance)
 {
     private const int MaximumManifestBytes = 8 * 1024 * 1024;
     private readonly RuntimeLayout _layout = new(instance);
@@ -44,7 +44,7 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
 
         lock (_gate)
         {
-            var prior = Read(connection, transaction, revision.Address);
+            var prior = Read(connection, transaction, revision.Address, revision.Revision - 1);
             if (prior is not null) Apply(prior);
             var fileName = upstream is null ? prior?.FileName : Path.GetFileName(upstream.RelativePath);
             if (fileName is null) return;
@@ -79,7 +79,7 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
         lock (_gate)
         {
             using var command = DatabaseConnections.Command(connection, transaction,
-                "SELECT resource_id FROM main.config_profiles WHERE binding_id=$0 AND fingerprint IS NOT NULL;", bindingId.ToString("D"));
+            "SELECT resource_id FROM main.config_profiles WHERE binding_id=$0 AND is_current=1 AND fingerprint IS NOT NULL;", bindingId.ToString("D"));
             var resources = new List<string>();
             using (var rows = command.ExecuteReader()) while (rows.Read()) resources.Add(rows.GetString(0));
             foreach (var resource in resources)
@@ -106,8 +106,8 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
     internal void VerifyCurrentFingerprints(SqliteConnection connection, SqliteTransaction transaction)
     {
         using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT relative_path,user_id,script_id,resource_id,fingerprint
-            FROM main.config_profiles WHERE fingerprint IS NOT NULL;
+            SELECT relative_path,user_id,automation_id,resource_id,fingerprint
+            FROM main.config_profiles WHERE is_current=1 AND fingerprint IS NOT NULL;
             """);
         using var rows = command.ExecuteReader();
         while (rows.Read())
@@ -195,7 +195,10 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
         foreach (var item in retired)
         {
             using var remove = DatabaseConnections.Command(connection, cleanup,
-                "DELETE FROM main.config_profiles WHERE publication_id=$0 AND fingerprint IS NULL;", item.Id.ToString("D"));
+                """
+                UPDATE main.config_profiles SET publication_id=NULL,relative_path=NULL,upstream_filename=NULL,
+                    previous_fingerprint=NULL,tree_json=NULL,version_json=NULL WHERE publication_id=$0 AND fingerprint IS NULL;
+                """, item.Id.ToString("D"));
             remove.ExecuteNonQuery();
         }
         cleanup.Commit();
@@ -208,18 +211,18 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             using var query = DatabaseConnections.Command(connection, transaction,
-                "SELECT binding_id,resource_id,publication_id,fingerprint IS NULL FROM config_profiles;");
-            var unresolved = new List<ConfigurationAddress>();
+                "SELECT binding_id,resource_id,revision,publication_id,fingerprint IS NULL FROM config_profiles WHERE publication_id IS NOT NULL;");
+            var unresolved = new List<(ConfigurationAddress Address, long Revision)>();
             using (var rows = query.ExecuteReader())
                 while (rows.Read())
                 {
                     var address = new ConfigurationAddress(Guid.Parse(rows.GetString(0)), rows.GetString(1));
                     known.Add(address);
-                    if (rows.GetBoolean(3) || Directory.Exists(StageDirectory(Guid.Parse(rows.GetString(2)))))
-                        unresolved.Add(address);
+                    if (rows.GetBoolean(4) || Directory.Exists(StageDirectory(Guid.Parse(rows.GetString(3)))))
+                        unresolved.Add((address, rows.GetInt64(2)));
                 }
-            foreach (var address in unresolved)
-                try { Apply(Read(connection, transaction, address)!); }
+            foreach (var (address, revision) in unresolved)
+                try { Apply(Read(connection, transaction, address, revision)!); }
                 catch (Exception error) when (IsProfileFailure(error)) { failed(address.ResourceId, error.Message); }
             transaction.Commit();
         }
@@ -252,7 +255,6 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
                 database.Write((connection, transaction) =>
                 {
                     ConfigurationRevisionRows.Insert(connection, transaction, revision, codec.Write(item.Tree));
-                    ConfigurationRevisionRows.AttachAssets(connection, transaction, revision);
                     WriteRow(connection, transaction, item);
                     return 0;
                 }, durable: true);
@@ -328,24 +330,28 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
 
     private static void WriteRow(SqliteConnection connection, SqliteTransaction transaction, Publication item)
     {
-        using var command = DatabaseConnections.Command(connection, transaction, """
-            INSERT INTO main.config_profiles VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-            ON CONFLICT(binding_id,resource_id) DO UPDATE SET fingerprint=excluded.fingerprint,
-                previous_fingerprint=excluded.previous_fingerprint,publication_id=excluded.publication_id,
-                upstream_filename=excluded.upstream_filename,tree_json=excluded.tree_json,version_json=excluded.version_json;
-            """, item.Address.BindingId.ToString("D"), item.Address.ResourceId, item.UserId.ToString("D"), item.ScriptId.ToString("D"),
-            item.RelativePath, item.FileName, (object?)item.Fingerprint ?? DBNull.Value, (object?)item.PreviousFingerprint ?? DBNull.Value,
-            item.Id.ToString("D"), JsonSerializer.Serialize(item.Content, RuntimeDocumentFile.Json),
-            JsonSerializer.Serialize(item.Version, RuntimeDocumentFile.Json));
-        command.ExecuteNonQuery();
+        DatabaseConnections.Execute(connection, transaction, """
+            UPDATE main.config_profiles SET publication_id=NULL,relative_path=NULL,upstream_filename=NULL,
+                fingerprint=NULL,previous_fingerprint=NULL,tree_json=NULL,version_json=NULL
+            WHERE binding_id=$0 AND resource_id=$1 AND is_current=0 AND publication_id IS NOT NULL;
+            """, item.Address.BindingId, item.Address.ResourceId);
+        if (DatabaseConnections.Execute(connection, transaction, """
+            UPDATE main.config_profiles SET relative_path=$0,upstream_filename=$1,fingerprint=$2,previous_fingerprint=$3,publication_id=$4,
+                tree_json=$5,version_json=$6
+            WHERE binding_id=$7 AND resource_id=$8 AND revision=$9 AND user_id=$10 AND automation_id=$11 AND is_current=1;
+            """, item.RelativePath, item.FileName, item.Fingerprint, item.PreviousFingerprint, item.Id,
+            JsonSerializer.Serialize(item.Content, RuntimeDocumentFile.Json), JsonSerializer.Serialize(item.Version, RuntimeDocumentFile.Json),
+            item.Address.BindingId, item.Address.ResourceId, item.Version.Revision, item.UserId, item.ScriptId) != 1)
+            throw new IOException("configuration_profile_owner_changed");
     }
 
-    private static Publication? Read(SqliteConnection connection, SqliteTransaction transaction, ConfigurationAddress address)
+    private static Publication? Read(SqliteConnection connection, SqliteTransaction transaction, ConfigurationAddress address, long? revision = null)
     {
         using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT user_id,script_id,relative_path,upstream_filename,fingerprint,previous_fingerprint,publication_id,tree_json,version_json
-            FROM main.config_profiles WHERE binding_id=$0 AND resource_id=$1;
-            """, address.BindingId.ToString("D"), address.ResourceId);
+            SELECT user_id,automation_id,relative_path,upstream_filename,fingerprint,previous_fingerprint,publication_id,tree_json,version_json
+            FROM main.config_profiles WHERE binding_id=$0 AND resource_id=$1 AND publication_id IS NOT NULL
+                AND (revision=$2 OR $2 IS NULL AND is_current=1);
+            """, address.BindingId.ToString("D"), address.ResourceId, (object?)revision ?? DBNull.Value);
         using var row = command.ExecuteReader();
         if (!row.Read()) return null;
         return new(address, Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)), row.GetString(2), row.GetString(3),
@@ -360,7 +366,7 @@ internal sealed class ProfileSnapshotService(RuntimeInstance instance)
         AutomationUser user, AutomationScript script)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT user_id,script_id,relative_path FROM main.config_profiles WHERE fingerprint IS NOT NULL;");
+            "SELECT user_id,automation_id,relative_path FROM main.config_profiles WHERE is_current=1 AND fingerprint IS NOT NULL;");
         using var rows = command.ExecuteReader();
         var userName = RuntimeFileNames.ProfileDirectory(user.Name, user.Id);
         var scriptName = RuntimeFileNames.ProfileDirectory(script.Name, script.Id);

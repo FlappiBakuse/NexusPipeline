@@ -88,8 +88,8 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
                 var contract = invalidContract ? GenericConfigurationPolicy.Contract(path) :
                     ProviderConfigurationPolicy.Contract("provider-fixture", "main", new("provider-main", 0, 1));
                 var change = new ConfigurationRevisionChange(Address, 0, binding.Revision, contract, tree, ConfigurationUpdateKind.Manual);
-                new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(
-                    ConfigurationRevisionStore.Identity(Guid.NewGuid(), "provider-runtime-fixture", change), change, DateTimeOffset.UtcNow);
+                new ProfileSnapshotService.Revisions(Source.Instance, Source.Database, new()).Commit(
+                    ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "provider-runtime-fixture", change), change, DateTimeOffset.UtcNow);
             }
             finally { File.WriteAllBytes(Source.Configuration, originalConfiguration); }
         }

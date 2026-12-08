@@ -153,7 +153,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
         if (value.Draft is not null) return;
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        new ConfigurationRevisionStore(_instance, _database, _contracts).RequireReadSet(connection, transaction, value.ReadSet);
+        new ProfileSnapshotService.Revisions(_instance, _database, _contracts).RequireReadSet(connection, transaction, value.ReadSet);
     }
 
     private async Task SweepAsync()

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace NexusPipeline.Core.Configuration;
 
-public enum ConfigurationSyntax { Opaque, Json, JsonWithComments, Yaml }
+public enum ConfigurationSyntax { Opaque, Json, JsonWithComments, Yaml, Ini }
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(ConfigurationProperty), "property")]
 [JsonDerivedType(typeof(ConfigurationIndex), "index")]

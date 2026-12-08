@@ -139,7 +139,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         if (script.AdapterResources.IsEmpty || script.ExtensionId is null) throw new IOException("execution_adapter_declaration_required");
         var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(script.ExtensionId)
             ?? throw new IOException("execution_extension_adapter_unavailable");
-        var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
+        var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
         var selection = new AdapterSelection(actualRoot?.OperationId ?? Guid.NewGuid(), item.Binding.Id, item.Binding.Revision,
             script.ExtensionId, installed.Metadata.Revision, script.AdapterResources.OrderBy(resource => resource.DeclarationIndex)
                 .Select(resource => new AdapterResourceSelection(resource.ResourceId,
@@ -201,8 +201,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         using var source = new ResolvedAdapterSelection(_instance, _database, _lease, _resources, _contracts, _roots, selection, root, requireCaller, null);
         using var prepared = await PrepareRepairAsync(serverSubject, source, candidateIndex, expectedProposalDigest, cancellationToken).ConfigureAwait(false);
         source.RequireCurrent();
-        return prepared.Use((_, _, candidate) => new AdapterRepairPreview(source.Stamp, candidateIndex, expectedProposalDigest,
-            Convert.ToHexStringLower(SHA256.HashData(candidate.Span)), prepared.SizeBytes, prepared.HasChanges));
+        return new(source.Stamp, candidateIndex, expectedProposalDigest, prepared.Digest, prepared.Bytes.Length, prepared.HasChanges);
     }
 
     public async ValueTask<ConfigurationSaveResult> ApplyRepairAsync(string serverSubject, AdapterSelection selection,
@@ -211,18 +210,19 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         requireCaller?.Invoke();
         selection = RepairSelection(serverSubject, selection, candidateIndex, expectedProposalDigest);
         using var root = RepairRoot(selection);
-        var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
+        var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
         var replay = revisions.LookupSource(selection.OperationId, serverSubject,
             selection.Resources.Select(resource => new ConfigurationAddress(selection.BindingId, resource.ResourceId)).ToArray(),
             RepairDigest(selection, candidateIndex, expectedProposalDigest));
         if (replay is not null) return replay;
         using var source = new ResolvedAdapterSelection(_instance, _database, _lease, _resources, _contracts, _roots, selection, root, requireCaller, null);
         using var prepared = await PrepareRepairAsync(serverSubject, source, candidateIndex, expectedProposalDigest, cancellationToken).ConfigureAwait(false);
-        return new ConfigurationPatchService(_instance, _database, _contracts, _lease, _resources)
-            .CommitOwned(prepared, root, source.RequireCurrent, acceptedAt, cancellationToken);
+        using var held = root.Borrow(_resources, prepared.Operation.OperationId, ProfileSnapshotService.Revisions.Claims(prepared.Change.Address));
+        source.RequireCurrent();
+        return revisions.CommitPatch(prepared, acceptedAt, cancellationToken, source.RequireCurrent);
     }
 
-    private async ValueTask<PreparedConfigurationPatch> PrepareRepairAsync(string subject, ResolvedAdapterSelection source,
+    private async ValueTask<DocumentPatch> PrepareRepairAsync(string subject, ResolvedAdapterSelection source,
         int index, string expected, CancellationToken cancellationToken)
     {
         var response = await PrepareConfigurationAsync(source, cancellationToken).ConfigureAwait(false);
@@ -240,36 +240,28 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         if (patch.Binding.OperationId != source.Selection.OperationId || patch.Binding.Revision != saved.Revision || patch.Binding.SourceSha256 != entry.Sha256)
             throw new IOException("adapter_repair_resource_unbound");
         if (declaration.Syntax == ConfigurationSyntax.Opaque) throw new ConfigurationException("configuration_syntax_unsupported");
-        using (var input = new ConfigurationRevisionStore(_instance, _database, _contracts).OpenSavedFile(saved, entry))
+        using var input = new ProfileSnapshotService.Revisions(_instance, _database, _contracts).OpenSavedFile(saved, entry);
+        var prepared = ConfigurationDocument.PreparePatch(input, saved, entry, source.Selection.ExpectedBindingRevision, subject,
+            declaration.Syntax, declaration.Access, patch, RepairDigest(source.Selection, index, expected));
+        try
         {
-            var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-            try
-            {
-                using var original = new ConfigurationDocument(patch.Binding, declaration.Syntax, declaration.Access, bytes);
-                var candidate = original.Apply(patch);
-                try
-                {
-                    var resources = source.Resources.Select(resource => resource.ResourceId != saved.Address.ResourceId ? resource :
-                        TaskResourceValue.Create(source.Selection.OperationId, resource.ResourceId, saved.Revision,
-                            Convert.ToHexStringLower(SHA256.HashData(candidate)), candidate, declaration.Syntax) with
-                        { RelativePath = resource.RelativePath, SourcePath = resource.SourcePath }).ToArray();
-                    var checkedCandidate = await new AdapterPreparation(_database, _activator, _secrets, _compilation, new(_instance, _contracts))
-                        .ExecuteAsync(source, "discover", cancellationToken, resources).ConfigureAwait(false);
-                    if (Diagnostics(checkedCandidate).Any(item => item.Severity == AdapterDiagnosticSeverity.Blocking &&
-                        (item.ResourceId is null || item.ResourceId == saved.Address.ResourceId)))
-                        throw new IOException("adapter_repair_candidate_blocked");
-                }
-                finally { CryptographicOperations.ZeroMemory(candidate); }
-            }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
+            var resources = source.Resources.Select(resource => resource.ResourceId != saved.Address.ResourceId ? resource :
+                TaskResourceValue.Create(source.Selection.OperationId, resource.ResourceId, saved.Revision,
+                    prepared.Digest, prepared.Bytes, declaration.Syntax) with
+                { RelativePath = resource.RelativePath, SourcePath = resource.SourcePath }).ToArray();
+            var checkedCandidate = await new AdapterPreparation(_database, _activator, _secrets, _compilation, new(_instance, _contracts))
+                .ExecuteAsync(source, "discover", cancellationToken, resources).ConfigureAwait(false);
+            if (Diagnostics(checkedCandidate).Any(item => item.Severity == AdapterDiagnosticSeverity.Blocking &&
+                (item.ResourceId is null || item.ResourceId == saved.Address.ResourceId)))
+                throw new IOException("adapter_repair_candidate_blocked");
+            source.RequireCurrent();
+            return prepared;
         }
-        var exact = patch.Edits.Select(edit => new ConfigurationAccessGrant(edit.Selector, false)).ToImmutableArray();
-        var narrowed = ConfigurationPatchPolicy.Freeze(new ConfigurationDocumentAccess(exact, exact, declaration.Access.Protected));
-        source.RequireCurrent();
-        return new ConfigurationPatchService(_instance, _database, _contracts, _lease, _resources).PreviewAdapter(subject,
-            saved.Address, source.Selection.ExpectedBindingRevision, AdapterConfigurationPolicy.Contract(script, declaration), declaration.RelativePath,
-            declaration.Syntax, narrowed, JsonSerializer.SerializeToUtf8Bytes(response.ConfigPatches![index]),
-            RepairDigest(source.Selection, index, expected));
+        catch
+        {
+            prepared.Dispose();
+            throw;
+        }
     }
 
     private AdapterSelection RepairSelection(string subject, AdapterSelection selection, int index, string digest)
@@ -287,7 +279,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
             new("runtime:payloads", ResourceClaimMode.Reference), new("extension:" + selection.ExtensionId, ResourceClaimMode.Reference)
         };
         claims.AddRange(selection.Resources.Select(resource => new ResourceClaim(
-            ConfigurationRevisionService.ResourceKey(new(selection.BindingId, resource.ResourceId)), ResourceClaimMode.Mutation)));
+            ProfileSnapshotService.Revisions.ResourceKey(new(selection.BindingId, resource.ResourceId)), ResourceClaimMode.Mutation)));
         return _resources.TryAcquire(selection.OperationId, claims).Lease ?? throw new ConfigurationException("configuration_resource_conflict");
     }
     private static string RepairDigest(AdapterSelection selection, int index, string digest) => Digest(BoundedJson.Serialize(new

@@ -104,7 +104,7 @@ public sealed class RunCompletionService
             var modes = JournalResourceClaims.Read(_database, resource.JournalId);
             if (!registry[resource.JournalId].ResourceKeys.ToHashSet(StringComparer.Ordinal).SetEquals(modes.Keys))
                 throw new IOException("configuration_hold_claims_unbound");
-            var key = ConfigurationRevisionService.ResourceKey(resource.Address);
+            var key = ProfileSnapshotService.Revisions.ResourceKey(resource.Address);
             if (!modes.TryGetValue(key, out var mode) || mode != ResourceClaimMode.Mutation)
                 throw new IOException("configuration_hold_claims_unbound");
             claims.Add(new(key, ResourceClaimMode.Mutation));

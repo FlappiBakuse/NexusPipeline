@@ -19,7 +19,7 @@ internal sealed class ProjectConfigMounts : IDisposable
     private readonly SelectedProjectSource _source;
     private readonly InstanceLease _lease;
     private readonly RuntimeInstance _instance;
-    private readonly ConfigurationRevisionStore _revisions;
+    private readonly ProfileSnapshotService.Revisions _revisions;
     private readonly RuntimePayloadStore _blobs;
     private readonly ProjectReadLease _resources;
     private readonly List<IDisposable> _held = [];
@@ -65,7 +65,7 @@ internal sealed class ProjectConfigMounts : IDisposable
         if (Mounts.Any(left => Mounts.Any(right => !ReferenceEquals(left, right) &&
             (left.Path.Equals(right.Path, StringComparison.OrdinalIgnoreCase) || left.Path.StartsWith(right.Path + "/", StringComparison.OrdinalIgnoreCase)))))
             throw new IOException("project_configuration_mount_overlap");
-        var claims = _markers.Select(item => new ResourceClaim(ConfigurationRevisionService.ResourceKey(item.Address), ResourceClaimMode.Reference))
+        var claims = _markers.Select(item => new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(item.Address), ResourceClaimMode.Reference))
             .Append(new("runtime:payloads", ResourceClaimMode.Reference)).Append(new("automation:definitions", ResourceClaimMode.Reference));
         _resources = ProjectReadLease.Acquire(resources, claims, actualRoot);
         try

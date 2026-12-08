@@ -62,7 +62,7 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
         {
             profiles.RetireBinding(connection, transaction, binding.Id);
             using var retire = DatabaseConnections.Command(connection, transaction,
-                "DELETE FROM main.configuration_current WHERE binding_id=$0;", binding.Id.ToString("D"));
+                "UPDATE main.config_profiles SET is_current=0 WHERE binding_id=$0 AND is_current=1;", binding.Id.ToString("D"));
             retire.ExecuteNonQuery();
         }
         if (changes.Count != 0)

@@ -242,7 +242,7 @@ public sealed class ExecutionHooksTests
     private static void AssertSavedStage(ExecutionHooksFixture fixture, long revision, string? stage)
     {
         var path = fixture.Source.Definitions.Read().Scripts.Single(script => script.Id == fixture.Source.ScriptId).ConfigurationPaths.Single();
-        var saved = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new())
+        var saved = new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new())
             .Read(new(fixture.Source.BindingA, GenericConfigurationPolicy.ResourceId(path)))!;
         Assert.Equal(revision, saved.Revision);
         var file = saved.Tree.Entries.Single(entry => entry.Kind == FileObjectKind.File);

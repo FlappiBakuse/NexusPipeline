@@ -7,7 +7,7 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Configuration;
 
-internal sealed record ConfigurationSceneResource(Guid OperationId, Guid JournalId, JournalKind Kind, ConfigurationAddress Address, string PlanPath, string PlanDigest, long? ExpectedRevision);
+internal sealed record ConfigurationSceneResource(Guid OperationId, Guid JournalId, JournalKind Kind, ConfigurationAddress Address, string PlanPath, string PlanDigest);
 
 internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
@@ -24,7 +24,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
             var blobs = new RuntimePayloadStore(instance, contracts);
             var plans = new ConfigurationPlanCodec(instance, blobs);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            var swap = new ConfigurationSwap(scanner, new(scanner, blobs));
+            var swap = new ScriptConfigSwapService(scanner, new(scanner, blobs));
             var journals = new OperationStateStore(instance, contracts);
             foreach (var (stepId, reference) in references)
             {
@@ -40,7 +40,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
                 if (registered.TryGetValue(child.JournalId, out var member))
                 {
                     var resource = new ConfigurationSceneResource(child.OperationId, child.JournalId, child.Kind, run.Source.Address,
-                        reference.RelativePath, reference.Sha256, default);
+                        reference.RelativePath, reference.Sha256);
                     HoldResource(held, member, journals, swap, resource, installed: false, opened: opened);
                     continue;
                 }
@@ -59,8 +59,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
         catch { held.Dispose(); throw; }
     }
 
-    internal IDisposable Hold(IReadOnlyList<ConfigurationSceneResource> resources, bool installed,
-        IReadOnlyDictionary<ConfigurationAddress, FileTreeSnapshot>? candidates)
+    internal IDisposable Hold(IReadOnlyList<ConfigurationSceneResource> resources, bool installed)
     {
         var held = new Held();
         try
@@ -68,35 +67,21 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
             var registry = new OperationRecoveryStore(database);
             var journals = new OperationStateStore(instance, contracts);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            var swap = new ConfigurationSwap(scanner, new(scanner, new(instance, contracts)));
+            var swap = new ScriptConfigSwapService(scanner, new(scanner, new(instance, contracts)));
             foreach (var resource in resources)
-            {
-                var binding = HoldResource(held, registry.FindJournal(resource.JournalId), journals, swap, resource, installed, null);
-                if (candidates is null) continue;
-                var candidate = candidates[resource.Address];
-                var expected = binding.Prepared?.Plan.Candidate.Snapshot ?? binding.Plan.Candidate.Snapshot;
-                if (binding.Plan.EditPolicy?.Adapter is { } rule)
-                {
-                    var transformed = AdapterEditHook.Transform(new(instance, contracts), resource.OperationId, resource.Address,
-                        resource.ExpectedRevision ?? throw new IOException("configuration_edit_adapter_revision_missing"), expected, rule, "editCommit");
-                    expected = transformed.Tree;
-                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(transformed.Content);
-                }
-                if (expected.Shape != candidate.Shape || !expected.Entries.SequenceEqual(candidate.Entries))
-                    throw new IOException("configuration_edit_candidate_not_frozen");
-            }
+                HoldResource(held, registry.FindJournal(resource.JournalId), journals, swap, resource, installed, null);
             return held;
         }
         catch { held.Dispose(); throw; }
     }
 
-    private BoundConfigurationJournal HoldResource(Held held, RegisteredJournal? registered, OperationStateStore journals, ConfigurationSwap swap,
+    private void HoldResource(Held held, RegisteredJournal? registered, OperationStateStore journals, ScriptConfigSwapService swap,
         ConfigurationSceneResource resource, bool installed, ConfigurationPlanCodec.OpenedPlan? opened)
     {
         if (registered is null || registered.OperationId != resource.OperationId ||
             registered.Kind != resource.Kind || registered.Kind is not (JournalKind.ConfigEdit or JournalKind.ConfigExchange) ||
             registered.PlanPath != resource.PlanPath || registered.PlanDigest != resource.PlanDigest ||
-            !registered.ResourceKeys.Contains(ConfigurationRevisionService.ResourceKey(resource.Address), StringComparer.Ordinal))
+            !registered.ResourceKeys.Contains(ProfileSnapshotService.Revisions.ResourceKey(resource.Address), StringComparer.Ordinal))
             throw new IOException("configuration_edit_journal_unbound");
         var physical = journals.Read(resource.JournalId, opened);
         if (physical.Phase != registered.Phase || physical.Revision != registered.Revision || physical.PlanDigest != registered.PlanDigest ||
@@ -125,7 +110,6 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
                 throw new IOException("configuration_edit_no_effect_unverified");
             held.Add(TreeReadLease.Acquire(plan.TargetPath, plan.ParentIdentity, plan.Before));
         }
-        return binding;
     }
 
     private sealed class Held : IDisposable

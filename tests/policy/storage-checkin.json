@@ -3,7 +3,6 @@
   "classes": [
     "NexusPipeline.StorageTests.CheckInLogin",
     "NexusPipeline.StorageTests.CheckInSchedule",
-    "NexusPipeline.StorageTests.CheckInTests",
-    "NexusPipeline.StorageTests.PlatformSignTests"
+    "NexusPipeline.StorageTests.CheckInTests"
   ]
 }

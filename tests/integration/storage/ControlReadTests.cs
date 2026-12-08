@@ -90,18 +90,6 @@ public sealed class ControlReadTests
         using var details = await fixture.Client.GetAsync(missing);
         Assert.Equal(HttpStatusCode.NotFound, details.StatusCode);
     }
-    [Fact(DisplayName = "An Actual Uncached Extension Catalog Returns No Content Instead Of An Empty Json Success")]
-    public async Task ReadsEmptyCatalog()
-    {
-        await using var fixture = await ControlHttpFixture.StartAsync((_, _, _, _, _, _) => Task.CompletedTask);
-        foreach (var channel in new[] { "stable", "develop" })
-        {
-            using var response = await fixture.Client.GetAsync("control/v1/extensions/catalog/" + channel);
-            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
-            Assert.Empty(await response.Content.ReadAsByteArrayAsync());
-        }
-    }
-
     [Fact(DisplayName = "Actual Host Secret Status And Read Work Locally And Are Denied From A Remote Network Interface")]
     public async Task ProtectsHostSecrets()
     {

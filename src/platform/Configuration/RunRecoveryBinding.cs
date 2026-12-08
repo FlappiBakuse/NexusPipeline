@@ -64,7 +64,7 @@ internal static class ConfigurationRunBinding
                 plan.Kind != JournalKind.ConfigExchange || plan.OperationId != resource.OperationId || plan.JournalId != resource.JournalId ||
                 !registered.TryGetValue(resource.JournalId, out var journal) || journal.OperationId != resource.OperationId || journal.Kind != plan.Kind ||
                 journal.PlanPath != resource.PlanPath || journal.PlanDigest != resource.PlanDigest ||
-                !journal.ResourceKeys.Contains(ConfigurationRevisionService.ResourceKey(resource.Address), StringComparer.Ordinal))
+                !journal.ResourceKeys.Contains(ProfileSnapshotService.Revisions.ResourceKey(resource.Address), StringComparer.Ordinal))
                 throw new IOException("configuration_run_resource_unbound");
             if (state is null) throw new IOException("configuration_run_resource_unbound");
             evidence.RequireResource(state, plan.TargetPath);

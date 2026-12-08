@@ -129,7 +129,7 @@ public sealed class ExecutionPlanBuilder
                     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                     _emulators.RequireAndroid(item.Script);
                 }
-                var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
+                var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
                 if (item.Script.Kind != AutomationKind.Generic && !OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                 AdapterPlanSource? adapter = null;
                 if (!item.Script.AdapterResources.IsEmpty)
@@ -256,7 +256,7 @@ public sealed class ExecutionPlanBuilder
                 throw new ExecutionSelectionException("execution_catalog_revision_conflict");
             if (new HostSettingsStore(_database).Read().Revision != request.ExpectedSettingsRevision)
                 throw new ExecutionSelectionException("execution_settings_revision_conflict");
-            var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
+            var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
             using var providers = ExecutionProviderPreparation.Acquire(_providers, wire);
             var sourceSlots = wire.ConfigurationSlots.ToDictionary(slot => (slot.StepId, slot.ResourceId));
             foreach (var item in draft.Explanation.Items.Where(item => item.Disposition == ExecutionExplanationDisposition.Runnable))

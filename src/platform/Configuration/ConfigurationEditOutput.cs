@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
@@ -33,7 +32,7 @@ internal static class ConfigurationOutputEvidence
 
 internal sealed class EditOutputCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
-    internal (BlobReference Reference, byte[] Bytes) Encode(PreparedConfigurationExchange source, string sourceDigest, ArchivedFileTree output, BlobReference writerStop,
+    internal byte[] Encode(PreparedConfigurationExchange source, string sourceDigest, ArchivedFileTree output, BlobReference writerStop,
         NexusStateDatabase database, AttemptWriterState? verifiedParent)
     {
         var wire = new ConfigurationEditOutput
@@ -46,33 +45,22 @@ internal sealed class EditOutputCodec(RuntimeInstance instance, ContractReader c
         };
         var bytes = BoundedJson.Serialize(wire, null);
         _ = Decode(bytes, source, sourceDigest, database, verifiedParent);
-        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
-        return (new($"blobs/plans/{digest}.json", bytes.LongLength, digest), bytes);
+        return bytes;
     }
 
     internal PreparedConfigurationExchange Read(BlobReference reference, PreparedConfigurationExchange source, string sourceDigest,
         NexusStateDatabase database, bool verifyContents)
     {
-        var bytes = ReadBytes(database, source.Plan.JournalId, reference);
+        var bytes = ReadBytes(instance, reference);
         var result = Decode(bytes, source, sourceDigest, database, null);
         if (verifyContents) foreach (var content in result.Plan.Candidate.Contents) blobs.Verify(content);
         return result;
     }
 
-    internal static byte[] ReadBytes(NexusStateDatabase database, Guid journalId, BlobReference reference)
+    internal static byte[] ReadBytes(RuntimeInstance instance, BlobReference reference)
     {
         if (!StoredPlanFormat.IsReference(reference)) throw new IOException("configuration_edit_output_reference_invalid");
-        var bytes = HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
-        {
-            using var query = DatabaseConnections.Command(connection, transaction,
-                "SELECT output_json FROM main.configuration_edit_outputs WHERE journal_id=$journal AND digest=$digest;");
-            query.Parameters.AddWithValue("$journal", journalId.ToString("D"));
-            query.Parameters.AddWithValue("$digest", reference.Sha256);
-            return query.ExecuteScalar() as byte[] ?? throw new IOException("configuration_edit_output_missing");
-        }, global::NexusPipeline.Platform.Storage.Sqlite.DatabaseDomain.Runtime);
-        if (reference.SizeBytes != bytes.LongLength || reference.Sha256 != Convert.ToHexStringLower(SHA256.HashData(bytes)))
-            throw new IOException("configuration_edit_output_reference_invalid");
-        return bytes;
+        return new RuntimePayloadRows(instance).Find(reference) ?? throw new IOException("configuration_edit_output_missing");
     }
 
     internal JsonElement Reference(BlobReference reference)

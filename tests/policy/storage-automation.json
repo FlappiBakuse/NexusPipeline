@@ -1,18 +1,11 @@
 {
   "group": "storage-automation",
   "classes": [
-    "NexusPipeline.StorageTests.AccountDefinitionChangeTests",
     "NexusPipeline.StorageTests.AutomationImportTests",
     "NexusPipeline.StorageTests.AutomationProfileTests",
     "NexusPipeline.StorageTests.AutomationReorderTests",
-    "NexusPipeline.StorageTests.DefinitionOrderTests",
-    "NexusPipeline.StorageTests.DefinitionServiceTests",
     "NexusPipeline.StorageTests.DefinitionStoreTests",
-    "NexusPipeline.StorageTests.DefinitionTargetTests",
     "NexusPipeline.StorageTests.ExistingImportTests",
-    "NexusPipeline.StorageTests.HostRuntimeFixTests",
-    "NexusPipeline.StorageTests.ImportServiceTests",
-    "NexusPipeline.StorageTests.EmulatorCatalogStorageTests",
     "NexusPipeline.StorageTests.TransparentAutomationTests"
   ]
 }

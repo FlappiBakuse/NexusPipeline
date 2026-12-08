@@ -27,8 +27,8 @@ public static class AdapterConfigurationPolicy
         return new(resource.DefinitionRevision, digest, null, false);
     }
 
-    public static ConfigurationRevision RequireSaved(AutomationBinding binding, AutomationScript script,
-        AutomationAdapterResource resource, ConfigurationRevisionStore revisions)
+    internal static ConfigurationRevision RequireSaved(AutomationBinding binding, AutomationScript script,
+        AutomationAdapterResource resource, ProfileSnapshotService.Revisions revisions)
     {
         var address = RequireAddress(binding, script, resource);
         return RequireRevision(binding, script, resource, address, revisions.Read(address));

@@ -1,6 +1,5 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Storage.Recovery;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -40,7 +39,6 @@ public static class ConfigurationRecoveryHolds
         }
         if (groups.Count > 4096) throw new IOException("configuration_hold_inventory_limit");
         var holds = new Dictionary<(Guid Owner, string Key), RecoveryResourceHold>();
-        var registered = new Dictionary<Guid, (RegisteredJournal Journal, Dictionary<string, ResourceClaimMode> Claims)>();
         var scoped = projection.Isolations.Where(item => item.CanOrdinaryExit)
             .ToLookup(item => item.JournalId, item => item.ResourceKey);
         foreach (var group in groups)
@@ -52,7 +50,6 @@ public static class ConfigurationRecoveryHolds
             foreach (var journalId in journals)
             {
                 var (journal, claims) = OperationRecoveryStore.ReadWithClaimsInside(connection, transaction, journalId);
-                registered.TryAdd(journalId, (journal, claims));
                 if ((run || claims.Count > 0) && claims.Count != journal.ResourceKeys.Count)
                     throw new IOException("configuration_hold_claims_unbound");
                 foreach (var resource in journal.ResourceKeys)
@@ -66,14 +63,6 @@ public static class ConfigurationRecoveryHolds
                 }
             }
         }
-        if (registered.Count > 0)
-        {
-            var contracts = new ContractReader();
-            var instance = new InstanceRoot(contracts).OpenExisting(database.RuntimeRoot);
-            using var reads = new HistoryReadScope(instance, database, contracts, false);
-            foreach (var (journal, claims) in registered.Values)
-                ConfigurationJournalBinding.RequireResourceClaims(instance, contracts, journal, claims);
-        }
         return holds.Values.ToArray();
     }
 
@@ -82,8 +71,7 @@ public static class ConfigurationRecoveryHolds
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = run ? "SELECT r.journal_id,j.operation_id=r.operation_id FROM main.configuration_run_resources r LEFT JOIN main.operation_journals j " +
             "ON j.journal_id=r.journal_id WHERE r.session_id=$session LIMIT 33;" :
-            "SELECT r.journal_id,j.operation_id=r.session_id FROM main.configuration_edit_resources r LEFT JOIN main.operation_journals j " +
-            "ON j.journal_id=r.journal_id WHERE r.session_id=$session LIMIT 33;";
+            "SELECT journal_id,1 FROM main.operation_journals WHERE operation_id=$session AND operation_kind='configEdit' LIMIT 33;";
         command.Parameters.AddWithValue("$session", session.ToString("D"));
         var result = new List<Guid>(); using var rows = command.ExecuteReader();
         while (rows.Read())

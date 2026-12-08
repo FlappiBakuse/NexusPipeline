@@ -71,7 +71,7 @@ public sealed class ConfigurationRunPreparation
             {
                 VerifySourceAuthority();
                 var blobs = new RuntimePayloadStore(_instance, _contracts);
-                var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
+                var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
                 var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
                 foreach (var resource in request.Resources)
                 {
@@ -191,7 +191,7 @@ public sealed class ConfigurationRunPreparation
     }
 
     private static ImmutableArray<ResourceClaim> Claims(ExecutionPlanStep step, ConfigurationRunRequest request, IEnumerable<ResourceClaim> physical) =>
-        PhysicalResourceAdmission.Merge(physical.Concat(request.Resources.Select(item => new ResourceClaim(ConfigurationRevisionService.ResourceKey(item.Target.Address), ResourceClaimMode.Mutation)))
+        PhysicalResourceAdmission.Merge(physical.Concat(request.Resources.Select(item => new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(item.Target.Address), ResourceClaimMode.Mutation)))
             .Concat([new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new($"configuration:script:{step.ScriptId}", ResourceClaimMode.Mutation)]));
 }

@@ -22,6 +22,28 @@ internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease l
     private sealed record Item(Guid Id, string Target, FileObjectKind Kind, ConfigurationFileFact[] Original);
     private sealed record Backup(Guid Owner, Item Item, bool Edit, bool Complete, bool Restored, ConfigurationFileFact[]? Stopped);
 
+    internal void ReconcileCompleted()
+    {
+        RequireTrustedState();
+        var pending = new List<(Guid Id, string Target)>();
+        using (var connection = State.Open())
+        using (var command = DatabaseConnections.Command(connection, null, """
+            SELECT i.item_id,i.target_path FROM active_backup_items i JOIN active_backups b USING(run_id)
+            LEFT JOIN operation_journals j ON j.journal_id=i.item_id
+            WHERE b.backup_complete=1 AND ((i.restored=0 AND j.phase='committed') OR
+                (i.restored=1 AND i.item_id=(SELECT min(item_id) FROM active_backup_items WHERE run_id=b.run_id)
+                AND NOT EXISTS(SELECT 1 FROM active_backup_items WHERE run_id=b.run_id AND restored=0)));
+            """))
+        using (var rows = command.ExecuteReader())
+            while (rows.Read()) pending.Add((Guid.Parse(rows.GetString(0)), rows.GetString(1)));
+        foreach (var (id, target) in pending)
+        {
+            try { ReleaseRestored(id, target); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { Console.Error.WriteLine($"configuration_backup_reconciliation_failed {id:D} {error.Message}"); }
+        }
+    }
+
     internal void Preserve(Guid owner, IReadOnlyList<PreparedRunConfiguration> plans, bool edit = false)
     {
         lock (lease.ConfigurationBackupGate)
@@ -105,9 +127,12 @@ internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease l
             foreach (var id in ids)
             {
                 if (Read(id) is not { } backup) continue;
-                if (backup.Owner != owner || !backup.Complete || backup.Restored)
+                if (backup.Owner != owner || !backup.Complete)
                     throw Warn(id, "configuration_backup_registration_changed");
-                scenes.Add((id, Capture(Target(backup.Item.Target))));
+                if (backup.Restored) continue;
+                var current = Capture(Target(backup.Item.Target));
+                if (backup.Stopped is null) scenes.Add((id, current));
+                else if (!current.SequenceEqual(backup.Stopped)) throw Warn(id, "configuration_backup_scene_changed");
             }
             if (scenes.Count == 0) return;
             State.Write((connection, transaction) =>

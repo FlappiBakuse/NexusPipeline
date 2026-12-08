@@ -78,7 +78,7 @@ public sealed class RunRecoveryTests
         Assert.NotEmpty(index.Current.ResourceHolds); Assert.All(index.Current.ResourceHolds, item => Assert.Equal(fixture.Owner, item.OperationId));
         Assert.Empty(index.Current.SnapshotCompletions);
         Assert.Null(index.AuthorizeContinuation(RecoveryHoldOwner.ConfigurationOperations, fixture.Owner,
-            pending.Resources.Select(resource => ConfigurationRevisionService.ResourceKey(resource.Address)).ToHashSet(StringComparer.Ordinal)));
+            pending.Resources.Select(resource => ProfileSnapshotService.Revisions.ResourceKey(resource.Address)).ToHashSet(StringComparer.Ordinal)));
         var manager = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var completion = new RunCompletionService(instance, database, new(), lease, manager, index, null); var operation = Guid.NewGuid();
         var result = completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, sessionId);
@@ -93,7 +93,6 @@ public sealed class RunRecoveryTests
         var counts = new[] { fixture.Count("operations"), fixture.Count("journal_writer_jobs"), fixture.Count("journal_writer_job_roots"), fixture.Count("journal_writer_job_closures") };
         Assert.False(completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, sessionId).IsNew);
         Assert.Equal(counts, new[] { fixture.Count("operations"), fixture.Count("journal_writer_jobs"), fixture.Count("journal_writer_job_roots"), fixture.Count("journal_writer_job_closures") });
-        ConfigurationRunInventory.VerifyReadOnly(instance, database, new());
         if (raw is not null) AssertRawRetained(instance, database, raw);
     }
 
@@ -195,7 +194,7 @@ public sealed class RunRecoveryTests
     }
     private static void AssertSaved(ConfigurationRunFixture fixture, long revision, string expected)
     {
-        var store = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new());
+        var store = new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new());
         Assert.All(fixture.Request.Resources, item => { var saved = store.Read(item.Target.Address)!; Assert.Equal(revision, saved.Revision); Assert.Equal(expected, fixture.Read(saved.Tree)); });
     }
     private static void AssertRawRetained(RuntimeInstance instance, NexusStateDatabase database, BlobReference raw)

@@ -23,7 +23,7 @@ internal static class InitialLogLease
         try
         {
             var codec = new ConfigurationPlanCodec(instance, blobs);
-            var scanner = new FileTreeScanner(SnapshotBudget.Default); var swap = new ConfigurationSwap(scanner, new(scanner, blobs));
+            var scanner = new FileTreeScanner(SnapshotBudget.Default); var swap = new ScriptConfigSwapService(scanner, new(scanner, blobs));
             var registry = new OperationRecoveryStore(database).ReadSnapshot(Guid.ParseExact(plan.JournalId, "D"));
             foreach (var item in plan.ConfigurationPlans)
             {

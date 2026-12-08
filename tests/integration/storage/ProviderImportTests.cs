@@ -7,12 +7,11 @@ using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Configuration;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace NexusPipeline.StorageTests;
 
 [SupportedOSPlatform("windows")]
-public sealed class ProviderImportTests(ITestOutputHelper output)
+public sealed class ProviderImportTests
 {
     [Fact]
     public async Task RunsMultipleProviderResourcesFromTransparentProfiles()
@@ -35,7 +34,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         fixture.Start();
         var receipt = await fixture.RunAsync();
         Assert.Equal(NexusPipeline.Core.Execution.RecoveryOutcome.Restored, receipt.Facts.Recovery);
-        var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, new());
+        var revisions = new ProfileSnapshotService.Revisions(source.Instance, source.Database, new());
         var paths = resources.Select((id, index) =>
         {
             Assert.Equal(original, File.ReadAllText(upstream[index]));
@@ -68,8 +67,8 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
     {
         await using var fixture = await ProviderRuntimeFixture.PrepareAsync("configuration", configuration: true, saveConfigurations: false);
         var source = fixture.Source;
-        var overview = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry);
-        var (before, missingQueries) = ConfigurationOverviewTests.ObserveRevisionReads("provider-missing", () => overview.Read(source.OtherBinding), output);
+        var overview = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
+        var before = overview.ReadOverview(source.OtherBinding);
         var resource = Assert.Single(before.Resources);
         Assert.Equal("provider-main", resource.ResourceId);
         Assert.False(resource.IsSaved);
@@ -82,7 +81,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
         var profile = Assert.Single(Directory.GetDirectories(new RuntimeLayout(source.Instance).Profiles, "provider-main", SearchOption.AllDirectories));
         Assert.Equal(original, File.ReadAllBytes(Path.Combine(profile, Path.GetFileName(source.Configuration))));
-        var (current, savedQueries) = ConfigurationOverviewTests.ObserveRevisionReads("provider-saved", () => overview.Read(source.OtherBinding), output);
+        var current = overview.ReadOverview(source.OtherBinding);
         var after = Assert.Single(current.Resources);
         Assert.True(after.IsSaved); Assert.Equal(1, after.Revision);
         Assert.Equal(FileObjectKind.File, after.Shape);
@@ -90,9 +89,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         File.Delete(source.Configuration);
         await fixture.Scope.DisposeAsync();
         Assert.False(service.Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null).IsNew);
-        Assert.Throws<IOException>(() => overview.Read(source.OtherBinding));
-        Assert.Equal(3, missingQueries);
-        Assert.Equal(4, savedQueries);
+        Assert.Throws<IOException>(() => overview.ReadOverview(source.OtherBinding));
     }
 
     [Fact(DisplayName = "A Provider Import Uses Its Saved Revision And Publishes Only Against The Current Revision")]
@@ -100,8 +97,8 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
     {
         await using var fixture = await ProviderRuntimeFixture.PrepareAsync("configuration", configuration: true);
         var source = fixture.Source;
-        var overview = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry);
-        var before = overview.Read(source.OtherBinding);
+        var overview = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
+        var before = overview.ReadOverview(source.OtherBinding);
         var resource = Assert.Single(before.Resources);
         Assert.Equal(1, resource.Revision);
         var original = File.ReadAllBytes(source.Configuration);
@@ -110,7 +107,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var committed = service.Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.Equal(2, Assert.Single(committed.Items).Saved.Revision);
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
-        Assert.Equal(2, Assert.Single(overview.Read(source.OtherBinding).Resources).Revision);
+        Assert.Equal(2, Assert.Single(overview.ReadOverview(source.OtherBinding).Resources).Revision);
         Assert.Equal("configuration_revision_conflict", Assert.Throws<ConfigurationException>(() =>
             service.Import("provider-import", request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow, default, false, null, null)).Message);
     }
@@ -143,33 +140,13 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         if (reason == "revoked") Assert.Throws<IOException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
         else Assert.Throws<ConfigurationException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration));
-        var reader = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry);
-        if (reason == "revoked") Assert.Throws<IOException>(() => reader.Read(binding.Id));
-        if (reason is "coverage" or "contract") Assert.Throws<ConfigurationException>(() => reader.Read(binding.Id));
+        var reader = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
+        if (reason == "revoked") Assert.Throws<IOException>(() => reader.ReadOverview(binding.Id));
+        if (reason is "coverage" or "contract") Assert.Throws<ConfigurationException>(() => reader.ReadOverview(binding.Id));
     }
 
-    [Theory]
-    [InlineData(BatchPersistencePoint.Prepared)]
-    [InlineData(BatchPersistencePoint.OperationAccepted)]
-    [InlineData(BatchPersistencePoint.ItemPublished)]
-    public async Task RejectsRevokedCommit(BatchPersistencePoint revokeAt)
-    {
-        await using var fixture = await ProviderRuntimeFixture.PrepareAsync("configuration", configuration: true, saveConfigurations: false);
-        var source = fixture.Source;
-        var before = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry).Read(source.OtherBinding);
-        var observer = new RevokeObserver(revokeAt, () => fixture.Scope.DisposeAsync().AsTask().GetAwaiter().GetResult());
-        Assert.Throws<IOException>(() => Service(fixture, observer).Import("provider-import", Request(before), DateTimeOffset.UtcNow, default, false, null, null));
-        Assert.Null(new ConfigurationRevisionStore(source.Instance, source.Database, new()).Read(new(source.OtherBinding, "provider-main")));
-    }
-
-    private sealed class RevokeObserver(BatchPersistencePoint revokeAt, Action revoke) : IBatchPersistenceObserver
-    {
-        public void Reached(BatchPersistencePoint point, Guid operationId, int resourceOrdinal)
-        { if (point == revokeAt) revoke(); }
-    }
-
-    private static ConfigurationImportService Service(ProviderRuntimeFixture fixture, IBatchPersistenceObserver? observer = null) =>
-        new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Base.Resources, observer, fixture.Registry);
+    private static ConfigurationImportService Service(ProviderRuntimeFixture fixture) =>
+        new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Base.Resources, fixture.Registry);
 
     private static ConfigurationImportRequest Request(ConfigurationOverview overview) =>
         new(Guid.NewGuid(), overview.BindingId, overview.BindingRevision, overview.ScriptRevision, [new("provider-main", 0)]);

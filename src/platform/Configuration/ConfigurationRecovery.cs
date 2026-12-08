@@ -79,7 +79,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
     private readonly OperationStateStore _store;
     private readonly OperationRecoveryStore _registry;
     private readonly FileEffectOutbox _outbox;
-    private readonly ConfigurationSwap _swap;
+    private readonly ScriptConfigSwapService _swap;
     private readonly FileTreeScanner _scanner;
     private readonly Func<ConfigurationWriterObservation> _observeWriters;
     private readonly IConfigurationPersistenceObserver? _observer;
@@ -129,15 +129,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
             throw new IOException("configuration_journal_registration_unbound");
         var phase = CurrentPhase;
         var agrees = registered.Phase == phase && registered.Revision == CurrentRevision;
-        if (phase == JournalPhase.Committed && agrees)
-        {
-            if (_prepared is { Reconstruction: not null } rebuilt)
-            {
-                var stopped = RequireStopped();
-                using var held = _swap.HoldRestored(rebuilt, stopped, OperatingSystem.IsWindows() && ConfigurationWorkspaceCleanup.IsRetired(_instance, _binding));
-            }
-            return new(phase, true, false, WriterState.Unknown, false, false, false, false);
-        }
+        if (phase == JournalPhase.Committed && agrees) return new(phase, true, false, WriterState.Unknown, false, false, false, false);
         var writers = Observe();
         if (_phase is not null && phase != JournalPhase.Quarantined && (!writers.IsComplete || writers.State != WriterState.Stopped))
             throw new IOException("configuration_writer_stop_unconfirmed");
@@ -161,8 +153,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
                         phase == JournalPhase.Committed && IsUnexecutedCommit());
                 else
                 {
-                    var scene = _swap.InspectRestoration(_prepared, writers, hasTrustedCopy);
-                    restorationFailure = scene.FailureCode;
+                    restorationFailure = _swap.InspectRestoration(_prepared, writers, hasTrustedCopy);
                     canRestore = restorationFailure is null;
                 }
                 if (_prepared is not null && canRestore && (_phase is null || phase is JournalPhase.Reverted or JournalPhase.Committed))
@@ -202,25 +193,12 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         _phase?.Invoke("configuration-scene");
         var prepared = _prepared ?? throw new IOException("configuration_workspace_unverified");
         var hasTrustedCopy = _backups?.Verify(_plan.JournalId, _plan.TargetPath) == true;
-        var scene = _swap.InspectRestoration(prepared, writers, hasTrustedCopy);
-        if (scene.FailureCode is not null) throw new IOException(scene.FailureCode);
+        if (_swap.InspectRestoration(prepared, writers, hasTrustedCopy) is { } failure) throw new IOException(failure);
         ReconcileAcceptedHistory(false);
         if (CurrentPhase != JournalPhase.Reverting || !HasReceipt("retire-candidate", "started"))
             Save(JournalPhase.Reverting, "retire-candidate", "started", recoveryVerified: true, noEffect: null, detailCode: "configuration_recovery_observed");
-        if (scene.NeedsReconstruction)
-        {
-            if (!prepared.ReconstructionStarted)
-            {
-                Save(JournalPhase.Reverting, ConfigurationRestorationProof.Step, "started", detailCode: ConfigurationRestorationProof.Intent, noEffect: null, recoveryVerified: false);
-                prepared = prepared with { ReconstructionStarted = true };
-            }
-            var proof = _swap.StageOriginal(prepared, RequireStopped(), hasTrustedCopy ?
-                destination => _backups!.StageOriginal(_plan.JournalId, _plan.TargetPath, destination) : null);
-            var participants = _journal["participants"]!.AsArray();
-            participants.Add(proof.Participant(_plan.JournalId, _binding.Physical.PlanDigest, participants[0]!["resourceKey"]!.GetValue<string>()));
-            _prepared = prepared with { Reconstruction = proof };
-            Save(JournalPhase.Reverting, ConfigurationRestorationProof.Step, "completed", detailCode: "configuration_original_reconstructed", noEffect: null, recoveryVerified: false);
-        }
+        if (hasTrustedCopy)
+            _swap.PrepareRestoration(prepared, RequireStopped(), destination => _backups!.StageOriginal(_plan.JournalId, _plan.TargetPath, destination));
     }
 
     public void RetireCandidate()

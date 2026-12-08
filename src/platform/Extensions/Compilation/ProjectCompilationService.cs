@@ -113,7 +113,7 @@ internal sealed class ProjectCompilationService
                 selected.Script.AdapterResources.IsEmpty)
                 { IsDraft = true, ProtectedInputs = readSelection ? draft.Secrets?.States ?? [] : [] };
         }
-        var saved = new ConfigurationRevisionStore(_instance, _database, _contracts).ReadStored(ProjectChoiceStore.Address(binding.Id));
+        var saved = new ProfileSnapshotService.Revisions(_instance, _database, _contracts).ReadStored(ProjectChoiceStore.Address(binding.Id));
         JsonElement? selection = null; long revision = 0;
         if (saved is not null)
         {
@@ -286,7 +286,7 @@ internal sealed class ProjectCompilationService
                 _secretDocuments ?? throw new IOException("project_secret_owner_unavailable"), operationId, protectedInputs, requireCaller, cancellation).ConfigureAwait(false);
             return replay;
         }
-        using var root = _resources.TryAcquire(operationId, [new(ConfigurationRevisionService.ResourceKey(ProjectChoiceStore.Address(bindingId)),
+        using var root = _resources.TryAcquire(operationId, [new(ProfileSnapshotService.Revisions.ResourceKey(ProjectChoiceStore.Address(bindingId)),
             ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("project_selection_unavailable");
         return await UseAsync(bindingId, bindingRevision, extensionId, selection, requireCaller, async (snapshot, current, _) =>

@@ -34,7 +34,7 @@ public static class RuntimeOperationRecovery
                     return new(instance.InstanceId, id, actual.IsComplete, actual.State);
                 }, observer: null, executionLease: lease)
             ]);
-        ConfigurationEditRecovery.ReconcileAndPublish(instance, database, contracts, lease, index, roots);
+        NativeConfigEditorSession.RecoverSessions(instance, database, contracts, lease, index, roots);
         return index;
 
     }

@@ -95,13 +95,13 @@ public static class ExecutionPlanResources
             foreach (var resource in step.Adapter?.CompiledResources ?? [])
             {
                 if (!Guid.TryParse(step.BindingId, out var binding)) throw new IOException("execution_compilation_binding_required");
-                claims.Add(new(ConfigurationRevisionService.ResourceKey(new(binding, resource)), ResourceClaimMode.Reference));
+                claims.Add(new(ProfileSnapshotService.Revisions.ResourceKey(new(binding, resource)), ResourceClaimMode.Reference));
             }
             if (step.ConfigurationTargets.Count != 0) claims.Add(new("configuration:script:" + step.ScriptId, ResourceClaimMode.Mutation));
         }
         PlanConfigurationSlots.Validate(plan);
         foreach (var slot in plan.ConfigurationSlots)
-            claims.Add(new(ConfigurationRevisionService.ResourceKey(PlanConfigurationSlots.Address(slot)), ResourceClaimMode.Mutation));
+            claims.Add(new(ProfileSnapshotService.Revisions.ResourceKey(PlanConfigurationSlots.Address(slot)), ResourceClaimMode.Mutation));
         var prior = "";
         foreach (var claim in plan.PhysicalClaims)
         {

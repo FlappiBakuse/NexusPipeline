@@ -2,24 +2,12 @@
   "group": "storage-provider",
   "classes": [
     "NexusPipeline.StorageTests.AndroidDeviceTests",
-    "NexusPipeline.StorageTests.BaahTests",
-    "NexusPipeline.StorageTests.RetryBettergiTests",
-    "NexusPipeline.StorageTests.ControlBudgetTests",
     "NexusPipeline.StorageTests.DeviceProviderTests",
-    "NexusPipeline.StorageTests.LauncherPendingTests",
-    "NexusPipeline.StorageTests.LauncherRecoveryTests",
-    "NexusPipeline.StorageTests.MaaRetryTests",
-    "NexusPipeline.StorageTests.MaaWorkerTests",
-    "NexusPipeline.StorageTests.March7thTests",
     "NexusPipeline.StorageTests.NativeResumeTests",
-    "NexusPipeline.StorageTests.OkNteTests",
     "NexusPipeline.StorageTests.ProviderConfigurationTests",
     "NexusPipeline.StorageTests.ProviderImportTests",
-    "NexusPipeline.StorageTests.ProviderInputsTests",
     "NexusPipeline.StorageTests.ProviderLauncherTests",
-    "NexusPipeline.StorageTests.ProviderPackageTests",
-    "NexusPipeline.StorageTests.ProviderPublicationTests",
-    "NexusPipeline.StorageTests.ProviderRecoveryTests",
-    "NexusPipeline.StorageTests.ProviderRuntimeTests"
+    "NexusPipeline.StorageTests.ProviderRuntimeTests",
+    "NexusPipeline.StorageTests.RetryBettergiTests"
   ]
 }

@@ -218,7 +218,7 @@ public sealed class ConfigurationRunController : IDisposable
         {
             ConfigurationRunStore.RequirePrepared(session, 1);
             new ActiveRunBackups(_instance, _lease).Preserve(_prepared.RunId, plans);
-            var exchange = new ConfigurationEditExchange(_instance, _database, _contracts, null);
+            var exchange = new ConfigurationEditExchange(_instance, _database, _contracts);
             foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
             _runs.MarkRunning(_sessionId, _subject, 1);
         }
@@ -308,7 +308,7 @@ public sealed class ConfigurationRunController : IDisposable
                 }
                 catch (Exception error) when (error is IOException or ConfigurationException) { failure ??= error; }
             }
-            var exchange = new ConfigurationEditExchange(_instance, _database, _contracts, null);
+            var exchange = new ConfigurationEditExchange(_instance, _database, _contracts);
             var backups = new ActiveRunBackups(_instance, _lease);
             foreach (var resource in session.Resources)
             {

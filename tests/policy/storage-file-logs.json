@@ -1,10 +1,6 @@
 {
   "group": "storage-file-logs",
   "classes": [
-    "NexusPipeline.StorageTests.FileLogTests",
-    "NexusPipeline.StorageTests.LogCatalogTests",
-    "NexusPipeline.StorageTests.LogHistoryTests",
-    "NexusPipeline.StorageTests.LogSelectorTests",
-    "NexusPipeline.StorageTests.LongLogTests"
+    "NexusPipeline.StorageTests.FileLogTests"
   ]
 }

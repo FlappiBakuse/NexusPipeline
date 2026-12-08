@@ -73,7 +73,7 @@ public sealed class ConfigurationRunStore
                 var claims = PhysicalResourceAdmission.Merge(resource.Plan.PhysicalClaims.Concat([
                     new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                     new($"configuration:script:{binding.ScriptId:D}", ResourceClaimMode.Mutation),
-                    new(ConfigurationRevisionService.ResourceKey(resource.Address), ResourceClaimMode.Mutation)]));
+                    new(ProfileSnapshotService.Revisions.ResourceKey(resource.Address), ResourceClaimMode.Mutation)]));
                 var journal = new RegisteredJournal(resource.Plan.JournalId, child.OperationId, JournalKind.ConfigExchange, JournalPhase.Prepared, 1,
                     resource.Reference.RelativePath, resource.Reference.Sha256, claims.Select(item => item.ResourceKey).ToArray());
                 OperationRecoveryStore.RegisterInside(connection, transaction, journal,
@@ -95,7 +95,7 @@ public sealed class ConfigurationRunStore
         RequirePrepared(session, expectedRevision);
         _ = ReadBound(session);
         using var evidence = new ConfigurationSceneEvidence(_instance, _database, _contracts).Hold(session.Resources.Select(resource =>
-            new ConfigurationSceneResource(resource.OperationId, resource.JournalId, JournalKind.ConfigExchange, resource.Address, resource.PlanPath, resource.PlanDigest, default)).ToArray(), installed: true, candidates: null);
+            new ConfigurationSceneResource(resource.OperationId, resource.JournalId, JournalKind.ConfigExchange, resource.Address, resource.PlanPath, resource.PlanDigest)).ToArray(), installed: true);
         return _database.Write((connection, transaction) =>
         {
             session = Required(connection, transaction, sessionId, subject); RequirePrepared(session, expectedRevision);

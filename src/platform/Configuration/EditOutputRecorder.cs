@@ -85,31 +85,29 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         if (!recovering) new ActiveRunBackups(instance, lease).RequireStoppedScene(journalId, prepared.Plan.TargetPath);
         var observed = new ConfigurationWriterObservation(instance.InstanceId, journalId, true, WriterState.Stopped);
         var scanner = new FileTreeScanner(SnapshotBudget.Default); var blobs = new RuntimePayloadStore(instance, contracts);
-        var archive = new RuntimeTreeTransfer(scanner, blobs); var swap = new ConfigurationSwap(scanner, archive);
+        var archive = new RuntimeTreeTransfer(scanner, blobs); var swap = new ScriptConfigSwapService(scanner, archive);
         using var scene = HoldOutput(prepared, observed, swap, archive, recovering, matchesStoppedScene, out var output);
         if (scene is null) return null;
         observer?.Reached(ConfigurationOutputBoundary.ContentArchived, journalId);
         var codec = new EditOutputCodec(instance, contracts, blobs);
-        var (reference, bytes) = codec.Encode(prepared, physical.PlanDigest, output, stopReference, database, parent);
+        var bytes = codec.Encode(prepared, physical.PlanDigest, output, stopReference, database, parent);
         observer?.Reached(ConfigurationOutputBoundary.PlanFrozen, journalId);
         lease.VerifyHeld(instance);
         scene.RequireNamespace(default);
         var document = binding.Document; var previous = physical.Revision;
-        document["participants"]!.AsArray().Add(new JsonObject
-        {
-            ["participantId"] = Guid.NewGuid().ToString("D"), ["kind"] = "file",
-            ["resourceKey"] = document["participants"]![0]!["resourceKey"]!.GetValue<string>(),
-            ["identity"] = JsonSerializer.SerializeToNode(codec.Reference(reference))
-        });
         document["revision"] = previous + 1; document["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
         document["receipts"]!.AsArray().Add(new JsonObject { ["receiptId"] = Guid.NewGuid().ToString("D"),
             ["recordedAt"] = document["updatedAt"]!.GetValue<string>(), ["stepId"] = "seal-output", ["effect"] = "completed", ["detailCode"] = "configuration_editor_output_frozen" });
-        var stateBytes = BoundedJson.Serialize(document, null);
-        physical = database.Write((connection, transaction) =>
+        physical = database.Write((_, _) =>
         {
-            DatabaseConnections.Execute(connection, transaction,
-                "INSERT INTO main.configuration_edit_outputs VALUES($0,$1,$2);", journalId.ToString("D"), reference.Sha256, bytes);
-            return store.Append(journalId, previous, stateBytes, null, false);
+            var reference = blobs.PersistPlan(bytes);
+            document["participants"]!.AsArray().Add(new JsonObject
+            {
+                ["participantId"] = Guid.NewGuid().ToString("D"), ["kind"] = "file",
+                ["resourceKey"] = document["participants"]![0]!["resourceKey"]!.GetValue<string>(),
+                ["identity"] = JsonSerializer.SerializeToNode(codec.Reference(reference))
+            });
+            return store.Append(journalId, previous, BoundedJson.Serialize(document, null), null, false);
         }, false);
         observer?.Reached(ConfigurationOutputBoundary.JournalFlushed, journalId);
         var registered = registry.ReadJournal(journalId);
@@ -119,7 +117,7 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
     }
 
     private static TreeReadLease? HoldOutput(PreparedConfigurationExchange prepared, ConfigurationWriterObservation observed,
-        ConfigurationSwap swap, RuntimeTreeTransfer archive, bool recovering, Func<string, bool>? matchesStoppedScene,
+        ScriptConfigSwapService swap, RuntimeTreeTransfer archive, bool recovering, Func<string, bool>? matchesStoppedScene,
         out ArchivedFileTree output)
     {
         TreeReadLease? scene = null;

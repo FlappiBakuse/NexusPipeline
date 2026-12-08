@@ -1,4 +1,5 @@
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using System.Security.Cryptography;
 using System.Text;
@@ -44,6 +45,27 @@ public sealed class ConfigurationDocument : IDisposable, IConfigurationValueRead
             throw new ConfigurationException("configuration_source_changed");
         }
         _source = bytes;
+    }
+
+    internal static DocumentPatch PreparePatch(Stream source, ConfigurationRevision saved, FileTreeEntry entry,
+        long bindingRevision, string subject, ConfigurationSyntax syntax, ConfigurationDocumentAccess access,
+        ConfigurationPatchRequest request, string? sourceDigest)
+    {
+        if (request.Binding.Revision != saved.Revision || request.Binding.ResourceId != saved.Address.ResourceId)
+            throw new ConfigurationException("configuration_patch_binding_conflict");
+        if (entry.SizeBytes > StrictJson.MaximumBytes || entry.Sha256 != request.Binding.SourceSha256)
+            throw new ConfigurationException("configuration_source_changed");
+        var bytes = new byte[checked((int)entry.SizeBytes)];
+        source.ReadExactly(bytes);
+        using var document = new ConfigurationDocument(request.Binding, syntax, access, bytes);
+        var candidate = document.Apply(request);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(candidate));
+        var tree = saved.Tree with { Entries = saved.Tree.Entries.Select(item => item == entry
+            ? item with { Sha256 = digest, SizeBytes = candidate.Length } : item).ToArray() };
+        var change = new ConfigurationRevisionChange(saved.Address, saved.Revision, bindingRevision, saved.Contract,
+            tree, ConfigurationUpdateKind.Repair) { SourceRequestDigest = sourceDigest };
+        return new(change, ProfileSnapshotService.Revisions.Identity(request.Binding.OperationId, subject, change), candidate, digest,
+            digest != entry.Sha256);
     }
 
     public JsonElement Read(ConfigurationSelector selector)
@@ -93,7 +115,8 @@ public sealed class ConfigurationDocument : IDisposable, IConfigurationValueRead
                 var value = Value(edit.Value);
                 if (edit.ExpectedExists && JsonNode.DeepEquals(selected.Node.Value, value)) continue;
                 byte[] replacement;
-                if (edit.ExpectedExists) replacement = BoundedJson.Serialize(edit.Value, null);
+                if (edit.ExpectedExists) replacement = _syntax == ConfigurationSyntax.Ini
+                    ? IniConfigurationSpans.EncodeValue(edit.Value) : BoundedJson.Serialize(edit.Value, null);
                 else
                 {
                     var insertion = ConfigurationPropertyInsertion.Create(_source!, _syntax, selected, edit.Value,
@@ -134,9 +157,12 @@ public sealed class ConfigurationDocument : IDisposable, IConfigurationValueRead
         {
             var offset = bytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? 3 : 0;
             _ = new UTF8Encoding(false, true).GetCharCount(bytes.AsSpan(offset));
-            return _syntax == ConfigurationSyntax.Yaml
-                ? new YamlConfigurationSpans(new(bytes, offset)).Parse()
-                : JsonConfigurationSpans.Parse(bytes, offset, _syntax == ConfigurationSyntax.JsonWithComments);
+            return _syntax switch
+            {
+                ConfigurationSyntax.Ini => IniConfigurationSpans.Parse(bytes, offset),
+                ConfigurationSyntax.Yaml => new YamlConfigurationSpans(new(bytes, offset)).Parse(),
+                _ => JsonConfigurationSpans.Parse(bytes, offset, _syntax == ConfigurationSyntax.JsonWithComments)
+            };
         }
         catch (Exception error) when (error is YamlException or JsonException or DecoderFallbackException or OverflowException or FormatException or InvalidOperationException)
         { throw new ConfigurationException("configuration_document_invalid"); }
@@ -220,6 +246,8 @@ internal static class ConfigurationPropertyInsertion
         ResolvedConfigurationNode missing, JsonElement value, int preceding)
     {
         var parent = missing.Node;
+        if (syntax == ConfigurationSyntax.Ini)
+            return IniConfigurationSpans.Insert(source, parent.End, (string)missing.Path[^1], value);
         var name = JsonSerializer.Serialize((string)missing.Path[^1]);
         var content = Encoding.UTF8.GetString(BoundedJson.Serialize(value, null));
         if (syntax != ConfigurationSyntax.Yaml || source[parent.Start] == '{')
@@ -239,4 +267,13 @@ internal static class ConfigurationPropertyInsertion
         var insertion = prefix + new string(' ', indent) + name + ": " + content + newline;
         return (lineEnd < source.Length ? lineEnd + 1 : lineEnd, Encoding.UTF8.GetBytes(insertion));
     }
+}
+
+
+internal sealed record DocumentPatch(ConfigurationRevisionChange Change, OperationIdentity Operation, byte[] Bytes,
+    string Digest, bool HasChanges) : IDisposable
+{
+    public void Dispose() => CryptographicOperations.ZeroMemory(Bytes);
+
+    public override string ToString() => nameof(DocumentPatch);
 }

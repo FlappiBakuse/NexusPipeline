@@ -53,7 +53,7 @@ internal sealed class ExecutionProviderPreparation(ExecutionProviderRegistry? re
     }
 
     [SupportedOSPlatform("windows")]
-    internal IReadOnlyList<ConfigurationRevision> Configurations(ExecutionSelectionItem item, ConfigurationRevisionStore revisions) =>
+    internal IReadOnlyList<ConfigurationRevision> Configurations(ExecutionSelectionItem item, ProfileSnapshotService.Revisions revisions) =>
         ProviderConfigurationPolicy.RequireSaved(item,
             AcquireStep(item.Script.ExtensionId ?? throw new IOException("execution_extension_provider_unavailable"),
                 item.StepId), revisions);

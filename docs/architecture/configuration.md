@@ -17,11 +17,11 @@
 
 ## 首次建立与主动读取
 
-当通用脚本绑定尚无保存快照时，`ExecutionAdmissionPort.Identity` 会在新操作准备阶段调用 `InitialConfigurationSnapshots.Establish`，从已声明且验证有效的原配置文件建立初始快照。对于已有操作先核查原结果，已有快照则保持原值；定义、资源声明、绑定修订与批量原子提交均同步核验。
+当通用脚本绑定尚无保存快照时，`ExecutionAdmissionPort.Identity` 会在新操作准备阶段通过 `ConfigurationImportService` 从已声明且验证有效的原配置文件建立初始快照。对于已有操作先核查原结果，已有快照则保持原值；定义、资源声明、绑定修订与批量原子提交均同步核验。
 
 用户主动触发「读取现有配置」走独立导入用例：仅更新明确绑定的账号快照，不启动脚本，也不写入上游原文件；遇到未知路径、缺失文件或空内容时直接拒绝，不会生成默认空快照。专项脚本的来源识别与前置检查由各自专项声明约束。
 
-相关代码：[ExecutionAdmissionPort.cs](../../src/platform/Execution/Admission/ExecutionAdmissionPort.cs)、[InitialConfigurationSnapshots.cs](../../src/platform/Configuration/InitialConfigurationSnapshots.cs)、[ConfigurationImportService.cs](../../src/platform/Configuration/ConfigurationImportService.cs)。
+相关代码：[ExecutionAdmissionPort.cs](../../src/platform/Execution/Admission/ExecutionAdmissionPort.cs)、[ConfigurationImportService.cs](../../src/platform/Configuration/ConfigurationImportService.cs)。
 
 ## 普通重试接续
 

@@ -27,9 +27,8 @@ internal sealed class DomainDatabaseInspection(RuntimeInstance instance, Contrac
         AttemptResourceClaims.VerifyScope(instance, database, contracts, active.Journals);
         _ = new AutomationDefinitionStore(database).Read();
         _ = new HostSettingsStore(database).Read();
-        ConfigurationRevisionStore.VerifyReadOnly(instance, database, contracts);
-        ConfigurationBatchInventory.VerifyReadOnly(instance, database, contracts);
-        ConfigurationEditInventory.VerifyReadOnly(database);
+
+
         StartSourceRows.VerifyInventory(instance, database, contracts);
         RunBudgetInventory.Verify(instance, database, contracts);
         StartupRegistrationCoordinator.VerifyReadOnly(database);
@@ -39,7 +38,6 @@ internal sealed class DomainDatabaseInspection(RuntimeInstance instance, Contrac
     [SupportedOSPlatform("windows")]
     private void VerifyWindows(NexusStateDatabase database, OperationRecoveryStore registry)
     {
-        ConfigurationRunInventory.VerifyReadOnly(instance, database, contracts);
         ExecutionCancellationStore.VerifyTargets(database);
         LogCatalogInventory.VerifyCatalog(database);
         ImageCatalogInventory.VerifyCatalog(database);

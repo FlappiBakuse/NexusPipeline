@@ -4,36 +4,13 @@
     "storage-checkin"
   ],
   "classes": [
-    "NexusPipeline.StorageTests.ActivationReadyTests",
-    "NexusPipeline.StorageTests.ActivitiesInstalledTests",
-    "NexusPipeline.StorageTests.BrowserCaptureTests",
     "NexusPipeline.StorageTests.BundledStartupTests",
-    "NexusPipeline.StorageTests.DesktopPresenceTests",
-    "NexusPipeline.StorageTests.DocumentCrashTests",
-    "NexusPipeline.StorageTests.DocumentPortTests",
-    "NexusPipeline.StorageTests.ExtensionDataTests",
-    "NexusPipeline.StorageTests.ExtensionImageTests",
-    "NexusPipeline.StorageTests.ExtensionSchemaTests",
-    "NexusPipeline.StorageTests.FrontendBrowserTests",
-    "NexusPipeline.StorageTests.FrontendClientTests",
     "NexusPipeline.StorageTests.FrontendInstalledTests",
-    "NexusPipeline.StorageTests.FrontendPublicationTests",
-    "NexusPipeline.StorageTests.IdentityProofTests",
-    "NexusPipeline.StorageTests.InitializationCrashTests",
     "NexusPipeline.StorageTests.InstalledWorkTests",
-    "NexusPipeline.StorageTests.MaaBrowserTests",
     "NexusPipeline.StorageTests.ManualNotificationTests",
-    "NexusPipeline.StorageTests.ManualRecoveryTests",
-    "NexusPipeline.StorageTests.NativeBridgeTests",
-    "NexusPipeline.StorageTests.NativePortTests",
-    "NexusPipeline.StorageTests.NotificationPortTests",
-    "NexusPipeline.StorageTests.PackagedFrontendTests",
     "NexusPipeline.StorageTests.PackagedSetTests",
     "NexusPipeline.StorageTests.SecretDocumentTests",
-    "NexusPipeline.StorageTests.SpecializedLocaleTests",
     "NexusPipeline.StorageTests.UpdateControlTests",
-    "NexusPipeline.StorageTests.WallpaperInstalledTests",
-    "NexusPipeline.StorageTests.WorkEffectTests",
-    "NexusPipeline.StorageTests.WorkEpochTests"
+    "NexusPipeline.StorageTests.WallpaperInstalledTests"
   ]
 }

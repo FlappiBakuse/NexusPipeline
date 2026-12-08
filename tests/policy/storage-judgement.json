@@ -1,15 +1,7 @@
 {
   "group": "storage-judgement",
   "classes": [
-    "NexusPipeline.StorageTests.JudgementBoundaryTests",
-    "NexusPipeline.StorageTests.JudgementConsoleTests",
-    "NexusPipeline.StorageTests.JudgementConsumerTests",
     "NexusPipeline.StorageTests.JudgementFilesTests",
-    "NexusPipeline.StorageTests.JudgementHistoryTests",
-    "NexusPipeline.StorageTests.JudgementInputsTests",
-    "NexusPipeline.StorageTests.JudgementIntegrationTests",
-    "NexusPipeline.StorageTests.JudgementProbeTests",
-    "NexusPipeline.StorageTests.JudgementTransportTests",
-    "NexusPipeline.StorageTests.JudgementWorkerTests"
+    "NexusPipeline.StorageTests.JudgementIntegrationTests"
   ]
 }

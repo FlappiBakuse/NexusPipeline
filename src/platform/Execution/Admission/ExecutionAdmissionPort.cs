@@ -77,7 +77,8 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
         transaction.Commit();
         var identity = ExecutionStartIdentity.Create(operationId, subject, request);
         if (_retryOrigin is null && _acceptance.LookupStart(identity) is null)
-            new InitialConfigurationSnapshots(_instance, _database, _contracts, _lease, _resources).Establish(subject, request, DateTimeOffset.UtcNow);
+            new ConfigurationImportService(_instance, _database, _contracts, _lease, _resources, null)
+                .EstablishMissing(subject, request, DateTimeOffset.UtcNow);
         return identity;
     }
     public IExecutionAdmissionReceipt? Lookup(OperationIdentity identity)

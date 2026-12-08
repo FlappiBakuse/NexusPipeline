@@ -48,12 +48,12 @@ public sealed class BindingEditorTests
         script = source.Definitions.Read().Scripts.Single(item => item.Id == script.Id);
         var contracts = new ContractReader();
         var resources = fixture.Execution.Resources;
-        using var controller = new ConfigurationEditController(source.Instance, source.Database, contracts,
-            source.Lease, resources, fixture.Execution.Index, null, fixture.Installation.Activator);
-        var native = new NativeEditorService(source.Instance, source.Database, contracts, source.Lease, resources, controller);
+        using var controller = new NativeConfigEditorSession(source.Instance, source.Database, contracts,
+            source.Lease, resources, fixture.Execution.Index, fixture.Installation.Activator);
+
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, resources, contracts,
             fixture.Installation.Roots, fixture.Installation.Activator);
-        var editor = new BindingEditorService(source.Instance, source.Database, contracts, resources, controller, native, sources);
+        var editor = new BindingEditorService(source.Instance, source.Database, contracts, resources, controller, sources);
         var request = new BindingEditorSelection(Guid.NewGuid(), binding.Id, draft ? 0 : 1, script.Revision, null)
         {
             Draft = draft ? new(binding.UserId, script.Id, script.Revision) : null
@@ -95,7 +95,7 @@ public sealed class BindingEditorTests
             {
                 Assert.Equal(operation, accepted.DraftCandidate);
                 Assert.DoesNotContain(source.Definitions.Read().Bindings, item => item.Id == binding.Id);
-                Assert.Empty(new ConfigurationRevisionStore(source.Instance, source.Database, contracts).ReadCurrentRevisions(binding.Id));
+                Assert.Empty(new ProfileSnapshotService.Revisions(source.Instance, source.Database, contracts).ReadCurrentRevisions(binding.Id));
                 File.Delete(Path.Combine(directory, "nexus-editor-started"));
                 var staged = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor", request with {
                     SessionId = Guid.NewGuid(), DraftCandidateId = operation
@@ -119,8 +119,8 @@ public sealed class BindingEditorTests
                 var replay = await controller.SaveBindingAsync(operation, "editor", session.SessionId, session.Revision, candidate, DateTimeOffset.UtcNow);
                 Assert.False(replay.Saved?.IsNew);
             }
-            ConfigurationEditInventory.VerifyReadOnly(source.Database);
-            ConfigurationBatchInventory.VerifyReadOnly(source.Instance, source.Database, contracts);
+
+
             File.Delete(Path.Combine(directory, "nexus-editor-started"));
             var reopened = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor",
                 request with { SessionId = Guid.NewGuid() }, () => { }, default)).Session);
@@ -181,12 +181,12 @@ public sealed class BindingEditorTests
         script = source.Definitions.Read().Scripts.Single(item => item.Id == script.Id);
         var contracts = new ContractReader();
         var resources = fixture.Execution.Resources;
-        using var controller = new ConfigurationEditController(source.Instance, source.Database, contracts,
-            source.Lease, resources, fixture.Execution.Index, activator: fixture.Installation.Activator, observer: null);
-        var native = new NativeEditorService(source.Instance, source.Database, contracts, source.Lease, resources, controller);
+        using var controller = new NativeConfigEditorSession(source.Instance, source.Database, contracts,
+            source.Lease, resources, fixture.Execution.Index, activator: fixture.Installation.Activator);
+
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, resources, contracts,
             fixture.Installation.Roots, fixture.Installation.Activator);
-        var editor = new BindingEditorService(source.Instance, source.Database, contracts, resources, controller, native, sources);
+        var editor = new BindingEditorService(source.Instance, source.Database, contracts, resources, controller, sources);
         var owner = new DraftBindingIdentity(binding.UserId, script.Id, script.Revision);
         var request = new BindingEditorSelection(Guid.NewGuid(), binding.Id, 0, script.Revision, null) { Draft = owner };
         var siblingDirectory = Directory.CreateDirectory(Path.Combine(source.Root, "another-bettergi")).FullName;

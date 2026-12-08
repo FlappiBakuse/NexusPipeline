@@ -42,7 +42,7 @@ public sealed class InstalledBettergiTests
         var task = Assert.Single(discovery.Tasks); Assert.Equal("bettergi:mail", task.TaskId); Assert.True(task.IsRetrySafe);
         var proposal = await fixture.Adapters.ProposeConfigurationAsync(InstalledBettergiFixture.Subject, selection with { OperationId = Guid.NewGuid() }, default, null);
         Assert.Single(proposal.Patches);
-        Assert.Equal(1, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
+        Assert.Equal(1, new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Adapters.ObserveAsync(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "step", new string('a', 64)), default).AsTask());
         var accepted = fixture.Start(Guid.NewGuid());
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
@@ -64,7 +64,7 @@ public sealed class InstalledBettergiTests
         Assert.Equal(task.TaskId, taskReport.TaskId);
         Assert.Equal("failed", taskReport.State);
         Assert.Equal(Assert.Single(observed.Observations).ReasonCode, taskReport.ReasonCode);
-        Assert.Equal(2, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
+        Assert.Equal(2, new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
         _ = new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(evidence.Binding, evidence.Latest.Artifact, true);
         Assert.True(fixture.Execution.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
         fixture.Inputs.VerifyUnchanged();
@@ -133,7 +133,7 @@ public sealed class InstalledBettergiTests
         {
             await Assert.ThrowsAsync<ConfigurationException>(() => fixture.Adapters.ApplyRepairAsync(InstalledBettergiFixture.Subject,
                 selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default, null).AsTask());
-            Assert.Equal(1, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
+            Assert.Equal(1, new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
             return;
         }
         var preview = await fixture.Adapters.PreviewRepairAsync(InstalledBettergiFixture.Subject,

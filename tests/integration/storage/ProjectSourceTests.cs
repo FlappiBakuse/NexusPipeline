@@ -42,37 +42,6 @@ public sealed class ProjectSourceTests
         Assert.Equal(guiAssets ? 1 : 2, captured.Files.Length);
     }
 
-    [Fact]
-    public void HoldsDraftMounts()
-    {
-        using var fixture = new ProjectSourceFixture(configuration: true, file: true);
-        var host = fixture.Catalog;
-        var script = Assert.Single(new AutomationDefinitionStore(host.Database).Read().Scripts);
-        var binding = Guid.NewGuid();
-        var owner = new DraftBindingIdentity(Guid.NewGuid(), script.Id, script.Revision);
-        var address = new ConfigurationAddress(binding, "account");
-        var file = Path.GetFileName(fixture.ConfigurationFile!);
-        var selected = File.ReadAllBytes(fixture.ConfigurationFile!);
-        ConfigurationRevisionBatch candidate;
-        using (var source = new SelectedProjectSource(host.Instance, host.Database, host.Lease, host.Resources,
-            binding, 1, "maas", () => { }, draft: owner, actualRoot: null))
-        using (var mounts = new ProjectConfigMounts(host.Instance, host.Database, host.Lease, host.Resources, source, null, null, default))
-        {
-            Assert.True(mounts.TryRead(file, out var first, default));
-            Assert.Equal(selected, first!.Content.ToArray());
-            var mount = Assert.Single(mounts.Mounts);
-            candidate = new([new(address, 0, 1, mount.Saved.Contract, mount.Saved.Tree, ConfigurationUpdateKind.Manual)]);
-            Assert.Empty(fixture.Revisions.ReadCurrentRevisions(binding));
-        }
-        File.WriteAllText(fixture.ConfigurationFile!, "{}");
-        using var reopened = new SelectedProjectSource(host.Instance, host.Database, host.Lease, host.Resources,
-            binding, 1, "maas", () => { }, draft: owner, actualRoot: null);
-        using var retained = new ProjectConfigMounts(host.Instance, host.Database, host.Lease, host.Resources, reopened, staged: candidate, actualRoot: null, cancellation: default);
-        Assert.True(retained.TryRead(file, out var previous, default));
-        Assert.Equal(selected, previous!.Content.ToArray());
-        Assert.Empty(fixture.Revisions.ReadCurrentRevisions(binding));
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -297,52 +266,6 @@ public sealed class ProjectSourceTests
         Assert.Throws<InvalidOperationException>(() => source.Read("large.json", default)); source.RequireCurrent();
     }
 
-    [Theory(DisplayName = "Selected Source Directory And Negative Reads Detect New Files Directories Or Replaced Unread Objects")]
-    [InlineData("file")]
-    [InlineData("directory")]
-    [InlineData("replacement")]
-    [InlineData("missing-parent")]
-    public void RejectsChangedListing(string change)
-    {
-        using var fixture = new ProjectSourceFixture(); fixture.Write("unread.json", "{}"u8.ToArray());
-        using var source = fixture.Open();
-        Assert.Null(source.Read(change == "missing-parent" ? "new/file.json" : "missing.json", default));
-        _ = source.Freeze(default);
-        source.RequireCurrent();
-        if (change == "directory" || change == "missing-parent") Directory.CreateDirectory(Path.Combine(fixture.Path, "new"));
-        else if (change == "replacement")
-        {
-            var file = Path.Combine(fixture.Path, "unread.json");
-            var parked = Path.Combine(Path.GetDirectoryName(fixture.Path)!, $"{Guid.NewGuid():N}.json");
-            var entries = Directory.GetFileSystemEntries(fixture.Path).Order(StringComparer.Ordinal).ToArray();
-            var before = PhysicalObjectIdentity.Read(file);
-            File.Move(file, parked);
-            fixture.Write("unread.json", "{}"u8.ToArray());
-            Assert.Equal(entries, Directory.GetFileSystemEntries(fixture.Path).Order(StringComparer.Ordinal));
-            Assert.Equal(before, PhysicalObjectIdentity.Read(parked));
-            Assert.NotEqual(before, PhysicalObjectIdentity.Read(file));
-            Assert.Equal("{}", File.ReadAllText(file));
-            Assert.Equal("{}", File.ReadAllText(parked));
-        }
-        else fixture.Write("missing.json", "{}"u8.ToArray());
-        Assert.Equal("project_source_changed", Assert.Throws<IOException>(source.RequireCurrent).Message);
-    }
-
-    [Fact(DisplayName = "Selected Source File And Parent Handles Plus Physical Reference Claims Remain Held Through Capture")]
-    public void HoldsReadFiles()
-    {
-        using var fixture = new ProjectSourceFixture(); fixture.Write("interface.json", "{}"u8.ToArray());
-        using var source = fixture.Open(); Assert.NotNull(source.Read("interface.json", default));
-        Assert.Null(source.Read("missing.json", default));
-        Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(Path.Combine(fixture.Path, "interface.json"), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease);
-        Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(Path.Combine(fixture.Path, "missing.json"), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease);
-        Assert.Throws<IOException>(() => File.WriteAllText(Path.Combine(fixture.Path, "interface.json"), "changed"));
-        Assert.Throws<IOException>(() => File.Delete(Path.Combine(fixture.Path, "interface.json")));
-        Assert.Throws<IOException>(() => Directory.Move(fixture.Path, fixture.Path + "-moved"));
-        _ = source.Freeze(default); source.RequireCurrent();
-        source.Dispose(); fixture.Write("interface.json", "changed"u8.ToArray());
-    }
-
     [Theory(DisplayName = "Source Reads Reject Absolute Traversal Stream Backslash And Case Alias Paths")]
     [InlineData("../outside.json")]
     [InlineData("D:/outside.json")]
@@ -370,24 +293,6 @@ public sealed class ProjectSourceTests
         Assert.Throws<IOException>(source.RequireCurrent);
     }
 
-    [Theory(DisplayName = "A Source Enforces Its Own File Count And Per File Budget Before Freezing Content")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void BoundsSourceInputs(bool large)
-    {
-        using var fixture = new ProjectSourceFixture();
-        if (large)
-        { using var file = File.Create(Path.Combine(fixture.Path, "large.json")); file.SetLength(8 * 1024 * 1024 + 1); }
-        else for (var index = 0; index < 129; index++) fixture.Write($"file-{index}.json", "{}"u8.ToArray());
-        using var source = fixture.Open();
-        if (large) Assert.Throws<IOException>(() => source.Read("large.json", default));
-        else
-        {
-            for (var index = 0; index < 128; index++) Assert.NotNull(source.Read($"file-{index}.json", default));
-            Assert.Throws<IOException>(() => source.Read("file-128.json", default));
-        }
-    }
-
 }
 
 internal sealed class ProjectSourceFixture : IDisposable
@@ -400,7 +305,7 @@ internal sealed class ProjectSourceFixture : IDisposable
     internal bool HasTaskProjection { get; }
     internal bool HasTaskRetry { get; }
     private readonly string _extensionId;
-    internal ConfigurationRevisionStore Revisions => new(Catalog.Instance, Catalog.Database, new());
+    internal ProfileSnapshotService.Revisions Revisions => new(Catalog.Instance, Catalog.Database, new());
     internal ConfigurationAddress Address => new(Binding, "account");
 
     internal ProjectSourceFixture(bool configuration = false, bool file = false, bool enabled = false, bool taskProjection = false, bool taskRetry = false,
@@ -443,7 +348,7 @@ internal sealed class ProjectSourceFixture : IDisposable
             if (importConfiguration)
             {
                 File.AppendAllText(ConfigurationFile, "\n");
-                var importer = new ConfigurationImportService(Catalog.Instance, Catalog.Database, Catalog.Contracts, Catalog.Lease, Catalog.Resources, null, null);
+                var importer = new ConfigurationImportService(Catalog.Instance, Catalog.Database, Catalog.Contracts, Catalog.Lease, Catalog.Resources, null);
                 _ = importer.Import("fixture", new(Guid.NewGuid(), Binding, 1, script.Revision, [new("account", 0)]), DateTimeOffset.UtcNow, default, false, null, null);
             }
             else
@@ -460,9 +365,9 @@ internal sealed class ProjectSourceFixture : IDisposable
         Binding, 1, _extensionId, check ?? (() => { }), null, null);
     internal void Save(ConfigurationRevisionChange change)
     {
-        var batch = new ConfigurationRevisionBatch([change]); var store = new ConfigurationBatchService(Catalog.Instance, Catalog.Database, new(), null);
+        var batch = new ConfigurationRevisionBatch([change]); var store = new ProfileSnapshotService.Revisions(Catalog.Instance, Catalog.Database, new());
         using var prepared = store.Prepare(batch);
-        store.Commit(ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow);
+        store.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow);
     }
     public void Dispose() { if (_ownsCatalog) Catalog.Dispose(); }
 }

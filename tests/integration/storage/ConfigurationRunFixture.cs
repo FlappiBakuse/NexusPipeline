@@ -114,8 +114,8 @@ internal sealed class ConfigurationRunFixture : IDisposable
             if (save)
             {
                 var change = new ConfigurationRevisionChange(address, 0, 1, contract, tree, ConfigurationUpdateKind.Manual);
-                new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(
-                    ConfigurationRevisionStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
+                new ProfileSnapshotService.Revisions(Source.Instance, Source.Database, new()).Commit(
+                    ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
             }
             return new ConfigurationRunResource(Guid.NewGuid(), Guid.NewGuid(), new(address, 1, contract, path)
                 { WritePolicy = new([""], [FileObjectKind.Directory]) { Documents = [new("tasks.json", ConfigurationSyntax.Json, true)] } }, [rule]);
@@ -185,20 +185,20 @@ internal sealed class ConfigurationRunFixture : IDisposable
         new RunAttemptAcceptance(Source.Instance, new(), Source.Database, null).Accept(new(Owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
     internal void Install(Guid journalId)
     {
-        new ConfigurationEditExchange(Source.Instance, Source.Database, new(), null).Install(journalId, default);
+        new ConfigurationEditExchange(Source.Instance, Source.Database, new()).Install(journalId, default);
         _installed.Add(journalId);
     }
     internal void Restore()
     {
         foreach (var id in _installed)
-            Assert.Equal(ConfigurationRecoveryResult.Restored, new ConfigurationEditExchange(Source.Instance, Source.Database, new(), null).Restore(id));
+            Assert.Equal(ConfigurationRecoveryResult.Restored, new ConfigurationEditExchange(Source.Instance, Source.Database, new()).Restore(id));
         _installed.Clear(); VerifyOriginal();
     }
     internal void SaveAgain()
     {
-        var revisions = new ConfigurationRevisionStore(Source.Instance, Source.Database, new());
+        var revisions = new ProfileSnapshotService.Revisions(Source.Instance, Source.Database, new());
         var change = new ConfigurationRevisionChange(Saved.Address, 1, 1, Saved.Contract, Saved.Tree, ConfigurationUpdateKind.Manual);
-        revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), Subject, change), change, DateTimeOffset.UtcNow);
+        revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), Subject, change), change, DateTimeOffset.UtcNow);
     }
     internal long Count(string table)
     {

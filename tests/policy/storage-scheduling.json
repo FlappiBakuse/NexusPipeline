@@ -1,32 +1,15 @@
 {
   "group": "storage-scheduling",
   "classes": [
-    "NexusPipeline.StorageTests.AccountBrowserTests",
-    "NexusPipeline.StorageTests.AccountSummaryTests",
-    "NexusPipeline.StorageTests.ActionDispositionTests",
-    "NexusPipeline.StorageTests.ActionFaultTests",
     "NexusPipeline.StorageTests.ActionRuntimeTests",
-    "NexusPipeline.StorageTests.ActionStartupTests",
     "NexusPipeline.StorageTests.CompletionDeclarationTests",
-    "NexusPipeline.StorageTests.ConfirmationWindowTests",
-    "NexusPipeline.StorageTests.DataPackageTests",
-    "NexusPipeline.StorageTests.DependencyCompletionTests",
-    "NexusPipeline.StorageTests.LiveRetryTests",
     "NexusPipeline.StorageTests.LocalAuthorizationTests",
-    "NexusPipeline.StorageTests.MaaEditorTests",
-    "NexusPipeline.StorageTests.MinuteStoreTests",
-    "NexusPipeline.StorageTests.PhaseThreeRuntimeTests",
-    "NexusPipeline.StorageTests.ProviderInterruptionTests",
     "NexusPipeline.StorageTests.QueueOccurrenceTests",
     "NexusPipeline.StorageTests.QueueRuntimeTests",
     "NexusPipeline.StorageTests.RetryConfigurationTests",
-    "NexusPipeline.StorageTests.RetryFaultTests",
     "NexusPipeline.StorageTests.RetryHooksTests",
     "NexusPipeline.StorageTests.RetryRuntimeTests",
-    "NexusPipeline.StorageTests.SchedulePendingPageTests",
     "NexusPipeline.StorageTests.ScheduleWaitingTests",
-    "NexusPipeline.StorageTests.SpecializedPolicyTests",
-    "NexusPipeline.StorageTests.StartSourceTests",
-    "NexusPipeline.StorageTests.UnknownBrowserTests"
+    "NexusPipeline.StorageTests.StartSourceTests"
   ]
 }

@@ -25,9 +25,7 @@ if (args is ["control-bearer-seed", .. var controlSeedArgs]) return await Bearer
 if (args is ["preview-domain-owner", .. var previewDomainArgs]) return await PreviewOwnerFixture.RunAsync(previewDomainArgs);
 if (args is ["capture-window-fixture", .. var windowCaptureArgs]) return WindowCaptureFixture.Run(windowCaptureArgs);
 if (args is ["--window-capture-worker"]) return await PreviewCaptureGate.RunAsync();
-if (args is ["notification-scheduled-recovery", .. var notificationScheduledArgs]) return await ScheduledCrashFixture.RunAsync(notificationScheduledArgs);
 if (args is ["execution-retry-hook", .. var executionRetryHookArgs]) return await RetryHookFixture.RunAsync(executionRetryHookArgs);
-if (args is ["execution-provider-recovery", .. var providerRecoveryArgs]) return await ProviderCrashFixture.RunAsync(providerRecoveryArgs);
 if (args is ["provider-fixture-worker", .. var providerArgs]) return await ExecutionProviderFixture.RunAsync(providerArgs);
 if (args is ["project-foreign-reader", .. var projectArgs]) return await ProjectDenialFixture.ForeignAsync(projectArgs);
 if (args is ["execution-target-recovery", .. var pcTargetRecoveryArgs]) return await TargetCrashFixture.RunAsync(pcTargetRecoveryArgs);
@@ -37,16 +35,11 @@ if (args is ["info", "-v", "all"] && File.Exists(Path.Combine(AppContext.BaseDir
 if (args is ["mumu-discovery-fixture-child"] && File.Exists(Path.Combine(AppContext.BaseDirectory, "mumu-discovery-fixture.json")))
     return await MuMuDiscoveryFixture.RunAsync(true);
 if (args is ["execution-hook-observe", .. var hookObserveArgs]) return await HookInterpreterFixture.RunAsync(hookObserveArgs);
-if (args is ["execution-hooks-recovery", .. var executionHooksRecoveryArgs]) return await HooksCrashFixture.RunAsync(executionHooksRecoveryArgs);
 if (args is ["execution-hook", .. var executionHookArgs]) return await ExecutionHookFixture.RunAsync(executionHookArgs);
 if (args is ["file-log-output", .. var fileLogArgs]) return await LogOutputFixture.RunAsync(fileLogArgs);
 if (args is ["process-output", .. var processOutputArgs]) return await ProcessOutputFixture.RunAsync(processOutputArgs);
-if (args is ["execution-terminal-recovery", .. var executionTerminalArgs]) return await TerminalCrashFixture.RunAsync(executionTerminalArgs);
 if (args is ["configuration-run-recovery", .. var runRecoveryArgs]) return await RunCrashFixture.RunAsync(runRecoveryArgs);
-if (args is ["configuration-edit-controller", .. var controllerArgs]) return await ControllerCrashFixture.RunAsync(controllerArgs);
-if (args is ["configuration-editor-session", .. var editorSessionArgs]) return await EditorCrashFixture.RunAsync(editorSessionArgs);
 if (args is ["configuration-editor-writer", .. var editorWriterArgs]) return await EditorWriterFixture.RunAsync(editorWriterArgs);
-if (args is ["configuration-edit", .. var editArgs]) return EditCrashFixture.Run(editArgs);
 
 if (args is ["native-ui-harness", .. var nativeUiArgs]) return await NativeUiHarness.RunAsync(nativeUiArgs);
 if (args is ["secret-store-read-harness", .. var secretHarnessArgs]) return await SecretStoreFixture.HarnessAsync(secretHarnessArgs);
@@ -64,14 +57,6 @@ if (args is ["history-ui-verify", .. var historyUiVerifyArgs]) return HistoryUiF
 if (args is ["history-ui-verify-harness", .. var historyUiVerifyHarnessArgs]) return await HistoryDatasetHarness.RunAsync(historyUiVerifyHarnessArgs, "history-ui-verify");
 if (args is ["native-engine-harness", .. var engineHarnessArgs]) return await NativeEngineHarness.RunAsync(engineHarnessArgs);
 
-if (args is ["configuration", .. var configurationArgs]) return await ConfigurationCrashFixture.RunAsync(configurationArgs);
-if (args is ["startup-journal", .. var startupArgs]) return await StartupJournalFixture.RunAsync(startupArgs);
-if (args is ["startup-recovery-owner", .. var recoveryOwnerArgs]) return await StartupJournalFixture.OwnRecoveryAsync(recoveryOwnerArgs);
-if (args is ["secret-preparation", .. var secretPrepareArgs]) return SecretCrashFixture.Run(secretPrepareArgs);
-if (args is ["secret-document", .. var secretDocumentArgs]) return DocumentCrashFixture.Run(secretDocumentArgs);
-if (args is ["manual-work", .. var manualWorkArgs]) return await ManualCrashFixture.RunAsync(manualWorkArgs);
-if (args is ["effect-gate", .. var gateArgs]) return EffectCrashFixture.Run(gateArgs);
-if (args is ["run-attempt", .. var attemptArgs]) return AttemptCrashFixture.Run(attemptArgs);
 if (args is ["desktop-exit", .. var exitArgs]) return await DesktopExitFixture.RunAsync(exitArgs);
 if (args is ["desktop-http", var address, var requestPath, var resultPath, var forgedPid, .. var desktopOptions] &&
     (desktopOptions.Length == 0 || desktopOptions is ["mode"]))

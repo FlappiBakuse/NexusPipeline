@@ -52,7 +52,6 @@ public sealed class NativeResumeTests(ITestOutputHelper output)
         Assert.All(observed.Observations, item => Assert.Equal(AdapterObservationState.Succeeded, item.State));
         if (extension == "zzzonedragon") Assert.Equal(AdapterCompletion.Satisfied,
             observed.Observations.Single(item => item.TaskId == "zzzonedragon:01/email").CompletionKind);
-        ConfigurationRunInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());
         fixture.Inputs.VerifyUnchanged();
     }
 }

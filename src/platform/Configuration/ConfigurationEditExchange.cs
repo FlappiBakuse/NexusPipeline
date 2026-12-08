@@ -12,9 +12,6 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Configuration;
 
-public enum EditFileBoundary { WorkspaceCreated, WorkspaceRecorded, PreserveStarted, OriginalPreserved,
-    PreserveRecorded, InstallStarted, CandidateInstalled, InstallRecorded }
-public interface IEditFileObserver { void Reached(EditFileBoundary boundary, Guid journalId); }
 internal sealed class ConfigurationRestorationFailure(Exception error) : IOException("configuration_restore_failed", error) { }
 
 public sealed class ConfigurationEditExchange
@@ -26,14 +23,12 @@ public sealed class ConfigurationEditExchange
     private readonly OperationStateStore _journals;
     private readonly OperationRecoveryStore _registry;
     private readonly FileEffectOutbox _effects;
-    private readonly IEditFileObserver? _observer;
 
-    public ConfigurationEditExchange(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        IEditFileObserver? observer)
+    public ConfigurationEditExchange(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         if (instance.InstanceId != database.InstanceId || instance.RuntimeRoot != database.RuntimeRoot)
             throw new IOException("configuration_store_instance_unbound");
-        _instance = instance; _database = database; _contracts = contracts; _observer = observer;
+        _instance = instance; _database = database; _contracts = contracts;
         _writers = new(database); _journals = new(instance, contracts); _registry = new(database); _effects = new(database);
     }
 
@@ -57,9 +52,8 @@ public sealed class ConfigurationEditExchange
         if (physical.Phase != JournalPhase.Prepared || binding.Prepared is not null)
             throw new IOException("configuration_edit_install_requires_reconciliation");
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var swap = new ConfigurationSwap(scanner, new(scanner, new(_instance, _contracts)));
+        var swap = new ScriptConfigSwapService(scanner, new(scanner, new(_instance, _contracts)));
         var prepared = swap.Prepare(binding.Plan, Stopped(journalId), cancellationToken);
-        Reached(EditFileBoundary.WorkspaceCreated, journalId);
         var document = binding.Document;
         document["participants"]!.AsArray().Add(new JsonObject
         {
@@ -69,19 +63,12 @@ public sealed class ConfigurationEditExchange
             ["identity"] = JsonSerializer.SerializeToNode(new ConfigurationWorkspaceCodec().Encode(prepared, physical.PlanDigest))
         });
         Save(document, JournalPhase.Prepared, "prepare-workspace", "completed");
-        Reached(EditFileBoundary.WorkspaceRecorded, journalId);
         Save(document, JournalPhase.Applying, "preserve-original", "started");
-        Reached(EditFileBoundary.PreserveStarted, journalId);
         swap.PreserveOriginal(prepared, Stopped(journalId));
-        Reached(EditFileBoundary.OriginalPreserved, journalId);
         Save(document, JournalPhase.Applying, "preserve-original", "completed");
-        Reached(EditFileBoundary.PreserveRecorded, journalId);
         Save(document, JournalPhase.Applying, "install-candidate", "started");
-        Reached(EditFileBoundary.InstallStarted, journalId);
         swap.InstallCandidate(prepared, Stopped(journalId));
-        Reached(EditFileBoundary.CandidateInstalled, journalId);
         Save(document, JournalPhase.Applied, "install-candidate", "completed");
-        Reached(EditFileBoundary.InstallRecorded, journalId);
     }
 
     public ConfigurationRecoveryResult Restore(Guid journalId) => Restore(journalId, null, null, null);
@@ -160,7 +147,6 @@ public sealed class ConfigurationEditExchange
         if (!observed.IsComplete || observed.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
         return observed;
     }
-    private void Reached(EditFileBoundary boundary, Guid journalId) => _observer?.Reached(boundary, journalId);
 
     private void Save(JsonObject document, JournalPhase phase, string step, string effect)
     {

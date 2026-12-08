@@ -151,9 +151,10 @@ internal static class ApplicationHost
         services.Admission.ConfigureEmulators(emulators);
         builder.Services.AddSingleton<ITaskAdapterPort>(taskAdapters);
         var execution = services.Consumer;
-        var configurationValues = new NexusPipeline.Host.Control.Configuration.ConfigurationValueUseCases(
-            new ValueService(instance, runtime.Database, contracts, instanceLease, resources));
-        var importService = new ConfigurationImportService(instance, runtime.Database, contracts, instanceLease, resources, providers: providers, observer: null);
+        var savedConfiguration = new ConfigurationValueService(runtime.Database, new(instance, runtime.Database, contracts),
+            instanceLease, resources, providers);
+        var configurationValues = new NexusPipeline.Host.Control.Configuration.ConfigurationValueUseCases(savedConfiguration);
+        var importService = new ConfigurationImportService(instance, runtime.Database, contracts, instanceLease, resources, providers: providers);
         var configurationImports = new NexusPipeline.Host.Control.Configuration.ImportUseCases(importService, contracts,
             new BindingSourceImport(runtime.Database, new ScriptSourceService(instance, runtime.Database, instanceLease, resources,
                 contracts, payloadRoots, extensions.Activator), importService));
@@ -174,14 +175,9 @@ internal static class ApplicationHost
         var extensionOperations = new ExtensionQueryService(instance, instanceLease, runtime.Database, contracts,
             payloadRoots);
         builder.Services.AddSingleton<IExtensionOperationQueries>(extensionOperations);
-        builder.Services.AddSingleton(new ConfigurationRevisionService(instance, runtime.Database, contracts, instanceLease, resources));
-        builder.Services.AddSingleton(new ConfigurationBatchService(instance, runtime.Database, contracts, instanceLease, resources, null));
-        builder.Services.AddSingleton(new ConfigurationPatchService(instance, runtime.Database, contracts, instanceLease, resources));
-        builder.Services.AddSingleton(new PatchBatchService(instance, runtime.Database, contracts, instanceLease, resources, null));
-        builder.Services.AddSingleton(new EditCompletionService(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery));
         builder.Services.AddSingleton(new ConfigurationRunPreparation(instance, runtime.Database, contracts, instanceLease, resources));
         builder.Services.AddSingleton(new RunCompletionService(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery, null));
-        using var configurationEdits = new ConfigurationEditController(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery, activator: extensions.Activator, observer: null);
+        using var configurationEdits = new NativeConfigEditorSession(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery, activator: extensions.Activator);
         builder.Services.AddSingleton(configurationEdits);
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
@@ -311,10 +307,9 @@ internal static class ApplicationHost
         var extensionFrontend = new ExtensionFrontendControl(controlAuthority, extensions.Activator); extensionFrontend.Map(app);
         if (desktop is not null) new NativeFrontendControl(controlAuthority, extensionFrontend.Clients, desktop, nativeClients).Map(app);
         if (desktop is not null) new DesktopLoginControl(controlAuthority, desktop, browserLogins, contracts).Map(app);
-        var nativeEditor = new NativeEditorService(instance, runtime.Database, contracts, instanceLease, resources, configurationEdits);
-        var bindingEditor = new BindingEditorService(instance, runtime.Database, contracts, resources, configurationEdits, nativeEditor,
+        var bindingEditor = new BindingEditorService(instance, runtime.Database, contracts, resources, configurationEdits,
             new ScriptSourceService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator));
-        new NativeConfigurationControl(controlAuthority, nativeEditor, bindingEditor, configurationEdits, contracts).Map(app);
+        new NativeConfigurationControl(controlAuthority, bindingEditor, configurationEdits).Map(app);
         new ConfigurationImportControl(controlAuthority, configurationImports).Map(app);
         await using var mediaControl = new NexusPipeline.Host.Control.Media.MediaUseCases(instance.InstanceId, services.LiveMedia);
         new MediaControl(controlAuthority, mediaControl, contracts).Map(app);
@@ -378,7 +373,7 @@ internal static class ApplicationHost
             configurationEdits.Drafts).Map(app);
         new EmulatorControl(controlAuthority, emulators, contracts).Map(app);
         new ConfigurationValueControl(controlAuthority, configurationValues, contracts).Map(app);
-        new ConfigurationReadControl(controlAuthority, new ConfigurationOverviewReader(instance, runtime.Database, instanceLease, contracts, providers)).Map(app);
+        new ConfigurationReadControl(controlAuthority, savedConfiguration).Map(app);
         var adapterControl = new AdapterControl(controlAuthority, new NexusPipeline.Host.Control.Configuration.AdapterUseCases(taskAdapters), contracts);
         adapterControl.Map(app);
         adapterControl.MapDraftDiscovery(app, taskAdapters, configurationEdits.Drafts);

@@ -108,6 +108,12 @@ class ControlMcpTests(unittest.TestCase):
         _, changed, _ = self.rpc("tools/call", dict(name="notifications_save", arguments=command), session)
         self.assertFalse(changed["result"]["isError"])
         self.assertEqual(1, changed["result"]["structuredContent"]["revision"])
+        args = dict(operationId=command["operationId"])
+        status, read, _ = self.rpc("tools/call", dict(name="operation_read", arguments=args), session)
+        self.assertEqual(200, status)
+        operation = json.loads(read["result"]["content"][0]["text"])
+        self.assertTrue(operation["found"])
+        self.assertEqual(command["operationId"], operation["operation"]["operationId"])
         status, data, _ = self.host.secret_request(self.address, "/control/v1/notifications/save",
             json.dumps(command).encode(), {"Content-Type": "application/json; charset=utf-8"})
         self.assertEqual(200, status)

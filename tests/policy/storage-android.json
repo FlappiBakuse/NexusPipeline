@@ -1,13 +1,10 @@
 {
   "group": "storage-android",
   "classes": [
-    "NexusPipeline.StorageTests.AndroidAuthorityTests",
-    "NexusPipeline.StorageTests.AndroidCancellationTests",
-    "NexusPipeline.StorageTests.AndroidMediaTests",
+    "NexusPipeline.StorageTests.AndroidDeviceTests",
     "NexusPipeline.StorageTests.AndroidMuMuTests",
-    "NexusPipeline.StorageTests.AndroidOutputTests",
-    "NexusPipeline.StorageTests.AndroidRecoveryTests",
     "NexusPipeline.StorageTests.AndroidRuntimeTests",
-    "NexusPipeline.StorageTests.OfflineRuleTests"
+    "NexusPipeline.StorageTests.DeviceProviderTests",
+    "NexusPipeline.StorageTests.EmulatorInstalledTests"
   ]
 }

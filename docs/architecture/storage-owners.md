@@ -9,7 +9,7 @@
 | `ExecutionUseCases` | `ExecutionControlService`、`ExecutionAdmissionService`、`ExecutionPlanBuilder` | `ExecutionSelectionPolicy`、准入规则 | 来源行、冻结计划、`runAttempt` journal | 受理后计划冻结，资源租约约束副作用 |
 | `ExecutionRuntimeConsumer` | `AttemptRuntimeSession`、`ExecutionRuntimeStep` | `RetryDecision`、执行与判定规则 | `ExecutionAttemptProjection`、writer 与结果行 | 确认真实 Job 停止并收集输出后再还原配置 |
 | `CompletionActionService` | `CompletionIntentSource`、`ExecutionRunFinality` | 完成动作策略 | 完成 intent 与回执 | 本机授权、排空、原生调用与宿主退出分步核验 |
-| `ConfigurationValueUseCases` | `ValueService`、`NativeEditorService`、`RunCompletionService` | 配置补丁、同步与恢复规则 | 配置修订、交换计划 | 核验 writer 停止与物理身份；业务成功不替代恢复证明 |
+| `ConfigurationValueUseCases` | `ConfigurationValueService`、`NativeConfigEditorSession`、`RunCompletionService` | 配置补丁、同步与恢复规则 | 配置修订、交换计划 | 核验 writer 停止与物理身份；业务成功不替代恢复证明 |
 | Host 日程生命周期 | `ScheduleRuntimeService`、`PersistentScheduleService` | `ScheduleMinutePolicy`、`StartupQueuePolicy` | occurrence、水位与已受理来源 | 未受理等待项可重验，已受理计划冻结 |
 | `RecordUseCases` | `RunRetentionService` | 运行留存规则 | `RunRecordStore`、`run.json`、直接媒体文件 | 先发布退役事实，再删除已结算运行的媒体 |
 | `NotificationUseCases` | `NotificationCatalogService`、`NotificationDeliveryService` | `NotificationRoutingPolicy` | 通知任务、投递 intent 与回执 | 网络结果未知时禁止自动重放 |
@@ -30,7 +30,7 @@ Platform 组合入口注册运行库和实例租约钩子。新库在建库事�
 
 - **执行与终态**：执行 writer 与取消入口直接调用 `ExecutionAttemptProjection` 并传入当前 `ContractReader`；`ExecutionRunFinality` 由 Platform 完成动作消费者直接使用，Core 保留纯决策数据及存在实际消费者的终态 observer 边界。配置解析、通知路由、插件使用期与实例租约均为实际运行中的独立边界。
 - **队列与完成主线**：`AutomationUseCases` / `ExchangeUseCases` 校验敏感动作权限 → `ExecutionAdmission` 冻结输入 → `BindingSkipStore` 调用 Core `RetryDecision` 分类 → `CompletionIntentSource` 汇总完成候选 → `LocalCompletionAuthorization` 核验真实本机来源 → `CompletionActionStore` / `Effects` 持久化倒计时与执行效果。
-- **配置主线**：`ValueService` 在入口解析并拥有类型化输入 → `ConfigurationPatchService` 在获取资源租约前后分别做幂等查询与 CAS → `ConfigurationRevisionStore` 持久发布。
+- `ConfigurationValueUseCases` 解析配置补丁并检查调用权限。`ConfigurationValueService` 校验快照修订。`ProfileSnapshotService` 在共享资源准入下发布配置文件和操作结果。
 - **调度主线**：`ScheduleRuntimeService` → `ScheduleOccurrenceStore`（内部调用 `ScheduleMinutePolicy`）→ 等待准入；单个日程遇到未知时区时只记录该日程诊断，不影响其他日程。
 
 ## 运行配置绑定证据

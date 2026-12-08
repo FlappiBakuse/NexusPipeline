@@ -59,7 +59,7 @@ internal static class ProviderConfigurationPolicy
 
     [SupportedOSPlatform("windows")]
     internal static IReadOnlyList<ConfigurationRevision> RequireSaved(ExecutionSelectionItem selection,
-        ExecutionProviderRegistry.PreparedExecutionProvider prepared, ConfigurationRevisionStore revisions) => prepared.Use(package =>
+        ExecutionProviderRegistry.PreparedExecutionProvider prepared, ProfileSnapshotService.Revisions revisions) => prepared.Use(package =>
     {
         if (selection.Script.Kind == AutomationKind.Generic || selection.Script.ExtensionId != prepared.ExtensionId ||
             selection.Binding.ScriptId != selection.Script.Id || selection.Binding.UserId != selection.User.Id)

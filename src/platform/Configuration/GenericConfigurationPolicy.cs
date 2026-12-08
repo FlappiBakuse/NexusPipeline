@@ -13,8 +13,8 @@ public static class GenericConfigurationPolicy
 
     public static ConfigurationContractStamp Contract(AutomationPath path) => new(1, DefinitionDigest(path), null, false);
 
-    public static ConfigurationRevision RequireSaved(AutomationBinding binding, AutomationScript script,
-        AutomationPath path, ConfigurationRevisionStore revisions)
+    internal static ConfigurationRevision RequireSaved(AutomationBinding binding, AutomationScript script,
+        AutomationPath path, ProfileSnapshotService.Revisions revisions)
     {
         var (address, contract) = RequireDefinition(binding, script, path);
         return RequireRevision(binding, address, contract, revisions.Read(address));

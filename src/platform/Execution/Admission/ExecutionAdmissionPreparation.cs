@@ -38,7 +38,7 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
             }
             var configurations = new Dictionary<string, PreparedConfigurationRun>(StringComparer.Ordinal);
             var preparation = new ConfigurationRunPreparation(instance, database, contracts, lease, resources);
-            var revisions = new ConfigurationRevisionStore(instance, database, contracts);
+            var revisions = new ProfileSnapshotService.Revisions(instance, database, contracts);
             foreach (var step in wire.Steps.Where(step => step.ConfigurationTargets.Count != 0))
             {
                 var slots = wire.ConfigurationSlots.Where(slot => slot.StepId == step.StepId).ToArray();

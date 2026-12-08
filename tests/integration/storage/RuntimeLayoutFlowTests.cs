@@ -112,9 +112,9 @@ public sealed class RuntimeLayoutFlowTests
         var binding = catalog.Bindings.Single(item => item.Id == source.BindingA);
         var script = catalog.Scripts.Single(item => item.Id == source.ScriptId);
         var resource = GenericConfigurationPolicy.ResourceId(Assert.Single(script.ConfigurationPaths));
-        var revision = new ConfigurationRevisionStore(source.Instance, source.Database, new()).Read(new(binding.Id, resource))?.Revision ?? 0;
+        var revision = new ProfileSnapshotService.Revisions(source.Instance, source.Database, new()).Read(new(binding.Id, resource))?.Revision ?? 0;
         var service = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, null, null);
+            fixture.Base.Resources, null);
         Assert.True(service.Import("local:runtime-layout", new(Guid.NewGuid(), binding.Id, binding.Revision,
             script.Revision, [new(resource, revision)]), DateTimeOffset.UtcNow, default, false, null, null).IsNew);
     }

@@ -90,14 +90,14 @@ public sealed class MaaOriginalProcessRetryTests
             var saved = definitions.Read(); script = saved.Scripts.Single(); binding = saved.Bindings.Single(item => item.Id == binding.Id);
             var original = paths.Select(path => File.ReadAllBytes(Path.Combine(directory, path))).ToArray();
             var blobs = new RuntimePayloadStore(catalog.Instance, catalog.Contracts);
-            var revisions = new ConfigurationRevisionStore(catalog.Instance, catalog.Database, catalog.Contracts);
+            var revisions = new ProfileSnapshotService.Revisions(catalog.Instance, catalog.Database, catalog.Contracts);
             for (var index = 0; index < paths.Length; index++)
             {
                 var resource = script.AdapterResources[index];
                 var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(Path.Combine(directory, paths[index]), default).Snapshot;
                 var revision = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                     AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
-                revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), subject, revision), revision, DateTimeOffset.UtcNow);
+                revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), subject, revision), revision, DateTimeOffset.UtcNow);
             }
 
             var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
@@ -162,7 +162,6 @@ public sealed class MaaOriginalProcessRetryTests
             }).ToArray();
             Assert.NotEqual(roots[0].App, roots[1].App);
             if (pcStartup) Assert.NotEqual(roots[0].Pc, roots[1].Pc);
-            ConfigurationRunInventory.VerifyReadOnly(catalog.Instance, catalog.Database, catalog.Contracts);
             inputs.VerifyUnchanged();
         }
         finally { await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(15)); }

@@ -48,13 +48,13 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
         var digest = RequestDigest(bindingId, bindingRevision, expectedRevision, extensionId, choice, intents);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         var source = SecretDocumentRows.Find(connection, null, operationId);
-        if (source is null) return new ConfigurationRevisionStore(instance, database, contracts)
+        if (source is null) return new ProfileSnapshotService.Revisions(instance, database, contracts)
             .LookupSource(operationId, subject, Address(bindingId), digest);
         if (source.SubjectId != subject || providerId is not null && source.ExtensionId != providerId ||
             source.ProjectChoice?.Change is not { } change ||
             change.Address != Address(bindingId) || change.SourceRequestDigest != digest) throw new Core.Operations.OperationConflictException();
         _ = SecretDocumentRows.ReadCommit(connection, null, source);
-        return new ConfigurationRevisionStore(instance, database, contracts).LookupSource(ProjectChoicePublication.Child(operationId),
+        return new ProfileSnapshotService.Revisions(instance, database, contracts).LookupSource(ProjectChoicePublication.Child(operationId),
             subject, Address(bindingId), digest) is { } saved ? saved with { OperationId = operationId } : throw new IOException("project_secret_result_missing");
     }
 
@@ -68,10 +68,10 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
         var change = new ConfigurationRevisionChange(Address(project.BindingId), expectedRevision, project.BindingRevision,
             Contract(project), tree, ConfigurationUpdateKind.Manual)
         { SourceRequestDigest = RequestDigest(project.BindingId, project.BindingRevision, expectedRevision, project.Consumer.Installed.ExtensionId, project.Selection, null) };
-        var store = new ConfigurationRevisionStore(instance, database, contracts);
+        var store = new ProfileSnapshotService.Revisions(instance, database, contracts);
         using var prepared = store.Prepare(change);
         requireCurrent();
-        return store.Commit(ConfigurationRevisionStore.Identity(operationId, subject, change), prepared, acceptedAt);
+        return store.Commit(ProfileSnapshotService.Revisions.Identity(operationId, subject, change), prepared, acceptedAt);
     }
 
     [SupportedOSPlatform("windows")]
@@ -120,7 +120,7 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
             Contract(project), tree, ConfigurationUpdateKind.Manual)
         { SourceRequestDigest = RequestDigest(project.BindingId, project.BindingRevision, expectedRevision, project.Consumer.Installed.ExtensionId,
             project.Selection, edits.Select(edit => edit.Intent).ToArray()) };
-        using var prepared = new ConfigurationRevisionStore(instance, database, contracts).Prepare(change);
+        using var prepared = new ProfileSnapshotService.Revisions(instance, database, contracts).Prepare(change);
         var publication = prepared.Use((frozen, manifest) => new ProjectChoicePublication(frozen, manifest, acceptedAt));
         long revision;
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))

@@ -72,7 +72,7 @@ internal sealed class ConfigurationValueControl
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class ConfigurationReadControl(ControlAuthentication authority, ConfigurationOverviewReader reader)
+internal sealed class ConfigurationReadControl(ControlAuthentication authority, ConfigurationValueService reader)
 {
     internal void Map(WebApplication app)
     {
@@ -80,7 +80,7 @@ internal sealed class ConfigurationReadControl(ControlAuthentication authority, 
         {
             authority.Require(context, ControlCapability.ConfigurationRead);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            return Results.Json(reader.Read(ControlQueryValues.Id(bindingId)), NotificationUseCases.Json);
+            return Results.Json(reader.ReadOverview(ControlQueryValues.Id(bindingId)), NotificationUseCases.Json);
         });
     }
 }

@@ -33,15 +33,11 @@ internal static class ProjectChoicePublisher
         SqliteConnection connection, SqliteTransaction transaction, Guid operation, string subject, ProjectChoicePublication publication)
     {
         var child = ProjectChoicePublication.Child(operation); var change = publication.Change;
-        if (OperationRows.ReadExisting(connection, transaction, ConfigurationRevisionStore.Identity(child, subject, change))?.Status != "completed")
+        if (OperationRows.ReadExisting(connection, transaction, ProfileSnapshotService.Revisions.Identity(child, subject, change))?.Status != "completed")
             throw new IOException("project_secret_result_unbound");
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT binding_id,resource_id,revision,has_changes,source_request_digest FROM main.configuration_mutations WHERE operation_id=$id;";
-        command.Parameters.AddWithValue("$id", child.ToString("D"));
-        using (var row = command.ExecuteReader())
-            if (!row.Read() || row.GetString(0) != change.Address.BindingId.ToString("D") || row.GetString(1) != change.Address.ResourceId ||
-                row.GetInt64(2) != change.ExpectedRevision + 1 || !row.GetBoolean(3) || row.GetString(4) != change.SourceRequestDigest)
-                throw new IOException("project_secret_result_unbound");
+        var (item, source) = ConfigurationBatchReceipt.ReadSingle(connection, transaction, child);
+        if (item.Address != change.Address || item.Revision != change.ExpectedRevision + 1 || !item.Changed || source != change.SourceRequestDigest)
+            throw new IOException("project_secret_result_unbound");
         var saved = ConfigurationRevisionRows.Read(connection, transaction, change.Address, change.ExpectedRevision + 1,
             new ConfigurationSnapshotCodec(new(instance, contracts)), null);
         if (saved.Manifest != publication.Manifest) throw new IOException("project_secret_manifest_changed");
@@ -60,13 +56,13 @@ internal static class ProjectChoicePublisher
     internal static ConfigurationSaveResult Commit(RuntimeInstance instance, NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase database, ContractReader contracts,
         SqliteConnection connection, SqliteTransaction transaction, Guid operation, string subject, ProjectChoicePublication publication)
     {
-        var store = new ConfigurationRevisionStore(instance, database, contracts);
+        var store = new ProfileSnapshotService.Revisions(instance, database, contracts);
         using var prepared = store.Prepare(publication.Change);
         return prepared.Use((change, manifest) =>
         {
             if (manifest != publication.Manifest) throw new IOException("project_secret_manifest_changed");
             var child = ProjectChoicePublication.Child(operation);
-            return store.CommitInside(connection, transaction, ConfigurationRevisionStore.Identity(child, subject, change), change, manifest,
+            return store.CommitInside(connection, transaction, ProfileSnapshotService.Revisions.Identity(child, subject, change), change, manifest,
                 publication.AcceptedAt) with { OperationId = operation };
         });
     }

@@ -207,7 +207,7 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
 
         void AssertReads(NexusStateDatabase database)
         {
-            var revisions = new ConfigurationRevisionStore(instance, database, new());
+            var revisions = new ProfileSnapshotService.Revisions(instance, database, new());
             foreach (var profile in profiles)
             {
                 Assert.Equal(profile.Fingerprint, ConfigurationFileTree.Fingerprint(profile.Path));

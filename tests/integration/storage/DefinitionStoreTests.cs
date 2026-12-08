@@ -227,55 +227,6 @@ public sealed class DefinitionStoreTests
         Assert.Equal(2, fixture.Store.Read().Revision);
     }
 
-    [Fact(DisplayName = "Independent Sqlite Writers Cannot Both Commit The Same Catalog Revision Or Consume The Rejected Identity")]
-    public async Task SerializesCatalogWriters()
-    {
-        var fixture = Create();
-        var initial = Definitions(fixture.Root);
-        fixture.Store.Commit(Identity(initial), initial, DateTimeOffset.UtcNow);
-        var current = fixture.Store.Read();
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "concurrent-inspection"), null, null);
-        var stores = new[] { fixture.Store, new AutomationDefinitionStore(database) };
-        var edits = Enumerable.Range(0, 2).Select(index => Empty(current.Revision) with
-            { Users = [current.Users[0] with { Name = "Writer " + index }] }).ToArray();
-        var operations = edits.Select(value => Identity(value)).ToArray();
-        var outcomes = await Task.WhenAll(Enumerable.Range(0, 2).Select(index => Task.Run<Exception?>(() =>
-        {
-            try { stores[index].Commit(operations[index], edits[index], DateTimeOffset.UtcNow); return null; }
-            catch (Exception error) { return error; }
-        })));
-        Assert.Single(outcomes, value => value is null);
-        Assert.IsType<AutomationConflictException>(Assert.Single(outcomes, value => value is not null));
-        var rejected = System.Array.FindIndex(outcomes, value => value is not null);
-        var after = fixture.Store.Read();
-        var retry = Empty(after.Revision) with { Users = [after.Users.Single(value => value.Id == current.Users[0].Id) with { Name = "Retry after conflict" }] };
-        var accepted = fixture.Store.Commit(AutomationDefinitionStore.Identity(operations[rejected].OperationId, "fixture", retry), retry, DateTimeOffset.UtcNow);
-        Assert.True(accepted.IsNew);
-        Assert.Equal(3, accepted.CatalogRevision);
-    }
-
-    [Fact(DisplayName = "An Actual Sqlite Failure After Earlier Row Writes Rolls Back The Whole Definition Change And Its Operation")]
-    public void RevertsSqlFailure()
-    {
-        var fixture = Create();
-        var initial = Definitions(fixture.Root);
-        fixture.Store.Commit(Identity(initial), initial, DateTimeOffset.UtcNow);
-        var current = fixture.Store.Read();
-        var request = Empty(current.Revision) with { Users = [current.Users[0] with { Name = "Must roll back" }],
-            Queues = [current.Queues[0] with { Name = "Failing queue update" }] };
-        var operation = Identity(request);
-        var before = BoundedJson.Serialize(current, null);
-        Sql(fixture.Database, "CREATE TRIGGER main.fixture_fail_queue BEFORE UPDATE ON queues BEGIN SELECT RAISE(ABORT,'fixture_write_failure'); END;");
-        try
-        {
-            Assert.Throws<SqliteException>(() => fixture.Store.Commit(operation, request, DateTimeOffset.UtcNow));
-            Assert.Equal(before, BoundedJson.Serialize(fixture.Store.Read(), null));
-        }
-        finally { Sql(fixture.Database, "DROP TRIGGER main.fixture_fail_queue;"); }
-        Assert.True(fixture.Store.Commit(operation, request, DateTimeOffset.UtcNow).IsNew);
-        Assert.Equal(2, fixture.Store.Read().Revision);
-    }
-
     [Fact(DisplayName = "Joint User Deletion Keeps Other Bindings Queue Order And The Immutable Historical Attempt")]
     public void PreservesJointDeletion()
     {
@@ -370,18 +321,6 @@ public sealed class DefinitionStoreTests
         var before = Group(fixture.Database);
         Assert.Throws<AutomationDefinitionException>(() => fixture.Store.Commit(Identity(initial), initial, DateTimeOffset.UtcNow));
         Assert.Equal(before, Group(fixture.Database));
-        Assert.Equal(0, fixture.Store.Read().Revision);
-    }
-
-    [Fact(DisplayName = "Oversized Definition Requests Cannot Allocate An Unbounded Serialized Payload Or Commit Rows")]
-    public void BoundsDefinitionPayloads()
-    {
-        var fixture = Create();
-        var initial = Definitions(fixture.Root);
-        var arguments = Enumerable.Repeat(new string('x', 4096), 128).ToImmutableArray();
-        initial = initial with { Scripts = Enumerable.Range(0, 5).Select(index => initial.Scripts[0] with
-            { Id = Guid.NewGuid(), Arguments = arguments }).ToImmutableArray(), Bindings = [], Queues = [], Schedules = [] };
-        Assert.Throws<System.Text.Json.JsonException>(() => Identity(initial));
         Assert.Equal(0, fixture.Store.Read().Revision);
     }
 

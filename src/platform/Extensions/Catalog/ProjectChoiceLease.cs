@@ -16,7 +16,7 @@ internal sealed class ProjectChoiceLease : IDisposable
     private readonly RuntimeInstance _instance;
     private readonly InstanceLease _lease;
     private readonly NexusStateDatabase _database;
-    private readonly ConfigurationRevisionStore _revisions;
+    private readonly ProfileSnapshotService.Revisions _revisions;
     private readonly StoredConfigurationRevision _saved;
     private readonly ResourceOperationLease _root;
     private readonly List<IDisposable> _held = [];
@@ -34,7 +34,7 @@ internal sealed class ProjectChoiceLease : IDisposable
         _instance = instance; _database = database; _lease = lease; _revisions = new(instance, database, contracts);
         _bindingRevision = bindingRevision; _extensionId = extensionId;
         lease.VerifyHeld(instance); var address = ProjectChoiceStore.Address(bindingId);
-        _root = resources.TryAcquire(Guid.NewGuid(), [new(ConfigurationRevisionService.ResourceKey(address), ResourceClaimMode.Reference),
+        _root = resources.TryAcquire(Guid.NewGuid(), [new(ProfileSnapshotService.Revisions.ResourceKey(address), ResourceClaimMode.Reference),
             new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("project_selection_unavailable");
         try

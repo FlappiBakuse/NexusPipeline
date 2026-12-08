@@ -91,7 +91,7 @@ public sealed class SecretProjectTests
     {
         using var project = new ProjectSourceFixture(); var fixture = project.Catalog;
         using var existing = Choice(project, 0);
-        project.Revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "prior", existing.Publication.Change),
+        project.Revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "prior", existing.Publication.Change),
             existing.Prepared, DateTimeOffset.UtcNow);
         using var material = new SecretValue(PrivateValue); var operation = Guid.NewGuid();
         var name = ProjectChoicePublication.Name(project.Binding);

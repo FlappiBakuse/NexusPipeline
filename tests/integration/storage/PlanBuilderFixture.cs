@@ -90,7 +90,7 @@ internal sealed class PlanBuilderFixture : IDisposable
     private void SeedSavedConfigurations()
     {
         var catalog = Definitions.Read();
-        var store = new ConfigurationRevisionStore(Instance, Database, new());
+        var store = new ProfileSnapshotService.Revisions(Instance, Database, new());
         var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Instance, new()));
         var scripts = catalog.Scripts.ToDictionary(script => script.Id);
         var roots = catalog.Roots.ToDictionary(root => root.Id);
@@ -100,7 +100,7 @@ internal sealed class PlanBuilderFixture : IDisposable
                 var tree = archive.Capture(Path.Combine(roots[path.RootId].Path, path.RelativePath), default).Snapshot;
                 var change = new ConfigurationRevisionChange(new(binding.Id, GenericConfigurationPolicy.ResourceId(path)), 0, binding.Revision,
                     GenericConfigurationPolicy.Contract(path), tree, ConfigurationUpdateKind.Manual);
-                store.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "builder-fixture", change), change, CreatedAt);
+                store.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "builder-fixture", change), change, CreatedAt);
             }
     }
 

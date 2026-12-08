@@ -231,7 +231,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, NexusStateDataba
             "SELECT EXISTS(SELECT 1 FROM main.configuration_edit_sessions WHERE session_id=$operation AND writer_gate=1);";
         if ((long)command.ExecuteScalar()! != 1) throw new IOException("writer_job_closure_gate_unbound");
         command.CommandText = run ? "SELECT journal_id,operation_id FROM main.configuration_run_resources WHERE session_id=$operation ORDER BY journal_id;" :
-            "SELECT journal_id,$operation FROM main.configuration_edit_resources WHERE session_id=$operation ORDER BY journal_id;";
+            "SELECT journal_id,$operation FROM main.operation_journals WHERE operation_id=$operation AND operation_kind='configEdit' ORDER BY journal_id;";
         var members = new Dictionary<Guid, Guid>();
         using (var rows = command.ExecuteReader()) while (rows.Read()) members.Add(Guid.Parse(rows.GetString(0)), Guid.Parse(rows.GetString(1)));
         if (!members.TryGetValue(journalId, out var childOperation) || !members.Keys.OrderBy(id => id.ToString("D"), StringComparer.Ordinal).SequenceEqual(value.JournalIds))

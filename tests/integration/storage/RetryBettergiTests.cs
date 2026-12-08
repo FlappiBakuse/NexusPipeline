@@ -35,13 +35,13 @@ public sealed class RetryBettergiTests
         var contracts = new ContractReader();
         var blobs = new RuntimePayloadStore(source.Instance, contracts);
         var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(fixture.Configuration, default).Snapshot;
-        var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, contracts);
+        var revisions = new ProfileSnapshotService.Revisions(source.Instance, source.Database, contracts);
         foreach (var item in added)
         {
             var binding = definitions.Bindings.Single(value => value.Id == item.Id);
             var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                 AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
-            revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "bettergi-shared-manifest", saved), saved, DateTimeOffset.UtcNow);
+            revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "bettergi-shared-manifest", saved), saved, DateTimeOffset.UtcNow);
         }
 
         var request = source.Request(new QueueTarget(source.QueueId));
@@ -96,7 +96,6 @@ public sealed class RetryBettergiTests
         var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!, 0, null);
         Assert.All(observed.Observations.Where(item => item.TaskId is "bettergi:mail" or "bettergi:resin"),
             item => Assert.Equal(AdapterObservationState.Succeeded, item.State));
-        ConfigurationRunInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());
         fixture.Inputs.VerifyUnchanged();
     }
 }

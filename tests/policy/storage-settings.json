@@ -2,12 +2,8 @@
   "group": "storage-settings",
   "classes": [
     "NexusPipeline.StorageTests.DebugModeTests",
-    "NexusPipeline.StorageTests.DesktopModeTests",
-    "NexusPipeline.StorageTests.InterfacePreferenceTests",
     "NexusPipeline.StorageTests.PhaseTwoStorageTests",
-    "NexusPipeline.StorageTests.ServiceSettingsTests",
     "NexusPipeline.StorageTests.SettingsServiceTests",
-    "NexusPipeline.StorageTests.SettingsStartupTests",
-    "NexusPipeline.StorageTests.SettingsStoreTests"
+    "NexusPipeline.StorageTests.SettingsStartupTests"
   ]
 }

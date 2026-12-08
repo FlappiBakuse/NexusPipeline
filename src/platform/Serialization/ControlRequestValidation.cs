@@ -96,7 +96,7 @@ internal static class ControlRequestValidation
     {
         Envelope(body.Format, body.Version, "configuration-value");
         Require(Revision(body.ExpectedBindingRevision, 1) && Text(body.RelativePath, 0, 1024) &&
-            body.Syntax is "json" or "jsonWithComments" or "yaml");
+            body.Syntax is "json" or "jsonWithComments" or "yaml" or "ini");
         ValidatePatch(body.Patch);
         return body;
     }

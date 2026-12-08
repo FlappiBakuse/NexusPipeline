@@ -63,9 +63,7 @@ internal static class ConfigurationJournalBinding
         var participants = document.GetProperty("participants");
         var count = participants.GetArrayLength();
         var hasOutput = HasSealedOutput(participants);
-        var proofIndex = hasOutput ? 2 : 1;
-        var hasProof = count == proofIndex + 1 && HasFormat(participants[proofIndex], ConfigurationRestorationProof.Format);
-        if (count > 1 + (hasOutput ? 1 : 0) + (hasProof ? 1 : 0) || count > 0 &&
+        if (count > 1 + (hasOutput ? 1 : 0) || count > 0 &&
             (participants[0].GetProperty("kind").GetString() != "directory" || !HasFormat(participants[0], "nexus.configuration.workspace")))
             throw new JsonException("configuration_participant_unknown");
         var prepared = count == 0 ? null : new ConfigurationWorkspaceCodec()
@@ -78,26 +76,14 @@ internal static class ConfigurationJournalBinding
             var codec = new EditOutputCodec(instance, contracts, new(instance, contracts));
             prepared = codec.Read(codec.ReadReference(participants[1].GetProperty("identity")), prepared!, physical.PlanDigest, database, verifyOutputContent);
         }
-        if (hasProof)
-            prepared = prepared! with { Reconstruction = ConfigurationRestorationProof.Read(participants[proofIndex], participants[0], plan, physical) };
-        if (ValidateReceipts(document.GetProperty("receipts"), hasOutput, hasProof))
-        {
-            if (prepared is null || plan.Before.Snapshot.Shape == FileObjectKind.Missing ||
-                physical.Phase is not (JournalPhase.Reverting or JournalPhase.Reverted or JournalPhase.Committed or JournalPhase.Quarantined))
-                throw new JsonException("configuration_reconstruction_intent_unbound");
-            prepared = prepared with { ReconstructionStarted = true };
-        }
+        ValidateReceipts(document.GetProperty("receipts"), hasOutput);
         return new(plan, prepared, physical);
     }
 
-    private static bool ValidateReceipts(JsonElement receipts, bool hasOutput, bool hasProof)
+    private static void ValidateReceipts(JsonElement receipts, bool hasOutput)
     {
         var installed = false;
         var sealedOutput = false;
-        var retiring = false;
-        var reconstructionStarted = false;
-        var reconstructed = false;
-        var restored = false;
         foreach (var receipt in receipts.EnumerateArray())
         {
             var step = receipt.GetProperty("stepId").GetString();
@@ -106,12 +92,6 @@ internal static class ConfigurationJournalBinding
             {
                 "prepare-workspace" => effect == "completed",
                 "seal-output" => effect == "completed" && hasOutput && installed && !sealedOutput,
-                ConfigurationRestorationProof.Step => retiring && !restored && (effect switch
-                {
-                    "started" => !reconstructionStarted && receipt.GetProperty("detailCode").GetString() == ConfigurationRestorationProof.Intent,
-                    "completed" => reconstructionStarted && hasProof && !reconstructed,
-                    _ => false
-                }),
                 "preserve-original" or "install-candidate" => effect is "started" or "completed",
                 "retire-candidate" or "restore-original" => effect is "started" or "reverted",
                 "verify-no-effect" => effect == "notExecuted",
@@ -123,14 +103,8 @@ internal static class ConfigurationJournalBinding
                 throw new JsonException("configuration_receipt_unknown");
             installed |= step == "install-candidate" && effect == "completed";
             sealedOutput |= step == "seal-output";
-            retiring |= step == "retire-candidate" && effect == "started";
-            reconstructionStarted |= step == ConfigurationRestorationProof.Step && effect == "started";
-            reconstructed |= step == ConfigurationRestorationProof.Step && effect == "completed";
-            restored |= step == "restore-original" && effect == "reverted";
         }
         if (hasOutput != sealedOutput) throw new JsonException("configuration_edit_output_receipt_unbound");
-        if (hasProof != reconstructed) throw new JsonException("configuration_reconstruction_receipt_unbound");
-        return reconstructionStarted;
     }
 
     private static bool HasSealedOutput(JsonElement participants) =>

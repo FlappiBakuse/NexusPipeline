@@ -90,13 +90,6 @@ public static class RevisionBatchPolicy
     }
 }
 
-public interface IConfigurationRevisionStore
-{
-    ConfigurationRevision? Read(ConfigurationAddress address);
-    ConfigurationSaveResult? Lookup(OperationIdentity operation, ConfigurationRevisionChange change);
-    ConfigurationSaveResult Commit(OperationIdentity operation, ConfigurationRevisionChange change, DateTimeOffset acceptedAt);
-}
-
 public sealed record ConfigurationReadStamp(ConfigurationAddress Address, long ExpectedRevision,
     long ExpectedBindingRevision, ConfigurationContractStamp Contract, string RelativePath, string SourceSha256);
 

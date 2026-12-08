@@ -21,12 +21,6 @@ CREATE TABLE operation_state_versions (
     PRIMARY KEY(journal_id,revision)
 ) STRICT, WITHOUT ROWID;
 
-CREATE TABLE configuration_edit_outputs (
-    journal_id TEXT PRIMARY KEY REFERENCES operation_journals(journal_id) ON DELETE CASCADE,
-    digest TEXT NOT NULL CHECK(length(digest)=64),
-    output_json BLOB NOT NULL CHECK(length(output_json) BETWEEN 1 AND 2097152)
-) STRICT, WITHOUT ROWID;
-
 -- Rebuildable projections.
 CREATE TABLE history_runs (
     run_id TEXT PRIMARY KEY,
@@ -597,7 +591,7 @@ CREATE INDEX automation_assets_id ON automation_assets(asset_id);
 
 INSERT INTO "automation_catalog_state" VALUES(1,0,NULL);
 
-CREATE TABLE configuration_revisions (
+CREATE TABLE config_profiles (
     binding_id TEXT NOT NULL CHECK(length(binding_id)=36),
     resource_id TEXT NOT NULL CHECK(length(resource_id) BETWEEN 1 AND 120),
     revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
@@ -610,51 +604,21 @@ CREATE TABLE configuration_revisions (
     manifest_path TEXT NOT NULL,
     manifest_digest TEXT NOT NULL CHECK(length(manifest_digest)=64),
     manifest_size INTEGER NOT NULL CHECK(manifest_size BETWEEN 1 AND 2097152),
-    PRIMARY KEY(binding_id,resource_id,revision)) STRICT;
-
-CREATE TABLE configuration_current (
-    binding_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    PRIMARY KEY(binding_id,resource_id),
-    FOREIGN KEY(binding_id,resource_id,revision) REFERENCES configuration_revisions(binding_id,resource_id,revision)) STRICT;
-
-CREATE TABLE config_profiles (
-    binding_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    script_id TEXT NOT NULL,
-    relative_path TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    upstream_filename TEXT NOT NULL,
+    is_current INTEGER NOT NULL CHECK(is_current IN (0,1)),
+    relative_path TEXT UNIQUE COLLATE NOCASE,
+    upstream_filename TEXT,
     fingerprint TEXT,
     previous_fingerprint TEXT,
-    publication_id TEXT NOT NULL UNIQUE,
-    tree_json TEXT NOT NULL,
-    version_json TEXT NOT NULL,
-    PRIMARY KEY(binding_id,resource_id)) STRICT;
+    publication_id TEXT UNIQUE,
+    tree_json TEXT,
+    version_json TEXT,
+    CHECK((publication_id IS NULL AND relative_path IS NULL AND upstream_filename IS NULL AND fingerprint IS NULL
+        AND previous_fingerprint IS NULL AND tree_json IS NULL AND version_json IS NULL)
+        OR (publication_id IS NOT NULL AND relative_path IS NOT NULL AND upstream_filename IS NOT NULL
+        AND tree_json IS NOT NULL AND version_json IS NOT NULL)),
+    PRIMARY KEY(binding_id,resource_id,revision)) STRICT;
 
-CREATE TABLE configuration_revision_assets (
-    binding_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    digest TEXT NOT NULL,
-    PRIMARY KEY(binding_id,resource_id,revision,digest),
-    FOREIGN KEY(binding_id,resource_id,revision) REFERENCES configuration_revisions(binding_id,resource_id,revision),
-    FOREIGN KEY(digest) REFERENCES file_payload_catalog(digest) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE INDEX configuration_revision_assets_digest ON configuration_revision_assets(digest);
-
-CREATE TABLE configuration_mutations (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    binding_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    has_changes INTEGER NOT NULL CHECK(has_changes IN (0,1)),
-    source_request_digest TEXT CHECK(source_request_digest IS NULL OR length(source_request_digest)=64),
-    FOREIGN KEY(binding_id,resource_id,revision) REFERENCES configuration_revisions(binding_id,resource_id,revision),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
+CREATE UNIQUE INDEX config_profiles_current ON config_profiles(binding_id,resource_id) WHERE is_current=1;
 
 CREATE TABLE configuration_edit_sessions (
     session_id TEXT PRIMARY KEY NOT NULL,
@@ -664,25 +628,11 @@ CREATE TABLE configuration_edit_sessions (
     expected_binding_revision INTEGER NOT NULL CHECK(expected_binding_revision BETWEEN 1 AND 9007199254740991),
     completion_operation_id TEXT UNIQUE,
     source_request_digest TEXT CHECK(source_request_digest IS NULL OR (length(source_request_digest)=64 AND source_request_digest NOT GLOB '*[^0-9a-f]*')),
+    resources_json TEXT NOT NULL,
     writer_gate INTEGER NOT NULL DEFAULT 0 CHECK(writer_gate IN (0,1)),
     CHECK((phase IN (0,1) AND completion_operation_id IS NULL) OR (phase IN (2,3) AND completion_operation_id IS NOT NULL)),
     FOREIGN KEY(completion_operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY(session_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE configuration_edit_resources (
-    session_id TEXT NOT NULL REFERENCES configuration_edit_sessions(session_id),
-    resource_id TEXT NOT NULL CHECK(length(resource_id) BETWEEN 1 AND 120),
-    expected_revision INTEGER NOT NULL CHECK(expected_revision BETWEEN 0 AND 9007199254740990),
-    contract_revision INTEGER NOT NULL CHECK(contract_revision BETWEEN 1 AND 9007199254740991),
-    contract_digest TEXT NOT NULL CHECK(length(contract_digest)=64),
-    instance_key TEXT CHECK(instance_key IS NULL OR length(instance_key) BETWEEN 1 AND 256),
-    requires_instance INTEGER NOT NULL CHECK(requires_instance IN (0,1)),
-    journal_id TEXT NOT NULL UNIQUE,
-    plan_path TEXT NOT NULL,
-    plan_digest TEXT NOT NULL CHECK(length(plan_digest)=64),
-    PRIMARY KEY(session_id,resource_id),
-    FOREIGN KEY(journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
 CREATE UNIQUE INDEX configuration_edit_one_open_binding ON configuration_edit_sessions(binding_id) WHERE phase IN (0,1);
@@ -703,6 +653,8 @@ CREATE TABLE configuration_run_sessions (
     closed_elapsed_milliseconds INTEGER CHECK(closed_elapsed_milliseconds BETWEEN 0 AND 922337203685477),
     primary_job_name TEXT CHECK(primary_job_name IS NULL OR length(primary_job_name)=50),
     invocation_ordinal INTEGER NOT NULL DEFAULT 1 CHECK(invocation_ordinal BETWEEN 1 AND 99),
+    initial_sync_json TEXT CHECK(initial_sync_json IS NULL OR json_valid(initial_sync_json)),
+    final_sync_json TEXT CHECK(final_sync_json IS NULL OR json_valid(final_sync_json)),
     UNIQUE(parent_journal_id,step_id,invocation_ordinal),
     FOREIGN KEY(completion_operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY(parent_journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED,
@@ -725,25 +677,6 @@ CREATE TABLE configuration_run_resources (
     plan_digest TEXT NOT NULL CHECK(length(plan_digest)=64),
     PRIMARY KEY(session_id,resource_id),
     FOREIGN KEY(journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE configuration_run_syncs (
-    session_id TEXT NOT NULL REFERENCES configuration_run_sessions(session_id),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 1 AND 9007199254740991),
-    operation_id TEXT NOT NULL UNIQUE,
-    elapsed_milliseconds INTEGER NOT NULL CHECK(elapsed_milliseconds BETWEEN 0 AND 922337203685477),
-    PRIMARY KEY(session_id,ordinal),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE configuration_run_sync_items (
-    operation_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    previous_revision INTEGER NOT NULL CHECK(previous_revision>=1),
-    current_revision INTEGER NOT NULL CHECK(current_revision>=previous_revision),
-    reason_code TEXT NOT NULL CHECK(length(reason_code) BETWEEN 1 AND 80),
-    PRIMARY KEY(operation_id,resource_id),
     FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 

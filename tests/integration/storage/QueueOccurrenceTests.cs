@@ -95,10 +95,10 @@ public sealed class QueueOccurrenceTests
         {
             Assert.False(state.Total.Steps[0].UpdateConfigurationAtFinish);
             Assert.True(state.Total.Steps[1].UpdateConfigurationAtFinish);
-            var resource = Assert.Single(new ValueService(fixture.Source.Instance, fixture.Source.Database, new(),
+            var resource = Assert.Single(new ConfigurationValueService(fixture.Source.Database, new(fixture.Source.Instance, fixture.Source.Database, new()),
                 fixture.Source.Lease, fixture.Base.Resources).Read(Guid.Parse(state.Total.Steps[0].BindingId!)));
             Assert.Equal(2, resource.Revision);
-            var saved = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(
+            var saved = new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(
                 new(Guid.Parse(state.Total.Steps[0].BindingId!), resource.ResourceId))!;
             Assert.Equal(Convert.ToHexStringLower(SHA256.HashData("{\"fixture\":false,\"occurrence\":2}"u8)),
                 Assert.Single(saved.Tree.Entries).Sha256);

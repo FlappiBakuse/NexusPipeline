@@ -17,15 +17,12 @@ namespace NexusPipeline.Host.Control.Http;
 internal sealed class NativeConfigurationControl
 {
     private readonly ControlAuthentication authority;
-    private readonly NativeEditorService service;
     private readonly BindingEditorService bindings;
-    private readonly ConfigurationEditController edits;
+    private readonly NativeConfigEditorSession edits;
 
-    internal NativeConfigurationControl(ControlAuthentication authority, NativeEditorService service,
-    BindingEditorService bindings, ConfigurationEditController edits, ContractReader contracts)
+    internal NativeConfigurationControl(ControlAuthentication authority, BindingEditorService bindings, NativeConfigEditorSession edits)
     {
         this.authority = authority;
-        this.service = service;
         this.bindings = bindings;
         this.edits = edits;
     }
@@ -49,7 +46,7 @@ internal sealed class NativeConfigurationControl
                 body.ExpectedEditorRootRevision, body.EditorRelativePath, body.Arguments.ToImmutableArray(),
                 body.Resources.Select(item => new GenericEditorResource(item.ResourceId, item.ExpectedRevision)).ToImmutableArray());
             request.Require(ControlCapability.NativeConfigurationOpen);
-            return Results.Json(Public(await service.BeginAsync(request.SubjectId, selection, DateTimeOffset.UtcNow)), NotificationUseCases.Json);
+            return Results.Json(Public(await edits.BeginAsync(request.SubjectId, selection, DateTimeOffset.UtcNow)), NotificationUseCases.Json);
         });
         app.MapPost("/control/v1/configuration/editor/open-binding", async (HttpContext context) =>
         {

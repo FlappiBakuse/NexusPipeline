@@ -1,19 +1,23 @@
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Security;
+using Windows.Security.Cryptography;
+using Windows.Security.Cryptography.Core;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
 
+[SupportedOSPlatform("windows10.0.10240")]
 public sealed class ReleaseTrustTests
 {
     [Fact(DisplayName = "A Frozen Release Configuration Binds Both Readers To The Same Signing Authority And Independent Channel Floors")]
     public void BindsReleaseReaders()
     {
-        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var signer = new CatalogSigningKey();
         var bytes = JsonSerializer.SerializeToUtf8Bytes(Configuration(signer));
         var trust = Assert.IsType<ReleaseTrustConfiguration>(ReleaseTrustConfiguration.Read(bytes));
         var original = "bound original metadata"u8.ToArray();
@@ -54,7 +58,7 @@ public sealed class ReleaseTrustTests
     [InlineData("oversize")]
     public void RejectsUnsafeConfiguration(string fault)
     {
-        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var signer = new CatalogSigningKey();
         var root = Configuration(signer);
         switch (fault)
         {
@@ -62,7 +66,10 @@ public sealed class ReleaseTrustTests
             case "fixture-id": root["keys"] = new JsonObject { ["fixture-authority"] = Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo()) }; break;
             case "empty-keys": root["keys"] = new JsonObject(); break;
             case "curve":
-                using (var other = ECDsa.Create(ECCurve.NamedCurves.nistP384)) root["keys"]!["release-primary"] = Convert.ToBase64String(other.ExportSubjectPublicKeyInfo());
+                var provider = AsymmetricKeyAlgorithmProvider.OpenAlgorithm(AsymmetricAlgorithmNames.EcdsaP384Sha384);
+                var other = provider.CreateKeyPair(384);
+                root["keys"]!["release-primary"] = CryptographicBuffer.EncodeToBase64String(
+                    other.ExportPublicKey(CryptographicPublicKeyBlobType.X509SubjectPublicKeyInfo));
                 break;
             case "test-domain": root["storeRoot"] = "https://store.example.test/metadata/store/1/"; break;
             case "http": root["feedRoot"] = "http://github.com/FlappiBakuse/metadata/"; break;

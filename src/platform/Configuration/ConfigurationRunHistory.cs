@@ -13,66 +13,48 @@ internal static class ConfigurationRunHistory
     internal static void Verify(SqliteConnection connection, SqliteTransaction transaction, ConfigurationRunStatus session, string subject,
         IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> sources, ConfigurationSnapshotCodec snapshots)
     {
-        var operations = new List<Guid>(); long lastElapsed = 0;
-        using (var command = ConfigurationRunRows.Command(connection, transaction, session.SessionId))
-        {
-            command.CommandText = "SELECT ordinal,operation_id,elapsed_milliseconds FROM main.configuration_run_syncs WHERE session_id=$session ORDER BY ordinal LIMIT 10001;";
-            using var rows = command.ExecuteReader();
-            while (rows.Read())
-            {
-                var finish = session.CompletionOperationId?.ToString("D") == rows.GetString(1);
-                if (operations.Count >= 2 || rows.GetInt64(0) != operations.Count + 1 || rows.GetInt64(2) < Math.Max(finish ? 0 : 15000, lastElapsed) ||
-                    !finish && operations.Count != 0 ||
-                    rows.GetInt64(2) > 922337203685477 || session.CompletionOperationId?.ToString("D") == rows.GetString(1) &&
-                    session.ClosedElapsedMilliseconds != rows.GetInt64(2))
-                    throw new IOException("configuration_run_sync_order_unbound");
-                operations.Add(Guid.Parse(rows.GetString(1))); lastElapsed = rows.GetInt64(2);
-            }
-        }
+        var (initial, final) = RunProgressStore.ReadReceipts(connection, transaction, session.SessionId);
         var executed = RunStopEvidence.HasExecutedWriter(connection, transaction, session);
-        var terminal = session.CompletionOperationId.HasValue;
-        var completedWithSample = terminal && operations.Contains(session.CompletionOperationId!.Value);
-        if (session.ClosedElapsedMilliseconds.HasValue && session.ClosedElapsedMilliseconds < lastElapsed ||
-            terminal && completedWithSample != executed ||
-            operations.Count != session.SyncOrdinal || session.Revision != 1 + (session.EnteredRunning ? 1 : 0) + operations.Count + (terminal && !completedWithSample ? 1 : 0) ||
+        var initialCount = initial is null ? 0 : 1;
+        var finalCount = final is null ? 0 : 1;
+        if (initial is not null && (!initial.WasSampled || initial.ElapsedMilliseconds is < 15000 or > 922337203685477 ||
+            session.ClosedElapsedMilliseconds < initial.ElapsedMilliseconds) || final?.OperationId != session.CompletionOperationId ||
+            final is not null && (final.WasSampled != executed || final.ElapsedMilliseconds != session.ClosedElapsedMilliseconds) ||
+            session.SyncOrdinal != initialCount + (final?.WasSampled == true ? 1 : 0) ||
+            session.Revision != 1 + (session.EnteredRunning ? 1 : 0) + initialCount + finalCount ||
             !session.EnteredRunning && (session.Phase == ConfigurationRunPhase.Running || session.SyncOrdinal != 0) ||
-            session.Phase == ConfigurationRunPhase.Prepared && (session.EnteredRunning || terminal) ||
-            completedWithSample && operations[^1] != session.CompletionOperationId)
+            session.Phase == ConfigurationRunPhase.Prepared && (session.EnteredRunning || final is not null))
             throw new IOException("configuration_run_sync_cursor_unbound");
         var revisions = session.Resources.ToDictionary(item => item.Address, item => item.ExpectedRevision);
-        if (terminal && !completedWithSample) operations.Add(session.CompletionOperationId!.Value);
-        foreach (var operation in operations)
-            VerifyOperation(connection, transaction, session, subject, operation, operation == session.CompletionOperationId, executed, revisions, sources, snapshots);
+        if (initial is not null) VerifyOperation(connection, transaction, session, subject, initial, false, executed, revisions, sources, snapshots);
+        if (final is not null) VerifyOperation(connection, transaction, session, subject, final, true, executed, revisions, sources, snapshots);
         if (session.Resources.Any(item => revisions[item.Address] != item.CurrentRevision)) throw new IOException("configuration_run_resource_cursor_unbound");
     }
 
     private static void VerifyOperation(SqliteConnection connection, SqliteTransaction transaction, ConfigurationRunStatus session, string subject,
-        Guid operationId, bool finish, bool executed, IDictionary<ConfigurationAddress, long> revisions,
+        RunSyncReceipt receipt, bool finish, bool executed, IDictionary<ConfigurationAddress, long> revisions,
         IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> sources, ConfigurationSnapshotCodec snapshots)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT subject_id,operation_kind,status,request_digest FROM main.operations WHERE operation_id=$operation;";
-        command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
+        command.Parameters.AddWithValue("$operation", receipt.OperationId.ToString("D"));
         using (var row = command.ExecuteReader())
             if (!row.Read() || row.GetString(0) != subject || row.GetString(1) != (finish ? "configuration.run.finish" : "configuration.run.sync") ||
                 row.GetString(2) != "completed" || !FileTreePolicy.Digest(row.GetString(3))) throw new IOException("configuration_run_sync_operation_unbound");
-        command.CommandText = "SELECT resource_id,previous_revision,current_revision,reason_code FROM main.configuration_run_sync_items WHERE operation_id=$operation ORDER BY resource_id LIMIT 33;";
-        var items = new List<(ConfigurationAddress Address, long Previous, long Current, string Reason)>();
-        using (var rows = command.ExecuteReader())
-            while (rows.Read()) items.Add((new(session.Resources[0].Address.BindingId, rows.GetString(0)), rows.GetInt64(1), rows.GetInt64(2), rows.GetString(3)));
-        if (!items.OrderBy(item => item.Address.ResourceId, StringComparer.Ordinal).Select(item => item.Address).SequenceEqual(session.Resources.Select(item => item.Address)))
+        var items = receipt.Items;
+        if (items.IsDefaultOrEmpty || !items.Select(item => item.Address).SequenceEqual(session.Resources.Select(item => item.Address)))
             throw new IOException("configuration_run_sync_membership_unbound");
         foreach (var item in items)
         {
-            if (!Reasons.Contains(item.Reason) || item.Previous != revisions[item.Address] ||
-                item.Current != item.Previous + (item.Reason == "configuration_sync_allowed" ? 1 : 0) ||
+            if (!Reasons.Contains(item.ReasonCode) || item.PreviousRevision != revisions[item.Address] ||
+                item.CurrentRevision != item.PreviousRevision + (item.ReasonCode == "configuration_sync_allowed" ? 1 : 0) ||
                 !(sources[item.Address].AutoSyncEnabled && (finish ? sources[item.Address].SyncAtFinish : sources[item.Address].SyncInitially)) !=
-                    (item.Reason == "configuration_sync_disabled") ||
-                item.Reason == "configuration_sync_not_due" && (!finish || executed) ||
-                finish && !executed && item.Reason is not ("configuration_sync_not_due" or "configuration_sync_disabled"))
+                    (item.ReasonCode == "configuration_sync_disabled") ||
+                item.ReasonCode == "configuration_sync_not_due" && (!finish || executed) ||
+                finish && !executed && item.ReasonCode is not ("configuration_sync_not_due" or "configuration_sync_disabled"))
                 throw new IOException("configuration_run_sync_result_unbound");
-            revisions[item.Address] = item.Current;
-            foreach (var revision in new[] { item.Previous, item.Current }.Distinct())
+            revisions[item.Address] = item.CurrentRevision;
+            foreach (var revision in new[] { item.PreviousRevision, item.CurrentRevision }.Distinct())
             {
                 var saved = ConfigurationRevisionRows.Read(connection, transaction, item.Address, revision, snapshots, null).Revision;
                 var source = sources[item.Address].Source;
@@ -80,10 +62,10 @@ internal static class ConfigurationRunHistory
                     throw new IOException("configuration_run_history_revision_unbound");
             }
         }
-        var published = ConfigurationBatchReceipt.Find(connection, transaction, operationId)?.Items ?? [];
+        var published = ConfigurationBatchReceipt.Find(connection, transaction, receipt.OperationId)?.Items ?? [];
         if (published.Any(item => !item.Changed) ||
-            !published.Select(item => (item.Address, item.Revision)).SequenceEqual(items.Where(item => item.Reason == "configuration_sync_allowed")
-            .OrderBy(item => item.Address.ResourceId, StringComparer.Ordinal).Select(item => (item.Address, item.Current))))
+            !published.Select(item => (item.Address, item.Revision)).SequenceEqual(items.Where(item => item.ReasonCode == "configuration_sync_allowed")
+            .Select(item => (item.Address, item.CurrentRevision))))
             throw new IOException("configuration_run_sync_publication_unbound");
     }
 }
