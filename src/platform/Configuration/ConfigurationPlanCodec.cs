@@ -306,13 +306,3 @@ public sealed class PreparedConfigurationPlan : IDisposable
         for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose();
     }
 }
-
-internal static class ConfigurationOperationState
-{
-    internal static JournalDocument Read(this OperationStateStore states, Guid id, ConfigurationPlanCodec.OpenedPlan? plan)
-    {
-        var current = states.Read(id);
-        plan?.RequireReference(states.Instance, current);
-        return current;
-    }
-}

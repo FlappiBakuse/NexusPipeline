@@ -74,10 +74,9 @@ public sealed partial class NativeConfigEditorSession
                 var keys = logical.Concat(physical.Select(item => item.ResourceKey)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                 var journal = new RegisteredJournal(resource.JournalId, operation.OperationId, JournalKind.ConfigEdit, JournalPhase.Prepared, 1,
                     resource.PlanPath, resource.PlanDigest, keys);
-                OperationRecoveryStore.RegisterInside(connection, transaction, journal, ConfigurationFileEffects.Create(resource.JournalId, resource.PlanDigest), JournalWriterRegistration.CurrentWriter, default);
-                JournalResourceClaims.Insert(connection, transaction, resource.JournalId, keys.Select(key => new ResourceClaim(key,
-                    physical.FirstOrDefault(item => item.ResourceKey == key)?.Mode ??
-                    (key == "automation:definitions" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation))).ToArray());
+                var claims = keys.Select(key => new ResourceClaim(key, physical.FirstOrDefault(item => item.ResourceKey == key)?.Mode ??
+                    (key == "automation:definitions" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation))).ToArray();
+                OperationRecoveryStore.RegisterInside(connection, transaction, journal, claims, JournalWriterRegistration.CurrentWriter, default);
             }
             return true;
         }, false);

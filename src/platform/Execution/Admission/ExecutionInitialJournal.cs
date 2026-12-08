@@ -105,7 +105,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
                     ExecutionRetryAuthority.RequireFrozenSettings(connection, transaction, wire);
                 }
             }
-            var receipt = OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, journal, [], acceptedAt, claims, writer);
+            var receipt = OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, journal, acceptedAt, claims, writer);
             if (request is not null && receipt.Acceptance.IsNew)
                 ExecutionStartStore.Insert(connection, transaction, operation, request, plan, retryIntent?.PreviousOperationId);
             return receipt;

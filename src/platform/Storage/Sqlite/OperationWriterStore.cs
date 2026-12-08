@@ -9,6 +9,32 @@ using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
+public sealed record JournalWriter(Guid WriterId, ProcessIdentity Process);
+public sealed record WriterStopObservation(bool IsComplete, WriterState State);
+
+internal static class JournalWriterRegistration
+{
+    private static readonly Lazy<JournalWriter> Current = new(() => OperatingSystem.IsWindows()
+        ? new(Guid.NewGuid(), ProcessIdentityReader.Read(Environment.ProcessId)) : throw new PlatformNotSupportedException());
+    internal static JournalWriter CurrentWriter => Current.Value;
+
+    internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, JournalWriter writer)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "INSERT INTO main.journal_writers VALUES($journal,$writer,$pid,$created,$path,$hash,$sid,$elevated);";
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        command.Parameters.AddWithValue("$writer", writer.WriterId.ToString("D"));
+        command.Parameters.AddWithValue("$pid", writer.Process.ProcessId);
+        command.Parameters.AddWithValue("$created", writer.Process.CreatedAtUtc.ToFileTimeUtc());
+        command.Parameters.AddWithValue("$path", writer.Process.ImagePath);
+        command.Parameters.AddWithValue("$hash", writer.Process.ImageSha256);
+        command.Parameters.AddWithValue("$sid", writer.Process.UserSid);
+        command.Parameters.AddWithValue("$elevated", writer.Process.IsElevated ? 1 : 0);
+        command.ExecuteNonQuery();
+    }
+}
+
 public sealed class OperationWriterStore(NexusStateDatabase database)
 {
     public void RegisterJob(Guid journalId, OwnedWorkerJob job) => RegisterJob([journalId], job, null, null);

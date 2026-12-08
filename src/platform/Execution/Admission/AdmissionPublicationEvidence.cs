@@ -30,7 +30,7 @@ internal sealed class AdmissionPublicationEvidence(RuntimeInstance instance, Nex
         RecoveryRegistryPolicy.Verify(after);
         RequireRegistered(snapshot.Journals, after.Journals);
         if (snapshot.Revision != after.Revision || snapshot.IsReady != after.IsReady ||
-            !snapshot.Isolations.ToHashSet().SetEquals(after.Isolations) || !snapshot.FileEffects.ToHashSet().SetEquals(after.FileEffects))
+            !snapshot.Isolations.ToHashSet().SetEquals(after.Isolations))
             throw new IOException("execution_admission_publication_registry_changed");
     }
 

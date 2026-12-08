@@ -94,7 +94,7 @@ internal static class AttemptPreparedBinding
         var history = journals.ReadAllRevisions(journalId);
         using var parsedHistory = new AttemptReadScope(history, total, database.AttemptReads?.Find(journalId)?.ParsedHistory);
         var projected = history.SingleOrDefault(item => item.Revision == registered.Revision) ?? throw new IOException("attempt_sql_prefix_missing");
-        if (projected.Phase != registered.Phase || snapshot.FileEffects.Any(item => item.JournalId == journalId)) throw new IOException("attempt_sql_projection_unbound");
+        if (projected.Phase != registered.Phase) throw new IOException("attempt_sql_projection_unbound");
         var gate = sql.Gate;
         var start = sql.Start;
         if (gate.InstanceId != instance.InstanceId || gate.OperationId != registered.OperationId || gate.Kind != JournalKind.RunAttempt || gate.PlanDigest != registered.PlanDigest)
@@ -286,7 +286,7 @@ internal static class AttemptPreparedBinding
         return HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
         {
             var registry = OperationRecoveryStore.ReadSnapshot(connection, transaction, journalId, false);
-            var claims = JournalResourceClaims.ReadInside(connection, transaction, journalId);
+            var claims = OperationRecoveryStore.ReadClaimsInside(connection, transaction, journalId);
             var gate = new JournalEffectGate(database).ReadInside(connection, transaction, journalId);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
             command.CommandText = "SELECT operation_kind FROM main.operations WHERE operation_id=$operation;";

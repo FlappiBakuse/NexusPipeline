@@ -27,7 +27,7 @@ public sealed class ProviderRuntimeTests
             .ReadForExecutionEvidence(fixture.Accepted.JournalId, job.WriterId, job.JobName, job.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
-        Assert.Equal(0, fixture.Base.Count("resource_isolations"));
+        Assert.Empty(new OperationRecoveryStore(fixture.Source.Database).ReadActiveSnapshot().Isolations);
     }
 
 }

@@ -22,28 +22,6 @@ public sealed class ConfigurationPatchReader(ContractReader contracts)
     }
 }
 
-public sealed class ConfigurationPatchWriter(ContractReader contracts)
-{
-    public byte[] Write(ConfigurationPatchRequest request)
-    {
-        request = ConfigurationPatchPolicy.Freeze(request);
-        var wire = new ConfigPatch
-        {
-            Format = "nexus.config.patch", Version = 1, OperationId = request.Binding.OperationId.ToString("D"),
-            ResourceId = request.Binding.ResourceId, ExpectedRevision = request.Binding.Revision, SourceSha256 = request.Binding.SourceSha256,
-            Edits = request.Edits.Select(edit => new ConfigPatchEditsItem
-            {
-                Selector = ConfigurationSelectorProtocol.Write(edit.Selector, false), Expected = edit.Expected, Value = edit.Value,
-                ExpectedExists = edit.ExpectedExists
-            }).ToArray()
-        };
-        var bytes = BoundedJson.Serialize(wire, null);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate caller-supplied configuration values before emitting the public patch document.
-        contracts.Read<ConfigPatch>(bytes, "config-patch.schema.json");
-        return bytes;
-    }
-}
-
 internal static class ConfigurationSelectorProtocol
 {
     internal static ConfigurationDocumentAccess Read(ConfigurationSelectorAccess access) => ConfigurationPatchPolicy.Freeze(new ConfigurationDocumentAccess(

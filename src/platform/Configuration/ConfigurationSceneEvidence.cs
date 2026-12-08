@@ -83,7 +83,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
             registered.PlanPath != resource.PlanPath || registered.PlanDigest != resource.PlanDigest ||
             !registered.ResourceKeys.Contains(ProfileSnapshotService.Revisions.ResourceKey(resource.Address), StringComparer.Ordinal))
             throw new IOException("configuration_edit_journal_unbound");
-        var physical = journals.Read(resource.JournalId, opened);
+        var physical = journals.Read(resource.JournalId);
         if (physical.Phase != registered.Phase || physical.Revision != registered.Revision || physical.PlanDigest != registered.PlanDigest ||
             !physical.Root.GetProperty("resourceKeys").EnumerateArray().Select(item => item.GetString()!).Order(StringComparer.Ordinal).SequenceEqual(registered.ResourceKeys) ||
             physical.Phase != (installed ? JournalPhase.Applied : JournalPhase.Committed))

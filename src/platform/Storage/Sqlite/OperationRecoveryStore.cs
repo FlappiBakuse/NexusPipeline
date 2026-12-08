@@ -10,26 +10,12 @@ namespace NexusPipeline.Platform.Storage.Sqlite;
 public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecoveryRegistry
 {
     internal NexusStateDatabase Database => database;
-    public (OperationAcceptance Acceptance, Guid JournalId) AcceptPrepared(OperationIdentity identity, RegisteredJournal journal,
-        IReadOnlyList<FileEffect> effects, DateTimeOffset acceptedAt, IReadOnlyList<ResourceClaim>? resourceClaims)
-    {
-        var claims = resourceClaims?.ToArray();
-        var frozenEffects = effects.ToArray();
-        var writer = JournalWriterRegistration.CurrentWriter;
-        return database.Write((connection, transaction) => AcceptPreparedInside(connection, transaction, identity, journal,
-            frozenEffects, acceptedAt, claims, writer), false);
-    }
-
     internal static (OperationAcceptance Acceptance, Guid JournalId) AcceptPreparedInside(SqliteConnection connection,
-        SqliteTransaction transaction, OperationIdentity identity, RegisteredJournal journal, IReadOnlyList<FileEffect> effects,
-        DateTimeOffset acceptedAt, IReadOnlyList<ResourceClaim>? resourceClaims, JournalWriter writer)
+        SqliteTransaction transaction, OperationIdentity identity, RegisteredJournal journal,
+        DateTimeOffset acceptedAt, IReadOnlyList<ResourceClaim> resourceClaims, JournalWriter writer)
     {
         Validate(journal);
         if (identity.OperationId != journal.OperationId) throw new ArgumentException("Operation and journal must be bound");
-        if (resourceClaims is not null && (!resourceClaims.Select(claim => claim.ResourceKey).SequenceEqual(journal.ResourceKeys) ||
-            resourceClaims.Any(claim => !Enum.IsDefined(claim.Mode)))) throw new IOException("journal_resource_claims_unbound");
-        if (journal.Kind == JournalKind.FileCleanup && effects.Any(item => item.Action != FileEffectAction.RemoveOwned))
-            throw new ArgumentException("Cleanup only accepts owned removal effects");
         var acceptance = OperationRows.Accept(connection, transaction, identity, acceptedAt);
         if (!acceptance.IsNew)
         {
@@ -41,38 +27,18 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             if (!reader.Read() || reader.IsDBNull(0)) throw new IOException("accepted_operation_requires_reconciliation");
             return (acceptance, Guid.Parse(reader.GetString(0)));
         }
-        RegisterInside(connection, transaction, journal, effects, writer, default);
-        if (resourceClaims is not null) JournalResourceClaims.Insert(connection, transaction, journal.JournalId, resourceClaims);
+        RegisterInside(connection, transaction, journal, resourceClaims, writer, default);
         return (acceptance, journal.JournalId);
     }
 
-    public void RegisterPrepared(RegisteredJournal journal)
-    {
-        Validate(journal);
-        if (journal.Phase != JournalPhase.Prepared || journal.Revision != 1)
-            throw new IOException("journal_initial_state_invalid");
-        var writer = JournalWriterRegistration.CurrentWriter;
-        database.Write((connection, transaction) =>
-        {
-            RegisterInside(connection, transaction, journal, [], writer, default);
-            return true;
-        }, false);
-    }
-
     internal static void RegisterInside(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal journal,
-        IReadOnlyList<FileEffect> effects, JournalWriter writer, Guid? parentJournalId)
+        IReadOnlyList<ResourceClaim> claims, JournalWriter writer, Guid? parentJournalId)
     {
         Validate(journal);
-        if (journal.Kind == JournalKind.FileCleanup && effects.Any(item => item.Action != FileEffectAction.RemoveOwned))
-            throw new ArgumentException("Cleanup only accepts owned removal effects");
-        InsertPrepared(connection, transaction, journal);
-        if (parentJournalId is { } parent && DatabaseConnections.Execute(connection, transaction, """
-            INSERT INTO operation_state_children
-            SELECT $0,journal_id FROM operation_journals
-            WHERE journal_id=$1 AND operation_kind='runAttempt' AND phase<>'committed';
-            """, journal.JournalId, parent) != 1) throw new IOException("recovery_family_unbound");
+        if (!claims.Select(claim => claim.ResourceKey).SequenceEqual(journal.ResourceKeys) ||
+            claims.Any(claim => !Enum.IsDefined(claim.Mode))) throw new IOException("journal_resource_claims_unbound");
+        InsertPrepared(connection, transaction, journal, claims, parentJournalId);
         JournalWriterRegistration.Insert(connection, transaction, journal.JournalId, writer);
-        FileEffectRows.Insert(connection, transaction, journal.JournalId, effects);
         IncrementIndex(connection, transaction);
     }
 
@@ -121,6 +87,43 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         return (journal, claims);
     }
 
+    internal static IReadOnlyDictionary<string, ResourceClaimMode> ReadClaims(NexusStateDatabase database, Guid journalId)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        return ReadClaimsInside(connection, transaction, journalId);
+    }
+
+    internal static IReadOnlyDictionary<string, ResourceClaimMode> ReadClaimsInside(SqliteConnection connection,
+        SqliteTransaction transaction, Guid journalId) => ReadClaimsBatch(connection, transaction, [journalId])[journalId];
+
+    internal static Dictionary<Guid, Dictionary<string, ResourceClaimMode>> ReadClaimsBatch(SqliteConnection connection,
+        SqliteTransaction transaction, IReadOnlyList<Guid> journals)
+    {
+        if (journals.Count is < 1 or > 128 || journals.Distinct().Count() != journals.Count)
+            throw new IOException("journal_resource_claim_batch_invalid");
+        using var command = connection.CreateCommand(); command.Transaction = transaction;
+        var parameters = journals.Select((id, index) =>
+        {
+            var name = "$journal" + index;
+            command.Parameters.AddWithValue(name, id.ToString("D"));
+            return name;
+        });
+        command.CommandText = "SELECT journal_id,resource_key,mode FROM main.journal_resources WHERE journal_id IN (" +
+            string.Join(',', parameters) + ") AND mode IS NOT NULL ORDER BY journal_id,resource_key;";
+        var result = journals.ToDictionary(id => id, _ => new Dictionary<string, ResourceClaimMode>(StringComparer.Ordinal));
+        using var timing = StartupProfile.Measure("journal.claims-query");
+        using var row = command.ExecuteReader();
+        while (row.Read())
+        {
+            var claims = result[Guid.ParseExact(row.GetString(0), "D")];
+            var mode = (ResourceClaimMode)row.GetInt32(2);
+            if (!Enum.IsDefined(mode) || claims.Count >= 4096) throw new IOException("journal_resource_claims_invalid");
+            claims.Add(row.GetString(1), mode);
+        }
+        return result;
+    }
+
     private static RegisteredJournal? FindJournalInside(SqliteConnection connection, SqliteTransaction transaction, Guid journalId,
         Dictionary<string, ResourceClaimMode>? claims)
     {
@@ -133,12 +136,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             if (!row.Read()) return null;
             result = JournalHeader.Read(row, 0).Bind(journalId);
         }
-        command.CommandText = claims is null
-            ? "SELECT resource_key FROM main.journal_resources WHERE journal_id=$id ORDER BY resource_key LIMIT 4097;"
-            : "SELECT resource_key,MAX(registered),MAX(mode) FROM (" +
-              "SELECT resource_key,1 AS registered,NULL AS mode FROM main.journal_resources WHERE journal_id=$id UNION ALL " +
-              "SELECT resource_key,0 AS registered,mode FROM main.journal_resource_claims WHERE journal_id=$id" +
-              ") GROUP BY resource_key ORDER BY resource_key LIMIT 4097;";
+        command.CommandText = "SELECT resource_key,mode FROM main.journal_resources WHERE journal_id=$id ORDER BY resource_key LIMIT 4097;";
         var resources = new List<string>();
         using (StartupProfile.Measure("journal.resources-query"))
         using (var rows = command.ExecuteReader())
@@ -146,10 +144,8 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             {
                 var key = rows.GetString(0);
                 resources.Add(key);
-                if (claims is null) continue;
-                if (rows.GetInt32(1) != 1) throw new IOException("configuration_hold_claims_unbound");
-                if (rows.IsDBNull(2)) continue;
-                var mode = (ResourceClaimMode)rows.GetInt32(2);
+                if (claims is null || rows.IsDBNull(1)) continue;
+                var mode = (ResourceClaimMode)rows.GetInt32(1);
                 if (!Enum.IsDefined(mode)) throw new IOException("configuration_hold_claims_unbound");
                 claims.Add(key, mode);
             }
@@ -245,19 +241,27 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         }
     }
 
-    private static void InsertPrepared(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal journal)
+    private static void InsertPrepared(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal journal,
+        IReadOnlyList<ResourceClaim> claims, Guid? parentJournalId)
     {
         if (journal.Phase != JournalPhase.Prepared || journal.Revision != 1) throw new IOException("journal_initial_state_invalid");
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "INSERT INTO main.operation_journals VALUES($id,$operation,$kind,'prepared',1,$path,$digest,$created);";
+        command.CommandText = """
+            INSERT INTO main.operation_journals(journal_id,operation_id,operation_kind,phase,revision,plan_path,plan_digest,created_at,parent_id)
+            SELECT $id,$operation,$kind,'prepared',1,$path,$digest,$created,$parent
+            WHERE $parent IS NULL OR EXISTS(
+                SELECT 1 FROM main.operation_journals
+                WHERE journal_id=$parent AND operation_kind='runAttempt' AND phase<>'committed');
+            """;
         command.Parameters.AddWithValue("$id", journal.JournalId.ToString("D"));
         command.Parameters.AddWithValue("$operation", journal.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$kind", Wire(journal.Kind));
         command.Parameters.AddWithValue("$path", journal.PlanPath);
         command.Parameters.AddWithValue("$digest", journal.PlanDigest);
         command.Parameters.AddWithValue("$created", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-        command.ExecuteNonQuery();
+        command.Parameters.AddWithValue("$parent", (object?)parentJournalId?.ToString("D") ?? DBNull.Value);
+        if (command.ExecuteNonQuery() != 1) throw new IOException("recovery_family_unbound");
         if (journal.Kind is JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply)
         {
             command.CommandText = "INSERT INTO main.journal_effect_gates VALUES($id,'unentered',1);";
@@ -265,11 +269,13 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         }
         command.CommandText = "UPDATE main.operations SET initial_journal_id=$id WHERE operation_id=$operation AND initial_journal_id IS NULL;";
         command.ExecuteNonQuery();
-        command.CommandText = "INSERT INTO main.journal_resources VALUES($id,$resource); INSERT INTO main.resource_isolations VALUES($resource,$id,'verified','recovery_pending');";
+        command.CommandText = "INSERT INTO main.journal_resources VALUES($id,$resource,$mode);";
         var resource = command.Parameters.Add("$resource", SqliteType.Text);
-        foreach (var key in journal.ResourceKeys)
+        var mode = command.Parameters.Add("$mode", SqliteType.Integer);
+        foreach (var claim in claims)
         {
-            resource.Value = key;
+            resource.Value = claim.ResourceKey;
+            mode.Value = (int)claim.Mode;
             command.ExecuteNonQuery();
         }
     }
@@ -307,23 +313,6 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             command.Parameters.AddWithValue("$id", journal.JournalId.ToString("D"));
             command.Parameters.AddWithValue("$expected", expectedRevision);
             if (command.ExecuteNonQuery() != 1) throw new IOException("journal_revision_conflict");
-            if (journal.Phase == JournalPhase.Committed)
-            {
-                command.CommandText = "SELECT count(*) FROM main.file_effects WHERE journal_id=$id AND ($cleanup=1 OR action<>'removeOwned') AND state NOT IN ('completed','notExecuted') " +
-                    "AND NOT ($extension=1 AND state='reverted' AND action IN ('preserveOriginal','installCandidate'));";
-                command.Parameters.AddWithValue("$cleanup", journal.Kind == JournalKind.FileCleanup ? 1 : 0);
-                command.Parameters.AddWithValue("$extension", journal.Kind is JournalKind.ExtensionApply or JournalKind.UpdateApply ? 1 : 0);
-                if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0)
-                    throw new IOException("file_effects_not_closed");
-                command.CommandText = "DELETE FROM main.resource_isolations WHERE journal_id=$id;";
-                command.ExecuteNonQuery();
-            }
-            else
-            {
-                command.CommandText = "UPDATE main.resource_isolations SET reason_code=$reason WHERE journal_id=$id AND reason_code<>$reason;";
-                command.Parameters.AddWithValue("$reason", journal.Phase == JournalPhase.Quarantined ? "recovery_quarantined" : "recovery_pending");
-                command.ExecuteNonQuery();
-            }
             IncrementIndex(connection, transaction);
     }
 
@@ -370,22 +359,27 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
     {
         using var timing = StartupProfile.Measure("history.sql-snapshot");
         var journals = ReadJournals(connection, transaction, requiredJournalId, includeHistory);
-        var effects = RecoveryJournalMembers.Read(connection, transaction, journals);
+        RecoveryJournalMembers.Read(connection, transaction, journals);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = (requiredJournalId is null ? "" : RequestedFamily) +
-            "SELECT i.resource_key,i.journal_id,i.reason_code,i.scope_quality,COALESCE(c.mode,1) FROM main.resource_isolations i " +
-            "LEFT JOIN main.journal_resource_claims c ON c.journal_id=i.journal_id AND c.resource_key=i.resource_key " +
-            (requiredJournalId is null ? "" : "WHERE i.journal_id IN (SELECT journal_id FROM family) ") +
-            "ORDER BY i.resource_key,i.journal_id LIMIT 65537;";
+            """
+            SELECT r.resource_key,j.journal_id,
+                CASE j.phase WHEN 'quarantined' THEN 'recovery_quarantined' ELSE 'recovery_pending' END,
+                COALESCE(r.mode,1)
+            FROM main.operation_journals j INDEXED BY journals_unfinished_read
+            CROSS JOIN main.journal_resources r USING(journal_id)
+            WHERE j.phase<>'committed'
+            """ + (requiredJournalId is null ? "" : " AND j.journal_id IN (SELECT journal_id FROM family)") +
+            " ORDER BY r.resource_key,j.journal_id LIMIT 65537;";
         command.Parameters.AddWithValue("$required", requiredJournalId is { } required ? required.ToString("D") : DBNull.Value);
         var isolations = new List<ResourceIsolation>();
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
             {
-                if (reader.GetString(3) != "verified" || isolations.Count >= 65536) throw new IOException("recovery_registry_scope_unverified_or_limit");
-                var mode = (ResourceClaimMode)reader.GetInt32(4);
+                if (isolations.Count >= 65536) throw new IOException("recovery_registry_scope_limit");
+                var mode = (ResourceClaimMode)reader.GetInt32(3);
                 if (!Enum.IsDefined(mode)) throw new IOException("journal_resource_claim_mode_invalid");
                 isolations.Add(new(reader.GetString(0), Guid.Parse(reader.GetString(1)), reader.GetString(2)) { Mode = mode });
             }
@@ -393,7 +387,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         command.CommandText = "SELECT ready,revision FROM main.recovery_index_state WHERE singleton=1;";
         using var state = command.ExecuteReader();
         if (!state.Read()) throw new IOException("recovery_registry_state_missing");
-        var result = new RecoveryRegistrySnapshot(state.GetInt64(1), state.GetInt64(0) == 1, journals.AsReadOnly(), isolations.AsReadOnly(), effects);
+        var result = new RecoveryRegistrySnapshot(state.GetInt64(1), state.GetInt64(0) == 1, journals.AsReadOnly(), isolations.AsReadOnly());
         RecoveryRegistryPolicy.Verify(result);
         return result;
     }
@@ -406,7 +400,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         command.CommandText = requiredJournalId is not null ? FamilyQuery : includeHistory
             ? columns + "FROM main.operation_journals j ORDER BY j.journal_id LIMIT 10001;"
             : ActiveRoots + columns + "FROM main.operation_journals j WHERE j.journal_id IN (" +
-                "SELECT root FROM active_roots UNION SELECT journal_id FROM operation_state_children c JOIN active_roots a ON a.root=c.parent_id) " +
+                "SELECT root FROM active_roots UNION SELECT c.journal_id FROM operation_journals c JOIN active_roots a ON a.root=c.parent_id) " +
                 "ORDER BY j.journal_id LIMIT 10001;";
         command.Parameters.AddWithValue("$required", requiredJournalId is { } required ? required.ToString("D") : DBNull.Value);
         var result = new List<RegisteredJournal>();
@@ -425,24 +419,21 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
     }
 
     private static readonly string ActiveRoots = """
-        WITH active_work(journal_id) AS (
-            SELECT journal_id FROM operation_journals INDEXED BY journals_unfinished_read WHERE phase<>'committed'
-            UNION SELECT journal_id FROM file_effects INDEXED BY file_effects_pending_read WHERE state='pending'
-        ), active_roots(root) AS (
-            SELECT DISTINCT coalesce(c.parent_id,w.journal_id)
-            FROM active_work w LEFT JOIN operation_state_children c ON c.journal_id=w.journal_id
+        WITH active_roots(root) AS (
+            SELECT DISTINCT coalesce(parent_id,journal_id)
+            FROM operation_journals INDEXED BY journals_unfinished_read WHERE phase<>'committed'
         )
         """ + " ";
 
     private const string CompletedRoots =
-        "NOT EXISTS(SELECT 1 FROM operation_state_children c WHERE c.journal_id=j.journal_id) " +
+        "j.parent_id IS NULL " +
         "AND NOT EXISTS(SELECT 1 FROM active_roots a WHERE a.root=j.journal_id)";
 
     private const string RequestedFamily = """
         WITH root(id) AS (
-            SELECT coalesce((SELECT parent_id FROM operation_state_children WHERE journal_id=$required),$required)
+            SELECT coalesce((SELECT parent_id FROM operation_journals WHERE journal_id=$required),$required)
         ), family(journal_id) AS (
-            SELECT id FROM root UNION ALL SELECT c.journal_id FROM operation_state_children c JOIN root r ON r.id=c.parent_id
+            SELECT id FROM root UNION ALL SELECT c.journal_id FROM operation_journals c JOIN root r ON r.id=c.parent_id
         )
         """ + " ";
 
@@ -476,11 +467,10 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
 
 internal static class RecoveryJournalMembers
 {
-    internal static IReadOnlyList<FileEffect> Read(SqliteConnection connection, SqliteTransaction transaction, List<RegisteredJournal> journals)
+    internal static void Read(SqliteConnection connection, SqliteTransaction transaction, List<RegisteredJournal> journals)
     {
         const int pageSize = 128;
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        var effects = new List<FileEffect>();
         for (var first = 0; first < journals.Count; first += pageSize)
         {
             var ids = new string[Math.Min(pageSize, journals.Count - first)];
@@ -495,10 +485,7 @@ internal static class RecoveryJournalMembers
             var filter = " WHERE journal_id IN (" + string.Join(',', parameters) + ") ORDER BY journal_id,";
             command.CommandText = "SELECT journal_id,resource_key FROM main.journal_resources" + filter + "resource_key;";
             ReadResources(command, journals, first, ids);
-            command.CommandText = FileEffectRows.Select + filter + "step_id;";
-            FileEffectRows.AppendMembers(command, effects);
         }
-        return effects.AsReadOnly();
     }
 
     private static void ReadResources(SqliteCommand command, List<RegisteredJournal> journals, int first, IReadOnlyList<string> ids)

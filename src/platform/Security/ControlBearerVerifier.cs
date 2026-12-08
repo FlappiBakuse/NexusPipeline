@@ -237,7 +237,7 @@ public sealed class ControlBearerVerifier : IDisposable
             operation = SecretFieldOperation.Identity(operationId, key, reference.Revision - 1, SecretDisposition.Set);
             if (row.GetString(0) != operationId.ToString("D") || row.GetString(1) != operation.SubjectId || row.GetString(2) != operation.RequestDigest ||
                 row.GetString(3) != operation.Kind || row.GetString(4) != "completed" || row.GetInt64(5) != reference.Revision ||
-                !row.GetBoolean(6) || row.IsDBNull(7) || !FileEffectRows.IsDigest(row.GetString(7)))
+                !row.GetBoolean(6) || row.IsDBNull(7) || !FileTreePolicy.Digest(row.GetString(7)))
                 throw new IOException("control_credential_producer_unbound");
             replayProof = row.GetString(7);
             if (row.Read()) throw new IOException("control_credential_producer_unbound");

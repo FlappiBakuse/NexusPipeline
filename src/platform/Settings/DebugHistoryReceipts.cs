@@ -16,9 +16,10 @@ internal sealed class DebugHistoryReceipts : IDisposable
         _insert = DatabaseConnections.Command(connection, transaction, """
             INSERT INTO operations(operation_id,subject_id,request_digest,operation_kind,status,created_at)
             VALUES($operation,'debug:fixture',$planDigest,'debug.history','completed',$started);
-            INSERT INTO operation_journals VALUES($journal,$operation,'runAttempt','committed',1,$planPath,$planDigest,$started);
+            INSERT INTO operation_journals(journal_id,operation_id,operation_kind,phase,revision,plan_path,plan_digest,created_at)
+            VALUES($journal,$operation,'runAttempt','committed',1,$planPath,$planDigest,$started);
             UPDATE operations SET initial_journal_id=$journal WHERE operation_id=$operation;
-            INSERT INTO journal_resources VALUES($journal,$resource);
+            INSERT INTO journal_resources(journal_id,resource_key) VALUES($journal,$resource);
             INSERT INTO attempt_receipts VALUES($attempt,$run,$ordinal,$journal,$operation,$planDigest,$terminal,
                 $engine,$business,$lifecycle,$recovery,$reason);
             """);

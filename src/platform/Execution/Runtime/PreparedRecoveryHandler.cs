@@ -81,8 +81,7 @@ public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractRe
             _ = AttemptPreparedBinding.Read(instance, contracts, database, expected.JournalId, null);
             return;
         }
-        if (expected.Phase != JournalPhase.Prepared || expected.Revision != 1 ||
-            snapshot.FileEffects.Any(item => item.JournalId == expected.JournalId)) throw new IOException("missing_attempt_journal_not_initial");
+        if (expected.Phase != JournalPhase.Prepared || expected.Revision != 1) throw new IOException("missing_attempt_journal_not_initial");
         _ = AttemptPreparedBinding.ReadPlan(instance, contracts, expected, null);
         var gate = new JournalEffectGate(database).Read(expected.JournalId);
         if (gate.Kind != Kind || gate.OperationId != expected.OperationId || gate.PlanDigest != expected.PlanDigest) throw new IOException("missing_attempt_journal_gate_unbound");

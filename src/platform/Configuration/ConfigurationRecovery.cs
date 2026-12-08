@@ -81,7 +81,6 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
     private readonly FrozenConfigurationExchange _plan;
     private readonly OperationStateStore _store;
     private readonly OperationRecoveryStore _registry;
-    private readonly FileEffectOutbox _outbox;
     private readonly ScriptConfigSwapService _swap;
     private readonly FileTreeScanner _scanner;
     private readonly Func<ConfigurationWriterObservation> _observeWriters;
@@ -112,7 +111,6 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         _observer = observer; _phase = phase; _backups = backups;
         _store = store;
         _registry = new(database);
-        _outbox = new(database);
         var physical = _store.Read(journalId);
         _binding = installing ? ConfigurationJournalBinding.Read(instance, physical, contracts, database, null)
             : ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database, null, false);
@@ -276,7 +274,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
                     _backups?.RequireStoppedScene(_plan.JournalId, _plan.TargetPath, spent);
                 }
                 if (_prepared is null) noEffects = VerifyNoEffects() &&
-                    (phase == JournalPhase.Prepared ? _outbox.Read(_plan.JournalId).All(effect => effect.State == FileEffectState.Pending) :
+                    (phase == JournalPhase.Prepared ? !HasReceipt("preserve-original", "started") && !HasReceipt("install-candidate", "started") :
                         phase == JournalPhase.Committed && IsUnexecutedCommit());
                 else
                 {
@@ -298,10 +296,9 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         if (_phase is not null && phase != JournalPhase.Quarantined && !noEffects && !canRestore &&
             restorationFailure is not ("configuration_original_lost" or "configuration_backup_unverified"))
             throw new IOException("configuration_restoration_unverified");
-        var effectsClosed = _outbox.Read(_plan.JournalId).All(effect => effect.Action == FileEffectAction.RemoveOwned ||
-            effect.State is FileEffectState.Completed or FileEffectState.NotExecuted);
+        var restoredCommit = restored && HasReceipt("restore-original", "reverted") && HasReceipt("interruption-recovered", "reverted");
         return new(phase, agrees, writers.IsComplete, writers.State, noEffects, canRestore, restored,
-            phase == JournalPhase.Committed && effectsClosed && (restored || noEffects)) { RestorationFailureCode = restorationFailure };
+            phase == JournalPhase.Committed && (restoredCommit || noEffects)) { RestorationFailureCode = restorationFailure };
     }
 
     public void CommitNoEffects()
@@ -310,7 +307,6 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         if (!VerifyNoEffects()) throw new IOException("configuration_no_effect_unverified");
         ReconcileAcceptedHistory(false);
         if (!HasReceipt("verify-no-effect", "notExecuted")) Save(JournalPhase.Prepared, "verify-no-effect", "notExecuted", null, false, "configuration_recovery_observed");
-        CloseInterruptedEffects();
         Save(JournalPhase.Committed, "verify-no-effect", "notExecuted", new(true, false, false, false), false, "configuration_recovery_observed");
     }
 
@@ -360,7 +356,6 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         _phase?.Invoke("configuration-scene");
         _swap.VerifyRestored(prepared, writers);
         ReconcileAcceptedHistory(false);
-        CloseInterruptedEffects();
         Save(JournalPhase.Committed, "interruption-recovered", "reverted", null, false, "configuration_recovery_observed");
     }
 
@@ -379,7 +374,6 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
     }
 
     private bool IsUnexecutedCommit() =>
-        _outbox.Read(_plan.JournalId).All(effect => effect.State == FileEffectState.NotExecuted) &&
         _store.ReadAllRevisions(_plan.JournalId).All(item => item.Phase is JournalPhase.Prepared or JournalPhase.Committed) &&
         _journal["receipts"]!.AsArray().LastOrDefault()?["effect"]?.GetValue<string>() == "notExecuted";
 
@@ -430,26 +424,11 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
             var step = receipt.GetProperty("stepId").GetString()!;
             var recoveryVerified = _prepared is not null && Observe() is { IsComplete: true, State: WriterState.Stopped };
             _phase?.Invoke("configuration-publication");
-            if (step is "retire-candidate" or "restore-original")
-            {
-                if (!recoveryVerified) throw new IOException("configuration_writer_stop_unconfirmed");
-                ProjectEffect(next, step, receipt.GetProperty("effect").GetString()!);
-            }
+            if (step is "retire-candidate" or "restore-original" && !recoveryVerified)
+                throw new IOException("configuration_writer_stop_unconfirmed");
             _registry.Advance(registered with { Revision = next.Revision, Phase = next.Phase }, next.Revision - 1,
                 noEffect: next.Phase == JournalPhase.Committed && _prepared is null && IsUnexecutedCommit() ? new(true, false, false, false) : null,
                 hasVerifiedRecoveryEvidence: recoveryVerified);
-        }
-    }
-
-    private void CloseInterruptedEffects()
-    {
-        var digest = _store.Read(_plan.JournalId).Sha256;
-        foreach (var effect in _outbox.Read(_plan.JournalId))
-        {
-            if (effect.State == FileEffectState.Pending)
-                _outbox.Record(_plan.JournalId, effect.StepId, effect.State, FileEffectState.NotExecuted, digest, new(true, false, false, false));
-            else if (effect.State == FileEffectState.Started)
-                _outbox.Record(_plan.JournalId, effect.StepId, effect.State, FileEffectState.Completed, digest, null);
         }
     }
 
@@ -468,21 +447,9 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         });
         var next = _store.Append(_plan.JournalId, previous, JsonSerializer.SerializeToUtf8Bytes(_journal), noEffect, recoveryVerified);
         _observer?.Reached(ConfigurationPersistencePoint.JournalFlushed, _plan.JournalId, next.Revision, next.Phase);
-        ProjectEffect(next, step, effect);
         var registered = _registry.ReadJournal(_plan.JournalId);
         _registry.Advance(registered with { Revision = next.Revision, Phase = next.Phase }, previous, noEffect, recoveryVerified);
         _observer?.Reached(ConfigurationPersistencePoint.SqlProjectionCommitted, _plan.JournalId, next.Revision, next.Phase);
-    }
-
-    private void ProjectEffect(JournalDocument next, string step, string effect)
-    {
-        if (step is not ("preserve-original" or "install-candidate" or "retire-candidate" or "restore-original")) return;
-        var pending = _outbox.Read(_plan.JournalId).SingleOrDefault(item => item.StepId == step);
-        if (pending is not null && pending.State is FileEffectState.Pending or FileEffectState.Started)
-        {
-            var state = effect == "started" ? FileEffectState.Started : FileEffectState.Completed;
-            if (state != pending.State) _outbox.Record(_plan.JournalId, step, pending.State, state, next.Sha256, null);
-        }
     }
 
     private bool HasReceipt(string step, string effect) => _journal["receipts"]!.AsArray().Any(item =>

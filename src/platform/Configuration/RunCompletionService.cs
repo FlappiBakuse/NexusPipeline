@@ -101,7 +101,7 @@ public sealed class RunCompletionService
         var claims = new List<ResourceClaim>();
         foreach (var resource in session.Resources)
         {
-            var modes = JournalResourceClaims.Read(_database, resource.JournalId);
+            var modes = OperationRecoveryStore.ReadClaims(_database, resource.JournalId);
             if (!registry[resource.JournalId].ResourceKeys.ToHashSet(StringComparer.Ordinal).SetEquals(modes.Keys))
                 throw new IOException("configuration_hold_claims_unbound");
             var key = ProfileSnapshotService.Revisions.ResourceKey(resource.Address);

@@ -19,7 +19,7 @@ internal static class AttemptResourceClaims
         using var transaction = DatabaseConnections.BeginRead(connection);
         foreach (var batch in journals.Chunk(128))
         {
-            var claims = JournalResourceClaims.ReadBatch(connection, transaction, batch.Select(item => item.JournalId).ToArray());
+            var claims = OperationRecoveryStore.ReadClaimsBatch(connection, transaction, batch.Select(item => item.JournalId).ToArray());
             foreach (var journal in batch)
             {
                 if (journal.Kind == JournalKind.RunAttempt) VerifyAttempt(instance, database, contracts, journal, claims[journal.JournalId]);
@@ -33,7 +33,7 @@ internal static class AttemptResourceClaims
     internal static void VerifyAttempt(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RegisteredJournal journal, IReadOnlyDictionary<string, ResourceClaimMode>? actual)
     {
-        actual ??= JournalResourceClaims.Read(database, journal.JournalId);
+        actual ??= OperationRecoveryStore.ReadClaims(database, journal.JournalId);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
         if (database.AttemptReads?.Find(journal.JournalId)?.ReadPlanMetadata(journal, reference) is { } owned)

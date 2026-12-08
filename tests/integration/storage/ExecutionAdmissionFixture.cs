@@ -56,7 +56,7 @@ internal sealed class ExecutionAdmissionFixture : IDisposable
     }
 
     internal long[] Counts() => [Count("operations"), Count("operation_journals"), Count("journal_writers"),
-        Count("journal_resource_claims"), Count("attempt_receipts")];
+        Count("journal_resources"), Count("attempt_receipts")];
 
     internal AcceptedExecutionAdmission Take(Guid operationId) => Assert.IsType<AcceptedExecutionAdmission>(Inbox.Take(operationId));
 

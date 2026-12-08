@@ -258,8 +258,11 @@ CREATE TABLE operation_journals (
     revision INTEGER NOT NULL CHECK(revision >= 1),
     plan_path TEXT NOT NULL,
     plan_digest TEXT NOT NULL CHECK(length(plan_digest) = 64),
-    created_at TEXT NOT NULL) STRICT;
+    created_at TEXT NOT NULL,
+    parent_id TEXT REFERENCES operation_journals(journal_id),
+    CHECK(parent_id IS NULL OR (journal_id<>parent_id AND operation_kind='configExchange'))) STRICT;
 
+CREATE INDEX journal_children ON operation_journals(parent_id,journal_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX operation_journals_phase ON operation_journals(phase,created_at);
 
 CREATE TABLE journal_writers (
@@ -315,53 +318,8 @@ CREATE TABLE journal_writer_job_closures (
 CREATE TABLE journal_resources (
     journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
     resource_key TEXT NOT NULL CHECK(length(resource_key) BETWEEN 1 AND 512),
+    mode INTEGER CHECK(mode IN (0,1)),
     PRIMARY KEY(journal_id,resource_key)) STRICT;
-
-CREATE TABLE journal_resource_claims (
-    journal_id TEXT NOT NULL,
-    resource_key TEXT NOT NULL,
-    mode INTEGER NOT NULL CHECK(mode IN (0,1)),
-    PRIMARY KEY(journal_id,resource_key),
-    FOREIGN KEY(journal_id,resource_key) REFERENCES journal_resources(journal_id,resource_key)) STRICT;
-
-CREATE TABLE file_effects (
-    journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
-    step_id TEXT NOT NULL CHECK(length(step_id) BETWEEN 1 AND 80),
-    action TEXT NOT NULL CHECK(action IN ('preserveOriginal','installCandidate','retireCandidate','restoreOriginal','removeOwned')),
-    state TEXT NOT NULL CHECK(state IN ('pending','started','completed','notExecuted','quarantined','reverted')),
-    intent_digest TEXT NOT NULL CHECK(length(intent_digest) = 64),
-    receipt_digest TEXT CHECK(receipt_digest IS NULL OR length(receipt_digest) = 64),
-    PRIMARY KEY(journal_id,step_id)) STRICT;
-
-CREATE TRIGGER file_effect_reverted_insert
-BEFORE INSERT ON file_effects WHEN NEW.state='reverted'
-BEGIN SELECT RAISE(ABORT,'file_effect_reverted_requires_original'); END;
-
-CREATE TRIGGER file_effect_reverted_update
-BEFORE UPDATE OF state ON file_effects
-WHEN NEW.state='reverted' AND NOT (
-    OLD.state IN ('pending','started') AND NEW.journal_id=OLD.journal_id AND NEW.step_id=OLD.step_id
-    AND NEW.action=OLD.action AND NEW.intent_digest=OLD.intent_digest
-    AND NEW.action IN ('preserveOriginal','installCandidate') AND NEW.receipt_digest IS NOT NULL
-    AND EXISTS(SELECT 1 FROM operation_journals j JOIN journal_effect_gates g USING(journal_id)
-        WHERE j.journal_id=NEW.journal_id AND j.operation_kind='extensionApply'
-        AND j.phase='reverted' AND g.state='entered'))
-BEGIN SELECT RAISE(ABORT,'file_effect_reverted_unbound'); END;
-
-CREATE TRIGGER file_effect_reverted_journal
-BEFORE UPDATE OF operation_kind,phase ON operation_journals
-WHEN EXISTS(SELECT 1 FROM file_effects f WHERE f.journal_id=OLD.journal_id AND f.state='reverted')
-    AND NOT (NEW.operation_kind='extensionApply' AND NEW.phase IN ('reverted','committed'))
-BEGIN SELECT RAISE(ABORT,'file_effect_reverted_journal_unbound'); END;
-
-CREATE TABLE resource_isolations (
-    resource_key TEXT NOT NULL,
-    journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
-    scope_quality TEXT NOT NULL CHECK(scope_quality IN ('verified','unknown')),
-    reason_code TEXT NOT NULL,
-    PRIMARY KEY(resource_key,journal_id)) STRICT;
-
-CREATE INDEX resource_isolations_journal ON resource_isolations(journal_id,resource_key);
 
 CREATE TABLE recovery_index_state (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -459,14 +417,6 @@ CREATE TABLE plugin_work_runs (
 CREATE INDEX plugin_work_tasks ON plugin_work_runs(extension_id,provider_id,owner_task_id,kind);
 CREATE INDEX plugin_work_pending ON plugin_work_runs(kind,operation_id) WHERE result_json IS NULL AND operation_id IS NOT NULL;
 CREATE INDEX plugin_work_children ON plugin_work_runs(parent_key) WHERE parent_key IS NOT NULL;
-
-CREATE TABLE operation_state_children (
-    journal_id TEXT PRIMARY KEY NOT NULL REFERENCES operation_journals(journal_id) ON DELETE CASCADE,
-    parent_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
-    CHECK(journal_id<>parent_id)
-) STRICT;
-CREATE INDEX operation_state_children_parent ON operation_state_children(parent_id,journal_id);
-
 
 INSERT INTO "recovery_index_state" VALUES(1,0,1);
 
@@ -729,4 +679,3 @@ CREATE INDEX journals_plan_read ON operation_journals(plan_path,plan_digest);
 CREATE INDEX configuration_runs_owner_read ON configuration_run_sessions(owner_operation_id,parent_journal_id,step_id);
 CREATE INDEX configuration_runs_parent_read ON configuration_run_sessions(parent_journal_id,step_id);
 CREATE INDEX configuration_runs_active_read ON configuration_run_sessions(session_id,owner_operation_id) WHERE phase IN (0,1);
-CREATE INDEX file_effects_pending_read ON file_effects(journal_id) WHERE state='pending';

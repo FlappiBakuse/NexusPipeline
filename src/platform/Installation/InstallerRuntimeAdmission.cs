@@ -49,7 +49,6 @@ internal sealed class InstallerRuntimeAdmission(RuntimeInstance instance)
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var clean = DatabaseConnections.Command(connection, transaction, """
             SELECT revision FROM recovery_index_state WHERE singleton=1 AND ready=1 AND revision>=1
-              AND NOT EXISTS(SELECT 1 FROM resource_isolations)
               AND NOT EXISTS(SELECT 1 FROM operation_journals WHERE phase<>'committed')
               AND NOT EXISTS(SELECT 1 FROM active_backups WHERE backup_complete=0)
               AND NOT EXISTS(SELECT 1 FROM operations WHERE operation_kind='maintenance.update' AND status='accepted');

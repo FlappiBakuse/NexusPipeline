@@ -77,9 +77,7 @@ public sealed class ConfigurationRunStore
                 var journal = new RegisteredJournal(resource.Plan.JournalId, child.OperationId, JournalKind.ConfigExchange, JournalPhase.Prepared, 1,
                     resource.Reference.RelativePath, resource.Reference.Sha256, claims.Select(item => item.ResourceKey).ToArray());
                 OperationRecoveryStore.RegisterInside(connection, transaction, journal,
-                    ConfigurationFileEffects.Create(journal.JournalId, journal.PlanDigest), JournalWriterRegistration.CurrentWriter,
-                    parentJournalId: parentJournalId);
-                JournalResourceClaims.Insert(connection, transaction, journal.JournalId, claims);
+                    claims, JournalWriterRegistration.CurrentWriter, parentJournalId);
             }
             ConfigurationRunRows.Insert(connection, transaction, operation.OperationId, prepared.OwnerOperationId, parentJournalId, stepId,
                 RunBindingEvidence.ReadOrdinal(_instance, _database, _contracts, parentJournalId, stepId), prepared.Request, resources, states);

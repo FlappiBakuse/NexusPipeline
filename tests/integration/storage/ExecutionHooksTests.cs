@@ -47,7 +47,7 @@ public sealed class ExecutionHooksTests
             Assert.Equal(closure.Family.Length, closure.Family.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count());
         }
         Assert.All(state.Coverage, item => Assert.Equal(StepCompletionKind.Collected, item.Kind));
-        Assert.Equal(0, fixture.Base.Count("resource_isolations")); Assert.True(fixture.Base.Index.Current.IsReady);
+        Assert.Empty(new OperationRecoveryStore(fixture.Source.Database).ReadActiveSnapshot().Isolations); Assert.True(fixture.Base.Index.Current.IsReady);
         var budget = JournalCapacityPolicy.Measure(state.Total);
         var history = new OperationStateStore(source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
         Assert.True(history.Count <= budget.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= budget.HistoryBytes);

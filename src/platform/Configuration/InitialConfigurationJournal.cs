@@ -8,14 +8,6 @@ using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Configuration;
 
-internal static class ConfigurationFileEffects
-{
-    internal static FileEffect[] Create(Guid journalId, string planDigest) => new[] {
-        ("preserve-original", FileEffectAction.PreserveOriginal), ("install-candidate", FileEffectAction.InstallCandidate),
-        ("retire-candidate", FileEffectAction.RetireCandidate), ("restore-original", FileEffectAction.RestoreOriginal)
-    }.Select(item => new FileEffect(journalId, item.Item1, item.Item2, FileEffectState.Pending, planDigest, null)).ToArray();
-}
-
 internal sealed class InitialConfigurationJournal(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database)
 {
     internal void VerifyPreparedPlan(RegisteredJournal journal)
@@ -28,8 +20,6 @@ internal sealed class InitialConfigurationJournal(RuntimeInstance instance, Cont
         var plan = new ConfigurationPlanCodec(instance, blobs).ReadStructure(reference);
         if (plan.InstanceId != instance.InstanceId || plan.OperationId != journal.OperationId || plan.JournalId != journal.JournalId || plan.Kind != journal.Kind)
             throw new IOException("missing_configuration_journal_plan_unbound");
-        var effects = new FileEffectOutbox(database).Read(journal.JournalId);
-        if (effects.Any(item => item.State != FileEffectState.Pending)) throw new IOException("missing_configuration_journal_has_effect_receipts");
     }
 
     internal void MaterializeIfAbsent(RegisteredJournal journal)
