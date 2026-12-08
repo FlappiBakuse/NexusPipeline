@@ -29,11 +29,19 @@ public sealed class ExtensionManifestAdmission
     {
         // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate manifest bytes from a plugin package before admission.
         var manifest = _reader.Read<ExtensionManifest>(bytes, "extension-manifest.schema.json");
+        return RequireCurrent(manifest, expectedExtensionId, _hostVersion);
+    }
+
+    internal static ExtensionManifest ReadAdmitted(ReadOnlyMemory<byte> bytes, string extensionId) =>
+        RequireCurrent(StrictJson.ReadFrozen<ExtensionManifest>(bytes), extensionId, UpdateReleaseTrust.CurrentVersion);
+
+    private static ExtensionManifest RequireCurrent(ExtensionManifest manifest, string expectedExtensionId, string hostVersion)
+    {
         if (manifest.ExtensionId != expectedExtensionId || manifest.SdkVersion != SdkIdentity.Version ||
             manifest.ContractFingerprint != SdkIdentity.ContractFingerprint)
             throw new JsonException("extension_contract_identity_mismatch");
         if (!AutomaticUpdatePolicy.IsValidVersion(manifest.MinHostVersion) ||
-            AutomaticUpdatePolicy.CompareVersions(manifest.MinHostVersion, _hostVersion) > 0)
+            AutomaticUpdatePolicy.CompareVersions(manifest.MinHostVersion, hostVersion) > 0)
             throw new JsonException("extension_host_version_unsupported");
         if (manifest.Kind == "data-specialized" && manifest.Specialized?.Compiler?.ExtensionId == manifest.ExtensionId)
             throw new JsonException("extension_compiler_dependency_invalid");

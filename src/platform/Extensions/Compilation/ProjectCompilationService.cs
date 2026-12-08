@@ -1,17 +1,20 @@
-using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Core.Operations;
 using NexusPipeline.Extensibility.Compilation;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
@@ -481,3 +484,176 @@ internal sealed record ProjectEditorContext(Guid BindingId, long BindingRevision
 internal sealed record ProjectBindingDraft(DraftBindingIdentity Owner, ConfigurationRevisionBatch? Batch, DraftProjectSecrets? Secrets,
     Guid? CandidateId);
 internal sealed record ProjectInputState(string Key, long Revision, bool IsConfigured, bool IsReadable);
+
+internal sealed class ProjectSaveFlights
+{
+    private static readonly ConditionalWeakTable<InstanceLease, ProjectSaveFlights> Owners = new();
+    private readonly object gate = new();
+    private readonly Dictionary<Guid, Entry> entries = [];
+    internal static ProjectSaveFlights For(InstanceLease lease) => Owners.GetValue(lease, _ => new());
+
+    internal Callback Begin(Guid operation, string subject, string digest)
+    {
+        lock (gate)
+        {
+            var entry = Find(operation, subject, digest, active: true);
+            if (entry.Closing) throw new IOException("project_operation_settling");
+            entry.Active++;
+            return new(this, operation, entry);
+        }
+    }
+
+    internal Closing Close(Guid operation, string subject, string digest)
+    {
+        Entry entry;
+        lock (gate)
+        {
+            entry = Find(operation, subject, digest, active: false);
+            entry.Closing = true; entry.Closers++;
+        }
+        try { entry.Cancellation.Cancel(); } catch (AggregateException) { }
+        return new(this, operation, entry);
+    }
+
+    private Entry Find(Guid operation, string subject, string digest, bool active)
+    {
+        if (entries.TryGetValue(operation, out var entry))
+        {
+            if (entry.Subject != subject || entry.Digest != digest) throw new Core.Operations.OperationConflictException();
+            return entry;
+        }
+        if (entries.Count >= 128) throw new IOException("project_operations_full");
+        entry = new(subject, digest, active); entries.Add(operation, entry); return entry;
+    }
+
+    private void Release(Guid operation, Entry entry, bool callback)
+    {
+        lock (gate)
+        {
+            if (callback)
+            {
+                entry.Active--;
+                if (entry.Active == 0) entry.Drained.TrySetResult();
+            }
+            else entry.Closers--;
+            if (entry.Active == 0 && entry.Closers == 0)
+            { entries.Remove(operation); entry.Cancellation.Dispose(); }
+        }
+    }
+
+    internal sealed class Entry
+    {
+        internal string Subject { get; }
+        internal string Digest { get; }
+        internal int Active { get; set; }
+        internal int Closers { get; set; }
+        internal bool Closing { get; set; }
+        internal CancellationTokenSource Cancellation { get; } = new();
+        internal TaskCompletionSource Drained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Entry(string subject, string digest, bool active)
+        {
+            Subject = subject; Digest = digest;
+            if (!active) Drained.SetResult();
+        }
+    }
+
+    internal sealed class Callback(ProjectSaveFlights owner, Guid operation, Entry entry) : IDisposable
+    {
+        private int disposed;
+        internal CancellationToken Cancellation => entry.Cancellation.Token;
+        public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) owner.Release(operation, entry, true); }
+    }
+
+    internal sealed class Closing(ProjectSaveFlights owner, Guid operation, Entry entry) : IDisposable
+    {
+        private int disposed;
+        internal Task DrainAsync(CancellationToken cancellation) => entry.Drained.Task.WaitAsync(cancellation);
+        public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) owner.Release(operation, entry, false); }
+    }
+}
+
+internal static class ProjectSaveClosure
+{
+    internal static string Digest(Guid binding, long bindingRevision, long selectionRevision, string consumer, string provider,
+        JsonElement selection, IReadOnlyList<ProjectInputIntent>? intents) => Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new
+    {
+        format = "nexus.project-save-closure", version = 1, binding, bindingRevision, selectionRevision, consumer, provider, selection,
+        protectedInputs = (intents ?? []).OrderBy(intent => intent.Key, StringComparer.Ordinal)
+    }, null)));
+
+    internal static bool IsClosed(NexusStateDatabase database, Guid operation, string subject, string digest)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT operation_kind FROM main.operations WHERE operation_id=$id;";
+        command.Parameters.AddWithValue("$id", operation.ToString("D"));
+        if (command.ExecuteScalar() is not "project.selection.closed") return false;
+        return OperationRows.ReadExisting(connection, transaction, Identity(operation, subject, digest))?.Status == "completed";
+    }
+
+    internal static void CloseAbsent(NexusStateDatabase database, Guid operation, string subject, string digest, Action requireCurrent)
+    {
+        database.Write((connection, transaction) =>
+        {
+            requireCurrent();
+            var identity = Identity(operation, subject, digest);
+            var accepted = OperationRows.Accept(connection, transaction, identity, DateTimeOffset.UtcNow);
+            if (!accepted.IsNew && accepted.Status != "completed") throw new OperationConflictException();
+            using var command = connection.CreateCommand(); command.Transaction = transaction;
+            command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$id;";
+            command.Parameters.AddWithValue("$id", operation.ToString("D")); command.ExecuteNonQuery();
+            return true;
+        }, false);
+    }
+
+    private static OperationIdentity Identity(Guid operation, string subject, string digest) => new(operation, subject, digest, "project.selection.closed");
+}
+
+internal sealed record ProjectSaveOutcome(string Outcome, Core.Configuration.ConfigurationSaveResult? Saved);
+
+[SupportedOSPlatform("windows")]
+internal static class ProjectInputStates
+{
+    internal static ProjectInputState[] Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, string provider, Guid binding)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT operation_id FROM main.extension_documents WHERE extension_id=$provider AND name=$name;";
+        command.Parameters.AddWithValue("$provider", provider);
+        command.Parameters.AddWithValue("$name", ProjectChoicePublication.Name(binding));
+        var store = new SecretFieldStore(instance, database, null);
+        if (command.ExecuteScalar() is not string operation)
+        {
+            using var published = connection.CreateCommand();
+            published.CommandText = """
+                SELECT f.field FROM main.secrets f WHERE f.owner_kind='extension' AND f.owner_id=$provider AND f.subject_id=$binding
+                AND EXISTS (SELECT 1 FROM main.operations o WHERE o.operation_kind=$kind AND o.status='completed'
+                AND o.subject_id='extension/' || f.owner_id || '/' || f.subject_id || '/' || f.field) ORDER BY f.field;
+                """;
+            published.Parameters.AddWithValue("$provider", provider);
+            published.Parameters.AddWithValue("$binding", binding.ToString("D"));
+            published.Parameters.AddWithValue("$kind", DraftProjectSecrets.PublicationKind);
+            using var reader = published.ExecuteReader();
+            var states = new List<ProjectInputState>();
+            while (reader.Read()) states.Add(Read(reader.GetString(0)));
+            return states.ToArray();
+        }
+        var source = SecretDocumentRows.Find(connection, null, Guid.ParseExact(operation, "D")) ?? throw new IOException("project_secret_state_unbound");
+        if (source.ProjectChoice?.Change.Address != ProjectChoiceStore.Address(binding) || source.ExtensionId != provider ||
+            source.Name != ProjectChoicePublication.Name(binding))
+            throw new IOException("project_secret_state_unbound");
+        _ = SecretDocumentRows.ReadCommit(connection, null, source);
+        return source.Secrets.Select(input =>
+        {
+            if (input.SubjectId != binding) throw new IOException("project_secret_state_unbound");
+            return Read(input.Field);
+        }).ToArray();
+        ProjectInputState Read(string name)
+        {
+            var state = store.GetStateAsync(new(provider, binding, name), default).GetAwaiter().GetResult();
+            return new(name, state.Revision, state.IsConfigured, state.IsReadable);
+        }
+    }
+}

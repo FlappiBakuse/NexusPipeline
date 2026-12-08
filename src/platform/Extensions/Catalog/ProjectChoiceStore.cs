@@ -1,13 +1,16 @@
-using NexusPipeline.Platform.Composition;
-using System.Security.Cryptography;
 using System.Runtime.Versioning;
-using System.Text.Json;
+using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Configuration;
-using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
@@ -149,5 +152,137 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
         var ordinary = new { format = "nexus.project-choice-request", version = 1, bindingId, bindingRevision, expectedRevision, extensionId, choice };
         return Convert.ToHexStringLower(SHA256.HashData(intents is not { Count: > 0 } ? BoundedJson.Serialize(ordinary, null) :
             BoundedJson.Serialize(new { ordinary, protectedInputs = intents.OrderBy(item => item.Key, StringComparer.Ordinal) }, null)));
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class ProjectChoiceLease : IDisposable
+{
+    private readonly RuntimeInstance _instance;
+    private readonly InstanceLease _lease;
+    private readonly StoredConfigurationRevision _saved;
+    private readonly ResourceOperationLease _root;
+    private readonly List<IDisposable> _held = [];
+    private readonly long _bindingRevision;
+    private readonly string _extensionId;
+    private readonly ProjectProgramVersion[] _programInputs;
+    private bool _disposed;
+    internal JsonElement Selection { get; }
+    internal CompiledProjectChoice Proof { get; }
+
+    internal ProjectChoiceLease(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+        ResourceLeaseManager resources, ContractReader contracts, Guid bindingId, long bindingRevision, string extensionId)
+    {
+        _instance = instance; _lease = lease;
+        _bindingRevision = bindingRevision; _extensionId = extensionId;
+        lease.VerifyHeld(instance); var address = ProjectChoiceStore.Address(bindingId);
+        _root = resources.TryAcquire(Guid.NewGuid(), [new(ProfileSnapshotService.Revisions.ResourceKey(address), ResourceClaimMode.Reference),
+            new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
+            ?? throw new IOException("project_selection_unavailable");
+        try
+        {
+            _saved = new ProfileSnapshotService.Revisions(instance, database, contracts).ReadStored(address) ?? throw new IOException("project_selection_required");
+            var entry = _saved.Revision.Tree.Entries.SingleOrDefault(item => item.RelativePath == "" && item.Kind == FileObjectKind.File);
+            if (_saved.Revision.Tree.Shape != FileObjectKind.File || entry is null || entry.SizeBytes is < 1 or > ProjectChoiceStore.MaximumBytes)
+                throw new IOException("project_selection_invalid");
+            var blobs = new RuntimePayloadStore(instance, contracts);
+            var content = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
+            _held.Add(blobs.OpenVerified(_saved.Manifest));
+            var input = blobs.OpenVerified(content); _held.Add(input);
+            var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
+            var choice = ProjectChoiceStore.Decode(bytes);
+            Selection = choice.Selection;
+            _programInputs = choice.ProgramInputs;
+            Proof = new(new(address, _saved.Revision.Revision, bindingRevision, _saved.Revision.Contract, "", content.Sha256), _saved.Manifest, content);
+            var catalog = new AutomationDefinitionStore(database).Read();
+            var binding = catalog.Bindings.SingleOrDefault(item => item.Id == bindingId);
+            var script = catalog.Scripts.SingleOrDefault(item => item.Id == binding?.ScriptId);
+            if (binding?.Revision != bindingRevision || script?.ExtensionId != extensionId ||
+                script.AdapterResources.Any(item => item.ResourceId == ProjectChoiceStore.ResourceId))
+                throw new IOException("project_selection_owner_changed");
+        }
+        catch { Dispose(); throw; }
+    }
+
+    internal void RequireProject(CompiledProjectDocument project)
+    {
+        RequireLive();
+        if (project.BindingId != Proof.Source.Address.BindingId || project.BindingRevision != _bindingRevision ||
+            project.Consumer.Installed.ExtensionId != _extensionId || ProjectChoiceStore.Contract(project) != _saved.Revision.Contract ||
+            !JsonElement.DeepEquals(project.Selection, Selection) ||
+            !_programInputs.SequenceEqual(ProjectChoiceStore.ProgramInputs(project.ResourceTrees)))
+            throw new IOException("project_selection_contract_changed");
+    }
+
+    internal void RequireLive()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this); _lease.VerifyHeld(_instance);
+        if (!_root.IsActive) throw new IOException("project_selection_unavailable");
+    }
+
+    internal void RequirePreview(SelectedProjectSource source, ProjectCompilerInstallation consumer,
+        ProjectCompilerInstallation provider, string compilerId, JsonElement selection)
+    {
+        RequireLive();
+        if (source.Binding.Id != Proof.Source.Address.BindingId || source.Binding.Revision != _bindingRevision ||
+            consumer.Metadata.ExtensionId != _extensionId || !JsonElement.DeepEquals(selection, Selection) ||
+            ProjectChoiceStore.Contract(source.Script.Revision, source.Root.Id, source.Root.Revision,
+                consumer.Metadata.Package.ManifestSha256, provider.Metadata.Package.ManifestSha256, compilerId) != _saved.Revision.Contract)
+            throw new IOException("project_selection_contract_changed");
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return; _disposed = true;
+        for (var index = _held.Count - 1; index >= 0; index--) _held[index].Dispose();
+        _root.Dispose();
+    }
+}
+
+internal sealed record ProjectChoicePublication(ConfigurationRevisionChange Change, BlobReference Manifest, DateTimeOffset AcceptedAt)
+{
+    internal static Guid Child(Guid operation) => new(SHA256.HashData(operation.ToByteArray()).AsSpan(0, 16));
+    internal static string Name(Guid binding) => "project-choice-" + binding.ToString("N");
+}
+
+[SupportedOSPlatform("windows")]
+internal static class ProjectChoicePublisher
+{
+    internal static void RequireCompleted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        SqliteConnection connection, SqliteTransaction transaction, Guid operation, string subject, ProjectChoicePublication publication)
+    {
+        var child = ProjectChoicePublication.Child(operation); var change = publication.Change;
+        if (OperationRows.ReadExisting(connection, transaction, ProfileSnapshotService.Revisions.Identity(child, subject, change))?.Status != "completed")
+            throw new IOException("project_secret_result_unbound");
+        var (item, source) = ConfigurationBatchReceipt.ReadSingle(connection, transaction, child);
+        if (item.Address != change.Address || item.Revision != change.ExpectedRevision + 1 || !item.Changed || source != change.SourceRequestDigest)
+            throw new IOException("project_secret_result_unbound");
+        var saved = ConfigurationRevisionRows.Read(connection, transaction, change.Address, change.ExpectedRevision + 1,
+            new RuntimePayloadStore(instance, contracts), null);
+        if (saved.Manifest != publication.Manifest) throw new IOException("project_secret_manifest_changed");
+    }
+    internal static void Validate(ProjectChoicePublication value, Guid operation, string name, BlobReference content)
+    {
+        var change = ConfigurationRevisionPolicy.Freeze(value.Change);
+        if (name != ProjectChoicePublication.Name(change.Address.BindingId) || change.Address.ResourceId != ProjectChoiceStore.ResourceId ||
+            change.Kind != ConfigurationUpdateKind.Manual || change.SourceRequestDigest is null ||
+            change.Tree.Shape != FileObjectKind.File || change.Tree.Entries.Count != 1 || change.Tree.Entries[0] is not { RelativePath: "", Kind: FileObjectKind.File } entry ||
+            entry.SizeBytes != content.SizeBytes || entry.Sha256 != content.Sha256 || ProjectChoicePublication.Child(operation) == operation ||
+            value.Manifest.RelativePath != $"blobs/plans/{value.Manifest.Sha256}.json")
+            throw new IOException("project_secret_publication_invalid");
+    }
+
+    internal static ConfigurationSaveResult Commit(RuntimeInstance instance, NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase database, ContractReader contracts,
+        SqliteConnection connection, SqliteTransaction transaction, Guid operation, string subject, ProjectChoicePublication publication)
+    {
+        var store = new ProfileSnapshotService.Revisions(instance, database, contracts);
+        using var prepared = store.Prepare(publication.Change);
+        return prepared.Use((change, manifest) =>
+        {
+            if (manifest != publication.Manifest) throw new IOException("project_secret_manifest_changed");
+            var child = ProjectChoicePublication.Child(operation);
+            return store.CommitInside(connection, transaction, ProfileSnapshotService.Revisions.Identity(child, subject, change), change, manifest,
+                publication.AcceptedAt) with { OperationId = operation };
+        });
     }
 }

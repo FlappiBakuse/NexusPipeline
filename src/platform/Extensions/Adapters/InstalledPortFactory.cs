@@ -96,7 +96,7 @@ public sealed class InstalledPortFactory
             secrets is null ? null : new InstalledSecretDocuments(consumption,
                 new SecretDocumentService(_instance, _database, _lease, _resources, _contracts,
                     secretService: _dependencies.Secrets, observer: null), secrets, manifest.ExtensionId,
-                manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true, effects),
+                manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true),
             new InstalledNotificationTargets(consumption,
                 new NotificationCatalogService(_instance, _database, _lease, _resources, null),
                 manifest.Capabilities.Contains("notification.submit", StringComparer.Ordinal)),

@@ -86,7 +86,7 @@ internal sealed class ProviderControlSession : IDisposable
             if (bootstrap.Project is { } project)
             {
                 var reference = step.Adapter!.Compiled!;
-                var snapshot = CompiledProjectCodec.Read(instance, _blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256), true);
+                var snapshot = CompiledProjectSnapshot.Read(instance, _blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256), true);
                 if (!snapshot.Value.CanExecute || snapshot.Value.Consumer.Installed.ExtensionId != step.ExtensionId ||
                     snapshot.Value.BindingId.ToString("D") != step.BindingId) throw new IOException("execution_project_unbound");
                 ExecutionTaskRetry? retry;

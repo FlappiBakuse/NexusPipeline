@@ -1,11 +1,31 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Extensibility.Media;
+using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
 internal sealed class MediaContentStream(MediaFrameContent content, InstalledExtensionConsumption.Use use) : Stream
 {
+    internal static async ValueTask<MediaFrameContent> CaptureAsync(InstalledExtensionConsumption consumption,
+        Func<MediaCapture, CancellationToken, ValueTask<MediaFrameContent>> capture, MediaCapture request, CancellationToken cancellation)
+    {
+        var use = consumption.Begin();
+        MediaFrameContent? content = null;
+        try
+        {
+            content = await capture(request, cancellation).ConfigureAwait(false);
+            use.RequireCurrent();
+            return new(content.Descriptor, new MediaContentStream(content, use));
+        }
+        catch
+        {
+            if (content is not null) await content.DisposeAsync().ConfigureAwait(false);
+            use.Dispose();
+            throw;
+        }
+    }
+
     private readonly object _gate = new();
     private Task? _dispose;
     private int _active;
@@ -26,9 +46,8 @@ internal sealed class MediaContentStream(MediaFrameContent content, InstalledExt
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     { using var operation = Enter(); var count = await content.Content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
         use.RequireCurrent(); return count; }
-    public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-    { using var operation = Enter(); var read = await content.Content.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
-        use.RequireCurrent(); return read; }
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     public override long Seek(long offset, SeekOrigin origin)
     { using var operation = Enter(); return content.Content.Seek(offset, origin); }
     public override void Flush() { using var operation = Enter(); }

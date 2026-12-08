@@ -34,7 +34,7 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
         var manifest = ReadManifest(contracts, bytes);
         var entry = Describe(manifest, 0, "", manifestEntry.Sha256!);
         VerifiedExtensionPackage.RequireManifest(entry, manifest, bytes,
-            files.Select(file => new ExtensionPackageFile(file.RelativePath, file.SizeBytes, file.Sha256!, 0)).ToImmutableArray());
+            files.Select(file => new PayloadArchiveFile(file.RelativePath, file.SizeBytes, file.Sha256!, 0)).ToImmutableArray());
         var tree = new ArchivedFileTree(captured.Snapshot, captured.Objects, files.Select(file =>
             new BlobReference($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!)).Distinct().ToArray());
         var identity = Digest(JsonSerializer.SerializeToUtf8Bytes(new { path, captured.Snapshot, captured.Objects }));

@@ -239,10 +239,16 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     public ValueTask<ImmutableArray<AdapterTaskObservation>> ObserveAsync(FrozenAdapterAttempt attempt, CancellationToken cancellationToken)
-        => _observer.ObserveAsync(attempt, cancellationToken);
+    {
+        _ = AdapterSelectionPolicy.Freeze(attempt);
+        throw new UnauthorizedAccessException("adapter_attempt_invocation_required");
+    }
 
     public ValueTask<ImmutableArray<string>> SelectRetryAsync(FrozenAdapterRetry retry, CancellationToken cancellationToken)
-        => _observer.SelectRetryAsync(retry, cancellationToken);
+    {
+        _ = AdapterSelectionPolicy.Freeze(retry);
+        throw new UnauthorizedAccessException("adapter_attempt_invocation_required");
+    }
 
     internal ValueTask<(BlobReference Reference, ImmutableArray<AdapterTaskObservation> Observations)?> ObserveOwnedAsync(
         AcceptedExecutionAdmission accepted, StepEvidenceBinding binding, RawOutputReference rawOutput, Action requireActualStep)

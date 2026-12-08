@@ -1,8 +1,12 @@
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Core.Secrets;
 using NexusPipeline.Extensibility.Compilation;
 using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -191,4 +195,102 @@ internal sealed class ProjectConfigMounts : IDisposable
         for (var index = _held.Count - 1; index >= 0; index--) _held[index].Dispose();
         _resources.Dispose();
     }
+}
+
+internal static class ProjectConfigDirectories
+{
+    internal static bool TryList(IReadOnlyList<ProjectConfigMount> mounts, string relative, out SourceDirectory? directory)
+    {
+        directory = null;
+        var mount = Match(mounts, relative);
+        if (mount is null) return false;
+        var path = relative == mount.Path ? "" : relative[(mount.Path.Length + 1)..];
+        var node = mount.Saved.Tree.Entries.SingleOrDefault(item => item.RelativePath.Equals(path, StringComparison.OrdinalIgnoreCase));
+        if (node is null) { directory = new(false, []); return true; }
+        if (node.RelativePath != path || node.Kind != FileObjectKind.Directory) throw new IOException("project_configuration_shape_invalid");
+        var entries = mount.Saved.Tree.Entries.Where(item => item.RelativePath != path && Parent(item.RelativePath) == path)
+            .Select(item => new SourceEntry(Name(item.RelativePath), item.Kind == FileObjectKind.File ? SourceEntryKind.File : SourceEntryKind.Directory,
+                Identity(mount, item.RelativePath))).OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
+        directory = new(true, Array.AsReadOnly(entries)); return true;
+    }
+
+    internal static SourceDirectory Merge(IReadOnlyList<ProjectConfigMount> mounts, string relative, SourceDirectory original)
+    {
+        var entries = original.Entries.ToDictionary(item => item.Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var mount in mounts)
+        {
+            var prefix = relative.Length == 0 ? "" : relative + "/";
+            if (!mount.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!mount.Path.StartsWith(prefix, StringComparison.Ordinal)) throw new IOException("project_configuration_alias_changed");
+            var suffix = mount.Path[prefix.Length..]; var split = suffix.IndexOf('/'); var name = split < 0 ? suffix : suffix[..split];
+            var kind = split < 0 && mount.Saved.Tree.Shape == FileObjectKind.File ? SourceEntryKind.File : SourceEntryKind.Directory;
+            entries[name] = new(name, kind, Identity(mount, split < 0 ? "" : suffix[..split]));
+        }
+        return new(original.Exists || entries.Count > 0,
+            Array.AsReadOnly(entries.Values.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray()));
+    }
+
+    internal static ProjectConfigMount? Match(IReadOnlyList<ProjectConfigMount> mounts, string relative)
+    {
+        var mount = mounts.SingleOrDefault(item => relative.Equals(item.Path, StringComparison.OrdinalIgnoreCase) ||
+            relative.StartsWith(item.Path + "/", StringComparison.OrdinalIgnoreCase));
+        if (mount is not null && !relative.Equals(mount.Path, StringComparison.Ordinal) && !relative.StartsWith(mount.Path + "/", StringComparison.Ordinal))
+            throw new IOException("project_configuration_alias_changed");
+        return mount;
+    }
+
+    internal static string Identity(ProjectConfigMount mount, string relative) => "configuration:" + mount.Saved.Address.BindingId.ToString("D") +
+        "/" + mount.Saved.Address.ResourceId + "/" + mount.Saved.Revision + "/" + mount.Manifest.Sha256 + "/" +
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(relative)));
+    private static string Parent(string path) => path.LastIndexOf('/') is var split && split >= 0 ? path[..split] : "";
+    private static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
+}
+
+internal sealed record ProjectInputIntent(string Key, long ExpectedRevision, SecretDisposition Disposition);
+internal sealed record ProjectProtectedEdit(ProjectInputIntent Intent, SecretValue? Value);
+
+internal sealed class ProjectProtectedEdits : IDisposable
+{
+    internal IReadOnlyList<ProjectProtectedEdit> Values { get; }
+    internal ProjectInputIntent[] Intents => Values.Select(value => value.Intent).ToArray();
+
+    private ProjectProtectedEdits(IReadOnlyList<ProjectProtectedEdit> values) => Values = values;
+
+    internal static ProjectProtectedEdits Read(JsonElement body, bool material)
+    {
+        var values = new List<ProjectProtectedEdit>();
+        try
+        {
+            if (body.TryGetProperty("protectedInputs", out var inputs))
+            {
+                if (inputs.ValueKind != JsonValueKind.Array || inputs.GetArrayLength() > 32) throw Invalid();
+                foreach (var input in inputs.EnumerateArray())
+                {
+                    if (input.ValueKind != JsonValueKind.Object || input.EnumerateObject().Any(pair =>
+                        pair.Name is not ("key" or "expectedRevision" or "intent" or "value"))) throw Invalid();
+                    var key = input.GetProperty("key").GetString() ?? throw Invalid();
+                    if (key is not { Length: > 0 and <= 80 } || key.Any(value => value is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '-')) ||
+                        !input.GetProperty("expectedRevision").TryGetInt64(out var revision) || revision is < 0 or >= SecretFieldReference.MaximumRevision) throw Invalid();
+                    var intent = input.GetProperty("intent").GetString() switch
+                    { "keep" => SecretDisposition.Keep, "set" => SecretDisposition.Set, "clear" => SecretDisposition.Clear, _ => throw Invalid() };
+                    var hasValue = input.TryGetProperty("value", out var value);
+                    if (hasValue != (material && intent == SecretDisposition.Set)) throw Invalid();
+                    if (!hasValue)
+                    {
+                        values.Add(new(new(key, revision, intent), null));
+                        continue;
+                    }
+                    var text = value.GetString() ?? throw Invalid();
+                    if (text.Length is < 1 or > 4096) throw Invalid();
+                    values.Add(new(new(key, revision, intent), new SecretValue(text.AsSpan())));
+                }
+                if (values.Select(value => value.Intent.Key).Distinct(StringComparer.Ordinal).Count() != values.Count) throw Invalid();
+            }
+            return new(values);
+        }
+        catch { foreach (var value in values) value.Value?.Dispose(); throw; }
+    }
+
+    public void Dispose() { foreach (var value in Values) value.Value?.Dispose(); }
+    private static IOException Invalid() => new("project_protected_input_invalid");
 }

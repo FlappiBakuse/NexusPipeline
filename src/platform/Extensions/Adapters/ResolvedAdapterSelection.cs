@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
@@ -25,8 +24,6 @@ internal sealed class ResolvedAdapterSelection : IDisposable
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
-    private readonly string _definitionDigest;
-    private readonly List<IDisposable> _held = [];
     private readonly ExtensionInstalledMetadata _installed;
     private bool _disposed;
     private SelectedProjectSource? _source;
@@ -151,7 +148,6 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             AutomationAdapterPolicy.Validate(script);
             if (script.AdapterResources.Length != selection.Resources.Length || selection.Resources.Any(selected =>
                 !script.AdapterResources.Any(declared => declared.ResourceId == selected.ResourceId && declared.RelativePath == selected.RelativePath))) throw Invalid();
-            _definitionDigest = Digest(BoundedJson.Serialize(new { binding, script }, null));
             var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(selection.ExtensionId)
                 ?? throw Invalid();
             if (!installed.Metadata.IsInstalled || installed.Metadata.Revision != selection.ExpectedInstalledRevision ||
@@ -190,14 +186,14 @@ internal sealed class ResolvedAdapterSelection : IDisposable
                 installed.Metadata.Revision, installed.Metadata.Package.ManifestSha256, stamps.ToImmutable());
             RequireCurrent();
         }
-        catch { foreach (var held in _held.AsEnumerable().Reverse()) held.Dispose(); _rootOwnership.Dispose(); throw; }
+        catch { _rootOwnership.Dispose(); throw; }
     }
 
     internal void RequireCurrent()
     {
         RequireLive(); _source?.RequireCurrent();
         var (binding, script) = ReadDefinitions();
-        if (Digest(BoundedJson.Serialize(new { binding, script }, null)) != _definitionDigest) throw Invalid();
+        if (script.Revision != Stamp.ScriptRevision) throw Invalid();
         var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId);
         if (installed?.Metadata != _installed) throw Invalid();
         foreach (var selected in Selection.Resources)
@@ -214,7 +210,6 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         if (!executor.ReadsSources) return null;
         _source ??= new(_instance, _database, _lease, _manager, Selection.BindingId, Selection.ExpectedBindingRevision,
             Selection.ExtensionId, RequireLive, Root, _draft?.Owner);
-        if (!_held.Contains(_source)) _held.Add(_source);
         return relative =>
         {
             if (!executor.AllowsSource(relative)) throw new UnauthorizedAccessException("adapter_source_outside_declaration");
@@ -277,10 +272,9 @@ internal sealed class ResolvedAdapterSelection : IDisposable
     public void Dispose()
     {
         if (_disposed) return; _disposed = true;
-        try { foreach (var held in _held.AsEnumerable().Reverse()) held.Dispose(); }
+        try { _source?.Dispose(); }
         finally { _rootOwnership.Dispose(); }
     }
 
-    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static IOException Invalid() => new("adapter_selected_source_changed");
 }

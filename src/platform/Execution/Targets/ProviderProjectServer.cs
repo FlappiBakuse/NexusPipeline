@@ -171,7 +171,7 @@ internal sealed class ProviderProjectInput : IDisposable
             else if (executionTaskIds is not null || repetitionOffsets is not null) throw Invalid();
             foreach (var tree in snapshot.Value.ResourceTrees)
             {
-                if (tree.Archive is { } archive) _trees.Add(tree.Name, CompiledProjectCodec.ReadArchive(blobs, archive));
+                if (tree.Archive is { } archive) _trees.Add(tree.Name, CompiledProjectSnapshot.ReadArchive(blobs, archive));
             }
         }
         catch { _document.Dispose(); throw; }

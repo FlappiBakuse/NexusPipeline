@@ -37,7 +37,7 @@ internal sealed class ProjectCompilerInstallation : IDisposable
             ManifestContent = new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
             _manifest = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, "manifest.json")));
             if (_manifest.LongLength != entry.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(_manifest)) != entry.Sha256) throw Invalid();
-            Manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(_manifest, extensionId);
+            Manifest = ExtensionManifestAdmission.ReadAdmitted(_manifest, extensionId);
             RequireCurrent();
         }
         catch { _held.Dispose(); throw; }

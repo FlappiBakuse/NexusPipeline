@@ -14,7 +14,7 @@ namespace NexusPipeline.Platform.Extensions;
 internal static class VerifiedExtensionPackage
 {
     internal static void RequireManifest(ExtensionCatalogEntry entry, ExtensionManifest manifest, byte[] original,
-        ImmutableArray<ExtensionPackageFile> files)
+        ImmutableArray<PayloadArchiveFile> files)
     {
         if (Convert.ToHexStringLower(SHA256.HashData(original)) != entry.ManifestSha256 ||
             manifest.ExtensionId != entry.ExtensionId || manifest.ArtifactName != entry.ArtifactName ||
@@ -93,26 +93,18 @@ internal static class VerifiedExtensionPackage
     private static IOException Invalid() => new("extension_package_catalog_unbound");
 }
 
-internal sealed record ExtensionPackageFile(string RelativePath, long SizeBytes, string Sha256, uint Crc32);
-
 internal sealed class ExtensionPackageArchive : IDisposable
 {
     internal const int MaximumFiles = 1024;
     internal const long MaximumPackageBytes = PayloadArchive.MaximumPackageBytes;
     private readonly PayloadArchive _archive;
-    internal ImmutableArray<ExtensionPackageFile> Files { get; }
+    internal ImmutableArray<PayloadArchiveFile> Files => _archive.Files;
     internal ImmutableArray<string> Directories => _archive.Directories;
 
-    private ExtensionPackageArchive(PayloadArchive archive)
-    {
-        _archive = archive;
-        Files = archive.Files.Select(file => new ExtensionPackageFile(file.RelativePath, file.SizeBytes, file.Sha256, file.Crc32)).ToImmutableArray();
-    }
+    private ExtensionPackageArchive(PayloadArchive archive) => _archive = archive;
 
     internal static ExtensionPackageArchive Open(Stream input, CancellationToken cancellation) =>
         new(PayloadArchive.Open(input, new(MaximumFiles, MaximumPackageBytes), Invalid, PayloadArchiveKind.Extension, cancellation, null));
-    internal static ExtensionPackageArchive OpenFrozen(Stream input, FileTreeSnapshot snapshot, CancellationToken cancellation) =>
-        new(PayloadArchive.Open(input, new(MaximumFiles, MaximumPackageBytes), Invalid, PayloadArchiveKind.Extension, cancellation, snapshot.Entries));
     internal byte[] ReadManifest(CancellationToken cancellation) => _archive.ReadManifest(cancellation);
     internal byte[]? ReadDocument(string name, CancellationToken cancellation) =>
         _archive.ReadDocument(name, 512 * 1024, cancellation);

@@ -18,7 +18,7 @@ internal static class ExecutionCompilationBinding
             return null;
         }
         var reference = adapter.Compiled ?? throw Invalid();
-        var snapshot = CompiledProjectCodec.Read(blobs.Instance, blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256), verifyContents);
+        var snapshot = CompiledProjectSnapshot.Read(blobs.Instance, blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256), verifyContents);
         var source = snapshot.Value; var consumer = source.Consumer; var provider = source.Provider;
         if (!source.CanExecute) throw new IOException("execution_compilation_readonly");
         if (step.Purpose == "initialization" && (source.InitializationOccurrences.IsEmpty ||
@@ -56,7 +56,7 @@ internal static class ExecutionCompilationBinding
         => plan.Steps.Where(step => step.Adapter?.Compiled is not null).SelectMany(step =>
         {
             var reference = step.Adapter!.Compiled!;
-            return CompiledProjectCodec.Read(blobs.Instance, blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256),
+            return CompiledProjectSnapshot.Read(blobs.Instance, blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256),
                 verifyContents: false).Closure;
         }).Distinct();
 

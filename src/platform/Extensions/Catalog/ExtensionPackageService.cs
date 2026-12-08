@@ -1,15 +1,16 @@
-using NexusPipeline.Platform.Composition;
+using System.Globalization;
 using System.Runtime.Versioning;
-using System.Text;
 using System.Text.Json;
+using System.Text;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
@@ -229,4 +230,42 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         try { await StopAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
         finally { _transport?.Dispose(); }
     }
+}
+
+internal static class ExtensionReceiptFiles
+{
+    private static RuntimeFilePayloads Packages(RuntimeInstance instance) =>
+        new(Path.Combine(instance.RuntimeRoot, "extensions", ".receipts"), ".zip");
+
+    internal static string PackagePath(RuntimeInstance instance, BlobReference reference) => Packages(instance).PathFor(reference);
+
+    internal static FileStream? OpenPackage(RuntimeInstance instance, BlobReference reference) => Packages(instance).TryOpen(reference, true);
+
+    internal static void SavePackage(RuntimeInstance instance, Stream source, BlobReference reference, CancellationToken cancellation) =>
+        Packages(instance).Save(source, reference.SizeBytes, reference, cancellation);
+}
+
+internal static class ExtensionUpgradeSource
+{
+    // Versions admitted by the release schema have canonical numeric components.
+    internal static bool IsNewer(string candidate, string installed)
+    {
+        var left = candidate.Split(['.', '-']);
+        var right = installed.Split(['.', '-']);
+        for (var index = 0; index < 3; index++)
+        {
+            var order = NumberOrder(left[index], right[index]);
+            if (order != 0) return order > 0;
+        }
+        if (left.Length == 3 || right.Length == 3) return left.Length < right.Length;
+        var stage = StringComparer.Ordinal.Compare(left[3], right[3]);
+        return stage != 0 ? stage > 0 : NumberOrder(left[4], right[4]) > 0;
+
+        static int NumberOrder(string first, string second) => first.Length != second.Length
+            ? first.Length.CompareTo(second.Length) : StringComparer.Ordinal.Compare(first, second);
+    }
+
+    internal static bool AllowsSameVersion(ExtensionStoreChannel? candidate, ExtensionStoreChannel? original) =>
+        candidate == ExtensionStoreChannel.Develop || original == ExtensionStoreChannel.Develop;
+
 }

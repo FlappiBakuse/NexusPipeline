@@ -62,7 +62,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         var bytes = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, "manifest.json")));
         if (bytes.LongLength != file.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)
             throw new IOException("extension_manifest_changed");
-        return new NexusPipeline.Platform.Extensions.ExtensionManifestAdmission(contracts).ReadCurrent(bytes, installed.Metadata.ExtensionId);
+        return ExtensionManifestAdmission.ReadAdmitted(bytes, installed.Metadata.ExtensionId);
     }
 
     public ExtensionDetails? Read(string extensionId)
@@ -76,7 +76,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         var manifestBytes = ReadFile("manifest.json", 256 * 1024) ?? throw new IOException("extension_manifest_missing");
         if (Convert.ToHexStringLower(SHA256.HashData(manifestBytes)) != installed.Metadata.Package.ManifestSha256)
             throw new IOException("extension_manifest_changed");
-        var admitted = new NexusPipeline.Platform.Extensions.ExtensionManifestAdmission(contracts).ReadCurrent(manifestBytes, extensionId);
+        var admitted = ExtensionManifestAdmission.ReadAdmitted(manifestBytes, extensionId);
         using var manifest = StrictJson.Parse(manifestBytes);
         var documents = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var name in new[] { "README.md", "README.en.md", "README.zh-CN.md", "CHANGELOG.md", "CHANGELOG.en.md", "CHANGELOG.zh-CN.md" })

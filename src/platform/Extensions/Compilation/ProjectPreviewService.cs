@@ -1,11 +1,14 @@
-using NexusPipeline.Platform.Composition;
+using System.Collections.Immutable;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text.Json;
+using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Compilation;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -25,7 +28,6 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
-    private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
     private readonly ExtensionInstallations _installed;
     private readonly ExtensionActivator _activator;
@@ -36,14 +38,14 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     private readonly Task _sweep;
     private bool _disposed;
     private long _bytes;
-    private sealed record Entry(Guid Id, string Subject, ProjectPreviewSource Source, DateTimeOffset Expires, ResourceOperationLease Root,
+    private sealed record Entry(Guid Id, string Subject, ProjectPreviewSource Source, DateTimeOffset Expires,
         CancellationToken OwnerLifetime, CancellationTokenRegistration Registration);
 
     internal ProjectPreviewService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         ContractReader contracts, PayloadApplyRoots roots, ExtensionActivator activator, TimeProvider? clock)
     {
         lease.VerifyHeld(instance); lease.RequireExtensionActivator(activator, resources);
-        _instance = instance; _database = database; _lease = lease; _resources = resources; _contracts = contracts;
+        _instance = instance; _database = database; _lease = lease; _contracts = contracts;
         _installed = new(database, contracts, roots); _activator = activator; _clock = clock ?? TimeProvider.System;
         _sweep = SweepAsync();
     }
@@ -72,11 +74,9 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     {
         current();
         var previewIndex = source.PreviewIndex ?? throw new IOException("project_preview_undeclared");
-        var names = CompilationGraph.RequirePreview(previewIndex, source.Assets.Select(item => (item.Name, item.Kind, item.References)));
         ownerLifetime.ThrowIfCancellationRequested();
-        var id = Guid.NewGuid(); var root = _resources.TryAcquire(id, [new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
-            ?? throw new IOException("project_preview_unavailable");
-        var entry = new Entry(id, subject, source, _clock.GetUtcNow().AddMinutes(2), root, ownerLifetime,
+        var id = Guid.NewGuid();
+        var entry = new Entry(id, subject, source, _clock.GetUtcNow().AddMinutes(2), ownerLifetime,
             ownerLifetime.Register(_changed.Pulse));
         try
         {
@@ -91,34 +91,28 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
             }
             current();
             return new ProjectPreview(id, source.Fingerprint, source.CanExecute, previewIndex,
-                entry.Expires, Array.AsReadOnly(source.Assets.Where(item => names.Contains(item.Name)).Select(item => new ProjectPreviewAsset(item.Name,
+                entry.Expires, Array.AsReadOnly(source.Assets.Where(item => source.Contents.ContainsKey(item.Name)).Select(item => new ProjectPreviewAsset(item.Name,
                     item.Kind.ToString().ToLowerInvariant(), item.Content.SizeBytes, item.Content.Sha256)).ToArray()));
         }
-        catch { lock (_gate) Remove(entry); root.Dispose(); throw; }
+        catch { lock (_gate) Remove(entry); throw; }
     }
 
     internal ProjectPreviewRead Read(string subject, Guid previewId, string assetName, Action requireCaller)
     {
-        RequireSubject(subject); requireCaller(); Entry entry; ResourceOperationBorrow borrow;
+        RequireSubject(subject); requireCaller(); Entry entry;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this); Expire();
             entry = _entries.GetValueOrDefault(previewId) ?? throw Unavailable();
             if (entry.Subject != subject) throw new UnauthorizedAccessException("project_preview_subject_unbound");
-            borrow = entry.Root.Borrow(_resources, entry.Id, entry.Root.Claims);
         }
-        using (borrow)
-        {
-            Current(entry, requireCaller);
-            var names = CompilationGraph.RequirePreview(entry.Source.PreviewIndex,
-                entry.Source.Assets.Select(item => (item.Name, item.Kind, item.References)));
-            if (!names.Contains(assetName)) throw new UnauthorizedAccessException("project_preview_asset_forbidden");
-            var asset = entry.Source.Assets.SingleOrDefault(item => item.Name == assetName) ?? throw Unavailable();
-            if (asset.Kind == CompiledAssetKind.Artifact) throw new UnauthorizedAccessException("project_preview_asset_forbidden");
-            if (!entry.Source.Contents.TryGetValue(asset.Name, out var bytes) || bytes.Length is < 1 or > 524288) throw Unavailable();
-            using var parsed = StrictJson.Parse(bytes); Current(entry, requireCaller);
-            return new(asset.Name, asset.Content.Sha256, Convert.ToBase64String(bytes));
-        }
+        Current(entry, requireCaller);
+        if (!entry.Source.Contents.TryGetValue(assetName, out var bytes))
+            throw new UnauthorizedAccessException("project_preview_asset_forbidden");
+        var asset = entry.Source.Assets.Single(item => item.Name == assetName);
+        var result = new ProjectPreviewRead(asset.Name, asset.Content.Sha256, Convert.ToBase64String(bytes));
+        Current(entry, requireCaller);
+        return result;
     }
 
     internal bool Release(string subject, Guid previewId)
@@ -137,7 +131,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     {
         requireCaller(); _lease.VerifyHeld(_instance);
         lock (_gate)
-            if (_disposed || !entry.Root.IsActive || entry.OwnerLifetime.IsCancellationRequested || entry.Expires <= _clock.GetUtcNow() ||
+            if (_disposed || entry.OwnerLifetime.IsCancellationRequested || entry.Expires <= _clock.GetUtcNow() ||
                 !_entries.TryGetValue(entry.Id, out var active) || !ReferenceEquals(entry, active)) throw Unavailable();
         var value = entry.Source; var definitions = new AutomationDefinitionStore(_database).Read();
         var binding = value.Draft is not null ? DraftBindingOwner.Resolve(definitions, value.OwnerId, value.Draft) :
@@ -181,7 +175,6 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     {
         if (_entries.Remove(entry.Id)) _bytes -= entry.Source.SizeBytes;
         entry.Registration.Dispose();
-        entry.Root.Dispose();
         _changed.Pulse();
     }
     private static void RequireSubject(string subject)
@@ -195,5 +188,47 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
         await _lifetime.CancelAsync().ConfigureAwait(false); await _sweep.ConfigureAwait(false);
         lock (_gate) foreach (var entry in _entries.Values.ToArray()) Remove(entry);
         _lifetime.Dispose();
+    }
+}
+
+internal sealed record ProjectPreviewSource(Guid OwnerId, bool IsScript, long OwnerRevision, long ScriptRevision,
+    Guid RootId, long RootRevision, PhysicalObjectIdentity RootIdentity, ExtensionInstalledMetadata Consumer,
+    ExtensionInstalledMetadata Provider, ImmutableArray<ConfigurationReadStamp> ReadSet,
+    ImmutableArray<CompiledProjectAsset> Assets, string Fingerprint, bool CanExecute, string? PreviewIndex)
+{
+    internal DraftBindingIdentity? Draft { get; init; }
+    internal ImmutableDictionary<string, byte[]> Contents { get; init; } = ImmutableDictionary<string, byte[]>.Empty;
+    internal long SizeBytes => Contents.Values.Sum(item => item.LongLength);
+
+    [SupportedOSPlatform("windows")]
+    internal static ProjectPreviewSource Script(SelectedProjectSource source,
+        FrozenCompilation graph, ProjectCompilerInstallation consumer, ProjectCompilerInstallation provider, JsonElement selection,
+        CancellationToken cancellation)
+    {
+        if (!source.IsScriptAuthority) throw new IOException("project_script_authority_required");
+        cancellation.ThrowIfCancellationRequested();
+        return Create(source, graph, consumer, provider, selection, [], false);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static ProjectPreviewSource Create(SelectedProjectSource source, FrozenCompilation graph,
+        ProjectCompilerInstallation consumer, ProjectCompilerInstallation provider, JsonElement selection,
+        ImmutableArray<ConfigurationReadStamp> readSet, bool canExecute)
+    {
+        var assets = graph.Assets.Select(item => new CompiledProjectAsset(item.Name, item.Kind,
+            new($"blobs/content/{item.Sha256}.bin", item.Content.LongLength, item.Sha256), item.References)).ToImmutableArray();
+        var names = CompilationGraph.RequirePreview(graph.PreviewIndex, assets.Select(item => (item.Name, item.Kind, item.References)));
+        var fingerprint = Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new
+        {
+            source = source.Fingerprint(), consumer = consumer.Metadata, provider = provider.Metadata,
+            selection, readSet, assets, graph.RootIndex, graph.ExecutionView, graph.CanExecute, graph.PreviewIndex,
+            graph.ResourceTrees, graph.ProtectedInputs, graph.InitializationOccurrences
+        }, null)));
+        return new(source.IsScriptAuthority ? source.Script.Id : source.Binding.Id, source.IsScriptAuthority,
+            source.IsScriptAuthority ? source.Script.Revision : source.Binding.Revision, source.Script.Revision,
+            source.Root.Id, source.Root.Revision, source.RootIdentity, consumer.Metadata, provider.Metadata, readSet,
+            assets, fingerprint, canExecute, graph.PreviewIndex)
+            { Draft = source.Draft, Contents = graph.Assets.Where(item => names.Contains(item.Name)).ToImmutableDictionary(item => item.Name,
+                item => item.Content.ToArray(), StringComparer.Ordinal) };
     }
 }

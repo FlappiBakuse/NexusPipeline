@@ -4,9 +4,9 @@ using System.Security.Cryptography;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
@@ -212,8 +212,7 @@ internal sealed class SelectedProjectSource : IDisposable
         PhysicalPathPolicy.ValidateRelativePath(relative);
         var path = Resolve(relative);
         var identity = ProjectResourceSubset.DirectoryIdentity(path);
-        _held.Add(ProjectReadLease.Acquire(_manager,
-            PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, includeDescendants: false), _actualRoot));
+        _held.Add(HoldPhysical(path));
         _readOnlyResources.Add(path, identity);
         return identity;
     }
@@ -244,15 +243,26 @@ internal sealed class SelectedProjectSource : IDisposable
         {
             foreach (var batch in claims.Chunk(4096))
                 held.Add(ProjectReadLease.Acquire(_manager, batch, _actualRoot));
-            var store = new RuntimeTreeTransfer(scanner, _blobs);
-            var archive = persist ? store.Capture(path, cancellation) : store.Inspect(path, cancellation);
+            var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!);
+            ArchivedFileTree archive;
+            TreeReadLease tree;
+            if (persist)
+            {
+                tree = new RuntimeTreeTransfer(scanner, _blobs).CaptureProtected(path, parent, cancellation, out archive);
+            }
+            else
+            {
+                archive = new RuntimeTreeTransfer(scanner, _blobs).Inspect(path, cancellation);
+                tree = TreeReadLease.Acquire(path, parent, archive);
+            }
+            held.Add(tree);
             if (archive.Snapshot.Shape != before.Shape || !archive.Snapshot.Entries.SequenceEqual(before.Entries) ||
                 !PhysicalResourceAdmission.ReadTree(path, archive.Snapshot).SequenceEqual(claims)) throw Changed();
-            var tree = TreeReadLease.Acquire(path, PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), archive);
-            held.Add(tree); _resourceLeases.Add(relative, tree);
             if (persist)
                 foreach (var content in archive.Contents) { cancellation.ThrowIfCancellationRequested(); held.Add(_blobs.OpenVerified(content)); }
-            var result = new SourceResourceArchive(relative, archive); _archives.Add(relative, result); _held.AddRange(held); return result;
+            var result = new SourceResourceArchive(relative, archive);
+            _resourceLeases.Add(relative, tree); _archives.Add(relative, result); _held.AddRange(held);
+            return result;
         }
         catch { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); throw; }
     }
@@ -366,5 +376,47 @@ internal sealed class SelectedProjectSource : IDisposable
         foreach (var file in _files.Values) file.Held.Dispose();
         for (var index = _held.Count - 1; index >= 0; index--) _held[index].Dispose();
         _resources.Dispose();
+    }
+}
+
+internal sealed class ProjectReadLease : IDisposable
+{
+    private readonly ResourceOperationLease? _parent;
+    private readonly ResourceOperationBorrow? _borrow;
+    private readonly ResourceOperationLease? _additional;
+    private int _disposed;
+    internal bool IsActive => Volatile.Read(ref _disposed) == 0 && (_parent?.IsActive ?? true) && (_additional?.IsActive ?? true);
+
+    private ProjectReadLease(ResourceOperationLease? parent, ResourceOperationBorrow? borrow, ResourceOperationLease? additional)
+    { _parent = parent; _borrow = borrow; _additional = additional; }
+
+    internal static ProjectReadLease Acquire(ResourceLeaseManager resources, IEnumerable<ResourceClaim> claims, ResourceOperationLease? parent)
+    {
+        var requested = PhysicalResourceAdmission.Merge(claims).ToArray();
+        if (requested.Length is < 1 or > 4096 || requested.Any(item => item.Mode != ResourceClaimMode.Reference))
+            throw new ArgumentException("project_read_claims_invalid");
+        ResourceOperationBorrow? borrowed = null; ResourceOperationLease? additional = null;
+        try
+        {
+            if (parent is not null)
+            {
+                var held = requested.Where(item => parent.Claims.Any(value => value.ResourceKey == item.ResourceKey)).ToArray();
+                borrowed = parent.Borrow(resources, parent.OperationId, held.Length == 0 ?
+                    [new(parent.Claims[0].ResourceKey, ResourceClaimMode.Reference)] : held);
+            }
+            var remaining = requested.Where(item => parent is null || !parent.Claims.Any(value => value.ResourceKey == item.ResourceKey)).ToArray();
+            if (remaining.Length != 0)
+                additional = resources.TryAcquire(Guid.NewGuid(), remaining).Lease ?? throw new IOException("project_read_unavailable");
+            var result = new ProjectReadLease(parent, borrowed, additional);
+            if (!result.IsActive) throw new IOException("project_read_expired");
+            return result;
+        }
+        catch { additional?.Dispose(); borrowed?.Dispose(); throw; }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _additional?.Dispose(); _borrow?.Dispose();
     }
 }

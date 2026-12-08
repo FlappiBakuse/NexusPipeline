@@ -41,40 +41,39 @@ internal sealed class AdapterObserver
         _contracts = contracts; _roots = roots; _activator = activator; _secrets = secrets;
     }
 
-    private readonly AsyncLocal<AttemptInvocation?> _attempt = new();
-
-    public ValueTask<ImmutableArray<AdapterTaskObservation>> ObserveAsync(FrozenAdapterAttempt attempt, CancellationToken cancellationToken)
+    private ImmutableArray<AdapterTaskObservation> Observe(AttemptInvocation current)
     {
-        attempt = AdapterSelectionPolicy.Freeze(attempt);
-        var current = _attempt.Value ?? throw new UnauthorizedAccessException("adapter_attempt_invocation_required");
-        current.Require(attempt);
-        ImmutableArray<AdapterTaskObservation> result;
-        if (!current.HasCompleteOutput)
-        { current.ObservationUnavailable = true; result = Unknown(current, "adapter_output_incomplete"); }
-        else
+        current.Check();
+        if (!current.Output.IsComplete) return Unavailable("adapter_output_incomplete");
+        try
         {
-            TaskAdapter response;
-            try
+            var response = Replay(current.Blobs, current.Output, (events, final, checkpoint) =>
             {
-                response = Replay(current.Blobs, current.Output, (events, final, checkpoint) =>
-                {
-                    current.Events = events; current.LogComplete = final; current.Checkpoint = checkpoint;
-                    if (!RequestFits(current, "observe")) throw new JsonException("adapter_observation_request_limit");
-                    return ExecuteAttemptAsync(current, "observe", cancellationToken).GetAwaiter().GetResult();
-                });
-            }
-            catch (Exception error) when (IsAdapterFailure(error))
-            { current.ObservationUnavailable = true; result = Unknown(current, "adapter_observation_unavailable"); current.Require(attempt); current.Observed = result; return ValueTask.FromResult(result); }
+                current.Events = events;
+                current.LogComplete = final;
+                current.Checkpoint = checkpoint;
+                return Execute(current, "observe", default).GetAwaiter().GetResult();
+            });
             var observed = (response.Observations ?? []).ToDictionary(item => item.TaskId, StringComparer.Ordinal);
             if (observed.Keys.Any(id => !current.Step.Tasks.Any(task => task.TaskId == id)) ||
                 observed.Values.Any(item => string.IsNullOrWhiteSpace(item.ReasonCode) || item.ReasonCode.Any(char.IsControl)))
-            { current.ObservationUnavailable = true; result = Unknown(current, "adapter_observation_unavailable"); }
-            else result = current.Step.Tasks.Where(task => task.IsSelected).Select(task => observed.TryGetValue(task.TaskId, out var value)
+                return Unavailable("adapter_observation_unavailable");
+            var result = current.Step.Tasks.Where(task => task.IsSelected).Select(task => observed.TryGetValue(task.TaskId, out var value)
                 ? TaskAdapterProtocol.ReadObservation(value)
                 : new AdapterTaskObservation(task.TaskId, AdapterObservationState.Unknown, "adapter_task_unobserved", default)).ToImmutableArray();
+            _ = AdapterSelectionPolicy.Freeze(new FrozenAdapterRetry(current.Identity, current.RetryKey, result));
+            return result;
         }
-        _ = AdapterSelectionPolicy.Freeze(new FrozenAdapterRetry(attempt, current.RetryKey, result));
-        current.Require(attempt); current.Observed = result; return ValueTask.FromResult(result);
+        catch (Exception error) when (IsAdapterFailure(error))
+        {
+            return Unavailable("adapter_observation_unavailable");
+        }
+
+        ImmutableArray<AdapterTaskObservation> Unavailable(string reason)
+        {
+            current.ObservationUnavailable = true;
+            return Unknown(current, reason);
+        }
     }
 
     internal static TaskAdapter Replay(RuntimePayloadStore blobs, RawOutputManifest output,
@@ -90,26 +89,29 @@ internal sealed class AdapterObserver
         return last;
     }
 
-    public async ValueTask<ImmutableArray<string>> SelectRetryAsync(FrozenAdapterRetry retry, CancellationToken cancellationToken)
+    private async ValueTask<ImmutableArray<string>> SelectRetryAsync(AttemptInvocation current)
     {
-        retry = AdapterSelectionPolicy.Freeze(retry);
-        var current = _attempt.Value ?? throw new UnauthorizedAccessException("adapter_attempt_invocation_required");
-        current.Require(retry.Attempt);
-        if (current.Observed.IsDefault || !current.Observed.SequenceEqual(retry.Observations) || retry.IdempotencyKey != current.RetryKey)
-            throw new UnauthorizedAccessException("adapter_retry_observation_unbound");
-        if (!current.HasCompleteOutput || current.ObservationUnavailable || !RequestFits(current, "retry"))
-        { current.RetryFailure = new IOException("adapter_retry_unavailable"); return []; }
-        TaskAdapter response;
-        try { response = await ExecuteAttemptAsync(current, "retry", cancellationToken).ConfigureAwait(false); }
-        catch (Exception error) when (IsAdapterFailure(error)) { current.Require(retry.Attempt); current.RetryFailure = error; return []; }
-        var selected = response.SelectedTaskIds!.ToImmutableArray();
+        current.Check();
+        if (current.ObservationUnavailable)
+        {
+            current.RetryFailure = new IOException("adapter_retry_unavailable");
+            return [];
+        }
         try
         {
+            var retry = AdapterSelectionPolicy.Freeze(new FrozenAdapterRetry(current.Identity, current.RetryKey, current.Observed));
+            var response = await Execute(current, "retry", default).ConfigureAwait(false);
+            var selected = response.SelectedTaskIds!.ToImmutableArray();
             AdapterTaskPolicy.RequireOriginalResults(current.Step.Tasks.Select(TaskAdapterProtocol.ReadTask).ToImmutableArray(),
-                current.Observed, selected);
+                retry.Observations, selected);
+            return selected;
         }
-        catch (ArgumentException error) { current.Require(retry.Attempt); current.RetryFailure = error; return []; }
-        current.Require(retry.Attempt); return selected;
+        catch (Exception error) when (error is ArgumentException || IsAdapterFailure(error))
+        {
+            current.Check();
+            current.RetryFailure = error;
+            return [];
+        }
     }
 
     internal async ValueTask<(BlobReference Reference, ImmutableArray<AdapterTaskObservation> Observations)?> ObserveOwnedAsync(AcceptedExecutionAdmission accepted, StepEvidenceBinding binding,
@@ -129,7 +131,7 @@ internal sealed class AdapterObserver
             throw new UnauthorizedAccessException("adapter_step_writer_unbound");
         var blobs = new RuntimePayloadStore(_instance, _contracts);
         var resources = ReadOriginalResources(accepted, step);
-        var compiled = step.Adapter.Compiled is { } compilation ? CompiledProjectCodec.Read(_instance, blobs,
+        var compiled = step.Adapter.Compiled is { } compilation ? CompiledProjectSnapshot.Read(_instance, blobs,
             new(compilation.RelativePath, compilation.SizeBytes, compilation.Sha256), verifyContents: false) : null;
         var identity = new FrozenAdapterAttempt(accepted.Identity.OperationId, binding.RunId, binding.AttemptId, binding.StepId, binding.PlanDigest);
         void Live()
@@ -160,46 +162,41 @@ internal sealed class AdapterObserver
             context.Root?.ProcessId, total.RetryPolicy.IdempotencyKey, Check, Live, compiled);
         invocation.SelectedIds = TaskRetryEvidence.InvocationIds(step, retry);
         invocation.RepetitionOffsets = TaskRetryEvidence.RepetitionOffsets(blobs, step, retry);
-        var previous = _attempt.Value;
-        try
+        var current = Observe(invocation);
+        var observations = current;
+        if (retry is not null)
         {
-            _attempt.Value = invocation; invocation.Require(identity);
-            var current = await ObserveAsync(identity, default).ConfigureAwait(false);
-            var observations = current;
-            if (retry is not null)
-            {
-                var original = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, step, retry.PreviousObservation, 0, null);
-                observations = AdapterRetryPolicy.Merge(TaskRetryEvidence.Tasks(step), original.Observations, retry.Selection, current);
-                invocation.Observed = observations;
-            }
-            var proposed = await SelectRetryAsync(new(identity, invocation.RetryKey, observations), default).ConfigureAwait(false);
-            if (invocation.RetryFailure is { } failure)
-                new Records.RunDiagnosticStore(_instance, _database).Record(binding.ParentJournalId, binding.StepId,
-                    step.UserId is { } user ? Guid.Parse(user) : null, "adapter-retry", "adapter_retry_unavailable", failure, default);
-            invocation.Require(identity);
-            var reference = AdapterObservationCodec.Write(blobs, binding, rawOutput, step, observations, proposed, retry, retry is null ? null : current);
-            return (reference, observations);
+            var original = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, step, retry.PreviousObservation, 0, null);
+            observations = AdapterRetryPolicy.Merge(TaskRetryEvidence.Tasks(step), original.Observations, retry.Selection, current);
         }
-        finally { _attempt.Value = previous; }
+        invocation.Observed = observations;
+        var proposed = await SelectRetryAsync(invocation).ConfigureAwait(false);
+        if (invocation.RetryFailure is { } failure)
+            new Records.RunDiagnosticStore(_instance, _database).Record(binding.ParentJournalId, binding.StepId,
+                step.UserId is { } user ? Guid.Parse(user) : null, "adapter-retry", "adapter_retry_unavailable", failure, default);
+        invocation.Check();
+        return (AdapterObservationCodec.Write(blobs, binding, rawOutput, step, observations, proposed, retry, retry is null ? null : current), observations);
     }
 
-    private ValueTask<TaskAdapter> ExecuteAttemptAsync(AttemptInvocation current, string phase, CancellationToken cancellationToken)
+    private ValueTask<TaskAdapter> Execute(AttemptInvocation current, string phase, CancellationToken cancellationToken)
     {
-        current.Require(current.Identity);
+        current.Check();
+        var request = JsonSerializer.SerializeToUtf8Bytes(Request(current, phase));
+        if (request.Length > StrictJson.MaximumBytes) throw new JsonException("adapter_observation_request_limit");
         var runtime = _activator.RequirePublishedRuntime(current.Step.ExtensionId!);
-        return runtime.InvokeAdapterAsync(current.Root, () => current.Require(current.Identity), (executor, requireCurrent) =>
+        return runtime.InvokeAdapterAsync(current.Root, current.Check, (executor, requireCurrent) =>
         {
-            void Check() { current.Require(current.Identity); requireCurrent(); }
+            void Check() { current.Check(); requireCurrent(); }
             using var grant = _secrets.EnterSelectedBinding(current.Root, Guid.Parse(current.Step.BindingId!), current.Step.ExtensionId!, Check);
             if (executor.ManifestSha256 != current.Step.Adapter!.Manifest.Sha256 || executor.ScriptSha256 != current.Step.Adapter.Script.Sha256)
                 throw new IOException("adapter_current_runtime_source_changed");
             var identity = new TaskMessageIdentity(current.Step.ExtensionId!, current.Identity.OperationId, phase,
                 current.Identity.RunId, current.Identity.AttemptId, current.Identity.PlanDigest);
-            var request = Request(current, phase);
             using var compiled = current.Compiled is null ? null : new CompiledAdapterInput(current.Blobs, current.Compiled, current.RequireRead);
-            var result = executor.Execute(JsonSerializer.SerializeToUtf8Bytes(request), identity, cancellationToken, compiled,
+            var result = executor.Execute(request, identity, cancellationToken, compiled,
                 executor.ReadsSources ? relative => AdapterSourceInputs.Read(current.Blobs, current.Step.Adapter.SourceFiles, relative, executor.AllowsSource) : null);
-            Check(); return ValueTask.FromResult(result);
+            Check();
+            return ValueTask.FromResult(result);
         });
     }
 
@@ -209,7 +206,6 @@ internal sealed class AdapterObserver
     private static bool IsAdapterFailure(Exception error) => error is JsonException ||
         error is IOException { Message: "task_script_output_size_invalid" or "task_script_timeout" } ||
         error.GetType().Namespace?.StartsWith("Jint", StringComparison.Ordinal) == true;
-    private static bool RequestFits(AttemptInvocation current, string phase) => JsonSerializer.SerializeToUtf8Bytes(Request(current, phase)).Length <= StrictJson.MaximumBytes;
     private static TaskAdapter Request(AttemptInvocation current, string phase)
     {
         return new TaskAdapter
@@ -291,14 +287,13 @@ internal sealed class AdapterObserver
         internal IReadOnlyList<TaskDefinitionsRepetitionOffset>? RepetitionOffsets;
         internal string? Checkpoint;
         internal bool LogComplete;
-        internal bool HasCompleteOutput => output.IsComplete;
         internal string RetryKey => retryKey;
         internal ImmutableArray<AdapterTaskObservation> Observed;
         internal bool ObservationUnavailable;
         internal Exception? RetryFailure;
-        internal void Require(FrozenAdapterAttempt requested)
+        internal void Check()
         {
-            if (Volatile.Read(ref _expired) != 0 || requested != identity) throw new UnauthorizedAccessException("adapter_attempt_expired");
+            if (Volatile.Read(ref _expired) != 0) throw new UnauthorizedAccessException("adapter_attempt_expired");
             check();
         }
         internal void RequireRead()
