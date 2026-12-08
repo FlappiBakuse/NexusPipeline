@@ -18,7 +18,7 @@ internal sealed class RetryBettergiFixture : IAsyncDisposable
     internal readonly ExecutionAdmissionFixture Execution = new(saved: false, otherExtensionId: "bettergi");
     internal readonly InstallRuntimeFixture Installation;
     internal readonly ExecutionAdmissionService Service;
-    internal readonly ExecutionRuntimeConsumer Consumer;
+    internal readonly ExecutionRunner Consumer;
     internal readonly string Configuration, Log;
     internal readonly byte[] Original;
     internal PlanBuilderFixture Source => Execution.Source;

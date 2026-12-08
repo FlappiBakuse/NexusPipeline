@@ -22,7 +22,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
 {
     private readonly CancellationTokenSource _retryStopping = new();
     private CancellationTokenRegistration _shutdown;
-    private Task _consumerTask = Task.CompletedTask;
+    private Task _runnerTask = Task.CompletedTask;
     private Task _retryTask = Task.CompletedTask;
     private Task _retentionTask = Task.CompletedTask;
     private Task _configurationCleanupTask = Task.CompletedTask;
@@ -31,7 +31,8 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     private readonly bool _simulation;
     private int _stopped;
     internal ExecutionAdmissionService Admission { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionQueueService Queue { get; } = new();
+    internal ExecutionRunner Runner { get; }
     internal ExecutionLiveMedia LiveMedia { get; }
     internal PersistentScheduleService Scheduling { get; }
     internal ExecutionRetryService Retry { get; }
@@ -48,11 +49,10 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     {
         using var paths = DirectoryAttributeScope.Hold(instance);
         _simulation = lease.IsSimulation;
-        var inbox = new ExecutionAdmissionInbox();
         _state = lease.OpenState();
         Retention = new(database, new(instance, database, contracts, lease, resources, recovery), null);
         _configurationCleanup = new(instance, database, contracts, lease, resources);
-        Admission = new(instance, database, contracts, lease, resources, recovery, inbox, new(5, 5, 30),
+        Admission = new(instance, database, contracts, lease, resources, recovery, Queue, new(5, 5, 30),
             judgementRuntime: new(PhysicalPathPolicy.RuntimeProcessPath(),
                 JudgementRuntimeDiscovery.FindPython()) { SingleFileCaptureHost = ExecutionCaptureInputs.IsSingleFileHost() }, providers: providers, observer: null, payloadRoots: null);
         Notifications = new(instance, database, contracts, lease, resources, secrets) { AutomaticAllowed = notificationsAllowed };
@@ -69,7 +69,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         }
         var terminal = new TerminalObserver(Notifications, Completion, () => Retention.OnRunEnded());
         LiveMedia = new(instance.InstanceId);
-        Consumer = new(instance, database, contracts, lease, resources, recovery, inbox, terminal, LiveMedia, new(instance, database, contracts, lease, recovery));
+        Runner = new(instance, database, contracts, lease, resources, recovery, Queue, terminal, LiveMedia, new(instance, database, contracts, lease, recovery));
         Retry = new(instance, database, contracts, lease, Admission, terminal, automationAllowed, recovery, null);
         try
         {
@@ -96,7 +96,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         _shutdown = lifetime.ApplicationStopping.Register(_retryStopping.Cancel);
         Notifications.Start();
         _ = Completion.RunAsync();
-        _consumerTask = Consumer.RunAsync(lifetime.ApplicationStopping);
+        _runnerTask = Runner.RunAsync(lifetime.ApplicationStopping);
         Scheduling.Start();
         _retryTask = Retry.RunAsync(_retryStopping.Token);
         _configurationCleanupTask = _configurationCleanup.RunAsync(_retryStopping.Token);
@@ -113,7 +113,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
             try { await Task.WhenAll(_retryTask, _retentionTask, _configurationCleanupTask).ConfigureAwait(false); }
             finally
             {
-                try { await _consumerTask.ConfigureAwait(false); }
+                try { await _runnerTask.ConfigureAwait(false); }
                 finally
                 {
                     await StopPublicationAsync().ConfigureAwait(false);

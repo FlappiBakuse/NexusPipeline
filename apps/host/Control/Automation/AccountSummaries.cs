@@ -13,7 +13,7 @@ namespace NexusPipeline.Host.Control.Automation;
 
 [SupportedOSPlatform("windows")]
 internal sealed class AccountSummaries(AutomationDefinitionService definitions, RecordSummaryReader records,
-    ExecutionRuntimeConsumer execution, TimeProvider clock, DebugRunningProjection? running)
+    ExecutionQueueService execution, TimeProvider clock, DebugRunningProjection? running)
 {
     private readonly object _gate = new();
     private ScheduleProjection? _schedule;

@@ -21,7 +21,7 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
     internal readonly InstallRuntimeFixture Installation;
     internal readonly TaskAdapterService Adapters;
     internal readonly ExecutionAdmissionService Service;
-    internal readonly ExecutionRuntimeConsumer Consumer;
+    internal readonly ExecutionRunner Consumer;
     internal PlanBuilderFixture Source => Execution.Source;
     internal readonly ConfigurationAddress Address;
 

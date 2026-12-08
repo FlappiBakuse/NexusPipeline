@@ -22,7 +22,7 @@ public sealed class RecordProjectionTests
         var source = fixture.Source;
         var projection = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
             new(source.Instance, source.Database, new()));
-        var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
+        var consumer = new ExecutionRunner(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection, null, null);
         Assert.Empty(new RunRecordStore(source.Database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
@@ -69,7 +69,7 @@ public sealed class RecordProjectionTests
         {
             using var pending = Assert.IsType<PreparedExecutionRetry>(retry.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
             _ = retry.Start(pending, DateTimeOffset.UtcNow);
-            var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
+            var consumer = new ExecutionRunner(source.Instance, source.Database, new(), source.Lease,
                 fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection, null, null);
             terminal = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         }
@@ -94,7 +94,7 @@ public sealed class RecordProjectionTests
         var projection = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
             new(source.Instance, source.Database, new()));
         fixture.Base.Execute("CREATE TRIGGER main.reject_record BEFORE INSERT ON run_records BEGIN SELECT RAISE(ABORT,'fixture_record_reject'); END;");
-        var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
+        var consumer = new ExecutionRunner(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection, null, null);
         await Assert.ThrowsAsync<SqliteException>(() => consumer.RunNextAsync(default));
         var state = fixture.State;

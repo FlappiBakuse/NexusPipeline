@@ -64,7 +64,7 @@ public sealed class LiveMediaTests
                 Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
                 Assert.Throws<UnauthorizedAccessException>(() => fixture.LiveMedia.OpenPreview(
                     PcStageFixture.Subject, context, "live-fixture", "window"));
-                Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+                Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
             }
             finally
             {

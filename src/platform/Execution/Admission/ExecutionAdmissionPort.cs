@@ -24,7 +24,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly RecoveryIndex _index;
-    private readonly ExecutionAdmissionInbox _inbox;
+    private readonly ExecutionQueueService _inbox;
     private readonly ExecutionPlanBuilder _builder;
     private readonly RunAttemptAcceptance _acceptance;
     private readonly RecoveryCoordinator _publication;
@@ -34,7 +34,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     private readonly PreparedExecutionRetry? _retryOrigin;
 
     internal ExecutionAdmissionPort(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex index, ExecutionAdmissionInbox inbox, ExecutionPlanBuilder builder,
+        ResourceLeaseManager resources, RecoveryIndex index, ExecutionQueueService inbox, ExecutionPlanBuilder builder,
         IAttemptPersistenceObserver? observer, PayloadApplyRoots roots)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources;
@@ -123,7 +123,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
 
     public IExecutionAdmissionReceipt CommitAndHandoff(OperationIdentity identity, IExecutionAdmissionDraft draft,
         IPreparedExecutionAdmission prepared, ResourceOperationLease root, DateTimeOffset acceptedAt)
-        => _inbox.Commits.Run(identity.OperationId, () => Commit(identity, Require(draft), Require(prepared, identity), root, acceptedAt));
+        => _inbox.Commits.Run(() => Commit(identity, Require(draft), Require(prepared, identity), root, acceptedAt));
 
     private IExecutionAdmissionReceipt Commit(OperationIdentity identity, ExecutionAdmissionDraft draft,
         PreparedExecutionAdmission prepared, ResourceOperationLease root, DateTimeOffset acceptedAt)

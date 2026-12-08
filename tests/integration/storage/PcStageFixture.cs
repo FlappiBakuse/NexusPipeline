@@ -25,7 +25,7 @@ internal sealed class PcStageFixture : IDisposable
     internal string? CaptureBroker { get; }
     internal string GameExitSignal { get; }
     internal string Nonce { get; } = Guid.NewGuid().ToString("N");
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal ExecutionLiveMedia LiveMedia { get; }
     private AttemptAcceptanceResult? _accepted;
     internal AttemptAcceptanceResult Accepted => _accepted ?? throw new InvalidOperationException("fixture_not_accepted");

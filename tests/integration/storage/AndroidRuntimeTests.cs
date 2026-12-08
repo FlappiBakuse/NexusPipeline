@@ -295,7 +295,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
         await fixture.ExecuteAsync(async () =>
         {
             await Assert.ThrowsAnyAsync<IOException>(() => fixture.Consumer.RunNextAsync(default));
-            Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);
+            Assert.Equal(1, fixture.Consumer.Queue.PendingReconciliationCount);
             var state = fixture.State; var registered = Assert.Single(AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var collected = Assert.Single(fixture.Collected().Commands);

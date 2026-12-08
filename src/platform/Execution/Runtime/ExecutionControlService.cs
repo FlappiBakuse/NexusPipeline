@@ -12,7 +12,7 @@ public sealed record ExecutionControlAcceptance(OperationAcceptance Acceptance, 
 
 [SupportedOSPlatform("windows")]
 public sealed class ExecutionControlService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-    InstanceLease lease, ExecutionAdmissionService admission, ExecutionRetryService retries, ExecutionRuntimeConsumer? runtime)
+    InstanceLease lease, ExecutionAdmissionService admission, ExecutionRetryService retries, ExecutionQueueService? queue)
 {
     public ExecutionControlAcceptance Start(Guid operationId, string subject, ExecutionSelectionRequest request, DateTimeOffset now)
     {
@@ -76,7 +76,8 @@ public sealed class ExecutionControlService(RuntimeInstance instance, NexusState
         }
         var result = new ExecutionCancellationStore(instance, database, contracts, lease, null)
             .Cancel(target.Identity, target.JournalId, now);
-        runtime?.ObserveCancellation(startOperationId, runId, attemptId);
+        lease.VerifyHeld(instance);
+        queue?.ObserveCancellation(startOperationId, runId, attemptId);
         return new(result.Acceptance, runId, attemptId, "dispatch-closed");
     }
 

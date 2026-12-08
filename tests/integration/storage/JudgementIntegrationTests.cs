@@ -39,7 +39,7 @@ public sealed class JudgementIntegrationTests
         Assert.Equal("actual final", judgement.Decision?.Reason);
         Assert.Null(judgement.Diagnostic);
         Assert.Equal(document.Root, Assert.Single(AssertJobsStopped(source, state)).Root);
-        Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+        Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
     }
 
     [Fact(DisplayName = "An Actually Accepted Script Failure Stops Its Primary And Closes Both Real Native Families")]
@@ -119,7 +119,7 @@ public sealed class JudgementIntegrationTests
         Assert.Null(document.Stop);
         Assert.Null(RunJudgementStore.Read(fixture.Source.Instance, result.Binding)?.Decision);
         Assert.DoesNotContain(StepResultCodec.ReadAll(state.Latest.Root), item => item.Business == BusinessOutcome.Succeeded);
-        Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+        Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
     }
 
     [Fact(DisplayName = "Final Decision Rejects A Forged Step Generation")]

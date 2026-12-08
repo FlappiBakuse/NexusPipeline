@@ -17,7 +17,7 @@ internal sealed class ExecutionRuntimeFixture : IDisposable
     internal PlanBuilderFixture Source => Base.Source;
     internal string Marker => _source.Marker;
     internal AttemptAcceptanceResult Accepted { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal AttemptWriterState State => AttemptWriterState.Read(Source.Instance, Source.Database, new(), Accepted.JournalId);
 
     internal ExecutionRuntimeFixture(bool configuration = false, string mode = "tail", bool expired = false,

@@ -416,7 +416,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         using var lease = InstanceLease.Acquire(fixture.Source.Instance, new());
         var index = RuntimeOperationRecovery.Recover(fixture.Source.Instance, new(), fixture.Source.Database, lease, new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")));
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var inbox = new ExecutionAdmissionInbox();
+        var inbox = new ExecutionQueueService();
         var service = new ExecutionAdmissionService(fixture.Source.Instance, fixture.Source.Database, new(), lease,
             resources, index, inbox, new(5, 6, 7), null, null, null, null);
         var store = new ScheduleOccurrenceStore(fixture.Source.Instance, fixture.Source.Database, lease, resources, fixture.Clock);

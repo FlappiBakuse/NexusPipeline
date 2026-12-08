@@ -103,12 +103,12 @@ public sealed class MaaOriginalProcessRetryTests
             var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
                 catalog.Contracts, installed.Roots, installed.Activator,
                 new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources));
-            var inbox = new ExecutionAdmissionInbox();
+            var inbox = new ExecutionQueueService();
             var admission = new ExecutionAdmissionService(catalog.Instance, catalog.Database, catalog.Contracts, catalog.Lease,
                 catalog.Resources, catalog.Index, inbox, new(15, 15, 15), payloadRoots: installed.Roots,
                 judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null), observer: null, providers: null);
             admission.ConfigureTaskAdapters(adapters);
-            var runtime = new ExecutionRuntimeConsumer(catalog.Instance, catalog.Database, catalog.Contracts,
+            var runtime = new ExecutionRunner(catalog.Instance, catalog.Database, catalog.Contracts,
                 catalog.Lease, catalog.Resources, catalog.Index, inbox, null, null, null);
             runtime.ConfigureTaskAdapters(adapters);
             var settings = new HostSettingsStore(catalog.Database).Read();

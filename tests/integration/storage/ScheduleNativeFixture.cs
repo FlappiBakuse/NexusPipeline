@@ -25,7 +25,7 @@ internal sealed class ScheduleNativeFixture : IDisposable
     internal DateTimeOffset TriggerUtc { get; }
     internal ScheduleOccurrenceStore Store { get; }
     internal ScheduleRuntimeService Scheduler { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
 
     internal ScheduleNativeFixture(TimeProvider? clock = null, bool nextMinute = false)
     {

@@ -8,7 +8,7 @@ using NexusPipeline.Host.Control.Notifications;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExecutionReadControl(ControlAuthentication authority, ExecutionRuntimeConsumer execution, LiveLogReader logs,
+internal sealed class ExecutionReadControl(ControlAuthentication authority, ExecutionQueueService execution, LiveLogReader logs,
     DebugRunningProjection? running)
 {
     internal void Map(WebApplication app)

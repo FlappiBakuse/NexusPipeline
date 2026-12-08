@@ -14,7 +14,7 @@ internal sealed class JudgementIntegrationFixture : IDisposable
     internal const string Subject = "judgement-integration-fixture";
     internal ExecutionAdmissionFixture Base { get; }
     internal PlanBuilderFixture Source => Base.Source;
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal AttemptAcceptanceResult Accepted { get; }
     internal string Marker { get; }
     internal AttemptWriterState State => AttemptWriterState.Read(Source.Instance, Source.Database, new(), Accepted.JournalId);

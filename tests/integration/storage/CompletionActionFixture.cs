@@ -16,7 +16,7 @@ internal sealed class CompletionActionFixture : IAsyncDisposable
     internal ExecutionAdmissionFixture Base => _source.Base;
     internal PlanBuilderFixture Source => _source.Source;
     internal CompletionActionService Completion { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal RecordingPowerCalls Power { get; } = new();
     internal RecordingHostExit Exit { get; } = new();
     internal RecordingSystemClock ActualClock { get; } = new();

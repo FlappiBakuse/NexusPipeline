@@ -92,7 +92,7 @@ public sealed class StartSourceTests
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var accepted = fixture.Service.Start(Guid.NewGuid(), "source-diagnostic",
             source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow);
-        var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
+        var consumer = new ExecutionRunner(source.Instance, source.Database, new(), source.Lease,
             fixture.Resources, fixture.Index, fixture.Inbox, null, null, null);
         var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         Assert.Equal(accepted.JournalId, receipt.JournalId);

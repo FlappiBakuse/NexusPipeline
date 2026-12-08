@@ -20,7 +20,7 @@ internal sealed class LocalAuthorizationFixture : IAsyncDisposable
     internal RecordingPowerCalls Power { get; } = new();
     internal LocalCompletionAuthorization Authorization { get; }
     internal CompletionActionService Completion { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal AttemptAcceptanceResult Accepted { get; }
     private readonly NativeClientBinding? _binding;
 

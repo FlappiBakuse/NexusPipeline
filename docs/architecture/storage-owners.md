@@ -7,7 +7,7 @@
 | `AutomationUseCases` | `AutomationDefinitionService` | `AutomationEdits`、`AutomationCatalogPolicy` | `AutomationDefinitionStore`、`AutomationRows` | 单次 SQL 事务，不启动脚本 |
 | `ExchangeUseCases` | `AutomationImportService`、`AutomationExportService` | 资产准备与定义规则 | WAL 资产计划、`data/attachments` | 持久受理后按资产准备规则发布 |
 | `ExecutionUseCases` | `ExecutionControlService`、`ExecutionAdmissionService`、`ExecutionPlanBuilder` | `ExecutionSelectionPolicy`、准入规则 | 来源行、冻结计划、`runAttempt` journal | 受理后计划冻结，资源租约约束副作用 |
-| `ExecutionRuntimeConsumer` | `AttemptRuntimeSession`、`ExecutionRuntimeStep` | `RetryDecision`、执行与判定规则 | `ExecutionAttemptProjection`、writer 与结果行 | 确认真实 Job 停止并收集输出后再还原配置 |
+| `ExecutionQueueService`、`ExecutionRunner` | `AttemptRuntimeSession`、`ExecutionRuntimeStep` | `RetryDecision`、执行与判定规则 | `ExecutionAttemptProjection`、writer 与结果行 | 队列集中维护调度、活动投影与修订通知，执行器确认 Job 停止并收齐输出后还原配置 |
 | `CompletionActionService` | `CompletionIntentSource`、`ExecutionRunFinality` | 完成动作策略 | 完成 intent 与回执 | 本机授权、排空、原生调用与宿主退出分步核验 |
 | `ConfigurationValueUseCases` | `ConfigurationValueService`、`NativeConfigEditorSession`、`RunCompletionService` | 配置补丁、同步与恢复规则 | 配置修订、交换计划 | 核验 writer 停止与物理身份；业务成功不替代恢复证明 |
 | Host 日程生命周期 | `ScheduleRuntimeService`、`PersistentScheduleService` | `ScheduleMinutePolicy`、`StartupQueuePolicy` | occurrence、水位与已受理来源 | 未受理等待项可重验，已受理计划冻结 |

@@ -28,7 +28,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
     internal const string Endpoint = "127.0.0.1:16384";
     internal const string Package = "com.nexus.fixture";
     internal AttemptAcceptanceResult Accepted { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal ExecutionLiveMedia LiveMedia { get; }
     internal ExecutionAdmissionService Service { get; }
     internal AttemptWriterState State => Source.Lease.PublishExecution(() =>

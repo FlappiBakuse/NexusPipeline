@@ -57,7 +57,7 @@ public sealed class RetryRuntimeTests
         using var stopping = new CancellationTokenSource();
         var running = fixture.Consumer.RunNextAsync(stopping.Token);
         await AttemptsWritten(fixture.Marker, 2);
-        var active = Assert.Single(fixture.Consumer.ReadActive("provider-runtime-fixture"));
+        var active = Assert.Single(fixture.Consumer.Queue.ReadActive("provider-runtime-fixture"));
         Assert.Equal(1, active.Ordinal);
         Assert.Equal(2, active.Steps[0].InvocationOrdinal);
         Assert.Equal(3, active.Steps[0].MaximumInvocations);

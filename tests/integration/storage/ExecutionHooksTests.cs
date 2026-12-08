@@ -131,7 +131,7 @@ public sealed class ExecutionHooksTests
         Assert.False(closure.WasExecuted); Assert.Empty(closure.Family); Assert.Equal(0, closure.RunElapsedMilliseconds);
         Assert.False(File.Exists(fixture.Marker + ".main")); Assert.False(File.Exists(fixture.Marker + ".post"));
         Assert.Equal(bytes, File.ReadAllBytes(fixture.Source.Configuration)); Assert.Equal(original, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
-        Assert.Equal(0, fixture.Consumer.PendingReconciliationCount); AssertSavedStage(fixture, 1, null);
+        Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount); AssertSavedStage(fixture, 1, null);
         var receipt = new AttemptReceiptStore(fixture.Source.Database).Read(Guid.Parse(state.Attempt.AttemptId))!;
         Assert.Equal(LifecycleOutcome.Interrupted, receipt.Facts.Lifecycle); AssertStoppedHistory(fixture);
     }

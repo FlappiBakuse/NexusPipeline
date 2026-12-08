@@ -54,7 +54,7 @@ public sealed class PcStageTests
                 .Read<TargetStoppedDocument>(target.Evidence!);
             Assert.Equal(0U, proof.Inventory.ActiveProcesses); Assert.NotEmpty(proof.Inventory.AllFamily);
             Assert.All(proof.Inventory.AllFamily, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
-            Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+            Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
         });
     }
 
@@ -107,7 +107,7 @@ public sealed class PcStageTests
                 .RequireAll(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             Assert.True(File.Exists(fixture.HookMarker + ".pre")); Assert.True(File.Exists(fixture.HookMarker + ".post"));
             Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration)); Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
-            Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+            Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
             var bound = JournalCapacityPolicy.Measure(state.Total);
             var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
             Assert.True(history.Count <= bound.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= bound.HistoryBytes);
@@ -132,7 +132,7 @@ public sealed class PcStageTests
             Assert.Equal(expected, Assert.Single(PcStageCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Outcome);
             Assert.Equal("stopped", Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Stage);
             Assert.False(File.Exists(fixture.HookMarker + ".main")); Assert.False(File.Exists(fixture.HookMarker + ".post"));
-            Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+            Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
         });
     }
 
@@ -193,7 +193,7 @@ public sealed class PcStageTests
             Assert.Equal(forceClose ? "stopped" : "retained",
                 Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Stage);
             Assert.Equal(!forceClose, fixture.GameIsAlive);
-            Assert.False(File.Exists(fixture.HookMarker + ".post")); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+            Assert.False(File.Exists(fixture.HookMarker + ".post")); Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
         });
     }
 }

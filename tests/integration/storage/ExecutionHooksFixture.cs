@@ -14,7 +14,7 @@ internal sealed class ExecutionHooksFixture : IDisposable
     internal const string Subject = "execution-hooks-fixture";
     internal ExecutionAdmissionFixture Base { get; } = new();
     internal PlanBuilderFixture Source => Base.Source;
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     private readonly AttemptAcceptanceResult? _accepted;
     internal AttemptAcceptanceResult Accepted => _accepted ?? throw new InvalidOperationException();
     internal string Marker { get; }

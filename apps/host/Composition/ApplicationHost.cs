@@ -145,7 +145,7 @@ internal static class ApplicationHost
             new NexusPipeline.Platform.Security.SecretDocumentService(instance, runtime.Database, instanceLease, resources,
                 contracts, secretService: secretService, observer: null));
         await using var projectPreviews = new ProjectPreviewService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator, null);
-        services.Admission.ConfigureTaskAdapters(taskAdapters); services.Consumer.ConfigureTaskAdapters(taskAdapters);
+        services.Admission.ConfigureTaskAdapters(taskAdapters); services.Runner.ConfigureTaskAdapters(taskAdapters);
         using var emulators = new NexusPipeline.Platform.Emulation.EmulatorTargetService(instance, runtime.Database, contracts,
             instanceLease, resources, payloadRoots, extensions.Activator, null, null, null);
         services.Admission.ConfigureEmulators(emulators);
@@ -159,7 +159,7 @@ internal static class ApplicationHost
             new BindingSourceImport(runtime.Database, new ScriptSourceService(instance, runtime.Database, instanceLease, resources,
                 contracts, payloadRoots, extensions.Activator), importService));
         var executionControlUseCases = new NexusPipeline.Host.Control.Execution.ExecutionUseCases(services.Admission,
-            new ExecutionControlService(instance, runtime.Database, contracts, instanceLease, services.Admission, services.Retry, services.Consumer),
+            new ExecutionControlService(instance, runtime.Database, contracts, instanceLease, services.Admission, services.Retry, execution),
             services.Authorization);
         var definitions = new AutomationDefinitionService(instance, contracts, runtime.Database, instanceLease, resources, payloadRoots);
         var running = new DebugRunningProjection(definitions.Read);
@@ -315,7 +315,7 @@ internal static class ApplicationHost
         new MediaControl(controlAuthority, mediaControl, contracts).Map(app);
         var doctor = new RuntimeDoctor(instance, runtime.Database, runtime.Recovery, null)
             { Configuration = configuration };
-        var runtimeUseCases = new NexusPipeline.Host.Control.Runtime.RuntimeUseCases(doctor, services.Consumer, services.Notifications,
+        var runtimeUseCases = new NexusPipeline.Host.Control.Runtime.RuntimeUseCases(doctor, execution, services.Notifications,
             automaticUpdates, services.Scheduling, services.Retention, new(payloadRoots.HostPayloadRoot, port, mcpPort, definitions.Read, extensions),
             storageAdmission);
         new RuntimeStorageControl(controlAuthority, configuration, runtime.Database, instance).Map(app);

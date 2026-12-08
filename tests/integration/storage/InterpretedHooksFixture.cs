@@ -22,7 +22,7 @@ internal sealed class InterpretedHooksFixture : IDisposable
     internal AutomationBinding Binding { get; }
     internal ExecutionPlanHook FrozenPre { get; }
     internal string Report(string role) => Path.Combine(Source.Root, "interpreter-" + role + ".json");
-    internal ExecutionRuntimeConsumer Consumer => Base.Consumer;
+    internal ExecutionRunner Consumer => Base.Consumer;
     internal AttemptAcceptanceResult Accepted { get; }
 
     internal InterpretedHooksFixture(string extension, bool configuration = true, bool accept = true)

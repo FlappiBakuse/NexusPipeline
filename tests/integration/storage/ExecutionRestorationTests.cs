@@ -42,8 +42,8 @@ public sealed class ExecutionRestorationTests
             item => item.ReasonCode == "configuration_restore_retry" && item.Phase == "configuration-publication" && item.ResourceJournalId == fault.JournalId);
         Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration));
-        Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
-        Assert.Empty(fixture.Consumer.ReadActive(ExecutionSequentialFixture.Subject));
+        Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
+        Assert.Empty(fixture.Consumer.Queue.ReadActive(ExecutionSequentialFixture.Subject));
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
         var adjacent = Path.Combine(Path.GetDirectoryName(source.Configuration)!, $".nexus-{fault.JournalId:D}");
         Assert.True(Directory.Exists(adjacent));
@@ -87,8 +87,8 @@ public sealed class ExecutionRestorationTests
         Assert.Null(new AttemptReceiptStore(source.Database).Read(Guid.Parse(fixture.State.Attempt.AttemptId)));
         Assert.Equal(candidate, File.ReadAllText(configuration));
         Assert.Equal(changedOriginal, File.ReadAllText(Path.Combine(Path.GetDirectoryName(configuration)!, $".nexus-{fault.JournalId:D}", "before")));
-        Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);
-        Assert.Equal("reconciliationRequired", Assert.Single(fixture.Consumer.ReadActive(ExecutionSequentialFixture.Subject)).Phase);
+        Assert.Equal(1, fixture.Consumer.Queue.PendingReconciliationCount);
+        Assert.Equal("reconciliationRequired", Assert.Single(fixture.Consumer.Queue.ReadActive(ExecutionSequentialFixture.Subject)).Phase);
         Assert.True(fixture.Base.Index.Current.IsReady);
         Assert.All(fixture.Base.Index.Current.Isolations, isolation => Assert.True(isolation.CanOrdinaryExit));
         Assert.DoesNotContain(fixture.Base.Index.Current.Isolations, isolation => isolation.ResourceKey is "settings:host" or "automation:definitions");

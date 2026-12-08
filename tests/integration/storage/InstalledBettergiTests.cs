@@ -66,7 +66,7 @@ public sealed class InstalledBettergiTests
         Assert.Equal(Assert.Single(observed.Observations).ReasonCode, taskReport.ReasonCode);
         Assert.Equal(2, new ProfileSnapshotService.Revisions(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
         _ = new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(evidence.Binding, evidence.Latest.Artifact, true);
-        Assert.True(fixture.Execution.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+        Assert.True(fixture.Execution.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
         fixture.Inputs.VerifyUnchanged();
     }
 
@@ -166,7 +166,7 @@ public sealed class InstalledBettergiTests
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var tasks = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!, 0, null);
         Assert.Equal(AdapterObservationState.Unknown, Assert.Single(tasks.Observations).State); Assert.Empty(tasks.ProposedRetry);
-        Assert.True(fixture.Execution.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
+        Assert.True(fixture.Execution.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.Queue.PendingReconciliationCount);
         Assert.Equal(before, File.ReadAllBytes(configuration));
         fixture.Inputs.VerifyUnchanged();
     }

@@ -13,7 +13,7 @@ using NexusPipeline.Platform.Records;
 namespace NexusPipeline.Host.Control.Runtime;
 
 [SupportedOSPlatform("windows")]
-internal sealed class RuntimeUseCases(IRuntimeDoctor doctor, ExecutionRuntimeConsumer execution, NotificationRuntime notifications,
+internal sealed class RuntimeUseCases(IRuntimeDoctor doctor, ExecutionQueueService execution, NotificationRuntime notifications,
     HostAutomaticUpdates automaticUpdates, NexusPipeline.Platform.Scheduling.PersistentScheduleService scheduling,
     RecordHistoryRetention retention, RuntimeChecks checks, StorageAdmission storage)
 {

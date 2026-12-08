@@ -30,7 +30,7 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
     internal string LauncherRelease => Marker + ".launcher-release";
     internal ConfigurationAddress? Address { get; }
     internal ExecutionAdmissionService Service { get; }
-    internal ExecutionRuntimeConsumer Consumer { get; }
+    internal ExecutionRunner Consumer { get; }
     internal AttemptAcceptanceResult Accepted { get; private set; } = null!;
     internal AttemptWriterState State => Source.Lease.PublishExecution(() =>
         AttemptWriterState.Read(Source.Instance, Source.Database, new(), Accepted.JournalId));

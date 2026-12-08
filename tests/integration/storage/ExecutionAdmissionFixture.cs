@@ -16,7 +16,7 @@ internal sealed class ExecutionAdmissionFixture : IDisposable
     internal RecoveryIndex Index { get; }
     internal HostLifecycle Lifecycle { get; }
     internal ResourceLeaseManager Resources { get; }
-    internal ExecutionAdmissionInbox Inbox { get; }
+    internal ExecutionQueueService Inbox { get; }
     internal ExecutionAdmissionService Service { get; }
     private readonly ExecutionJudgementRuntime? _judgementRuntime;
 
