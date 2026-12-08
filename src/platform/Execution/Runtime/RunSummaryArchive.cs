@@ -58,7 +58,7 @@ internal static class RunSummaryArchive
                 while (rows.Read()) attemptIds.Add(Guid.ParseExact(rows.GetString(0), "D"));
             foreach (var attemptId in attemptIds)
                 receipts.Add(AttemptReceiptStore.ReadInside(connection, transaction, attemptId) ?? throw Invalid());
-            command.CommandText = "SELECT binding_id,started_at_utc_ticks FROM main.execution_binding_successes WHERE run_id=$run ORDER BY binding_id;";
+            command.CommandText = "SELECT binding_id,started_at_utc_ticks FROM main.binding_history_successes WHERE run_id=$run ORDER BY binding_id;";
             using (var rows = command.ExecuteReader())
                 while (rows.Read()) successes.Add(new(Guid.ParseExact(rows.GetString(0), "D"), rows.GetInt64(1)));
             transaction.Commit();
@@ -273,7 +273,7 @@ internal static class RunSummaryArchive
         }
         using var success = DatabaseConnections.Command(connection, transaction, """
             INSERT INTO binding_history_successes VALUES($run,$binding,$started)
-            ON CONFLICT(run_id,binding_id) DO UPDATE SET started_at_utc_ticks=excluded.started_at_utc_ticks;
+            ON CONFLICT(run_id,binding_id) DO NOTHING;
             """);
         success.Parameters.AddWithValue("$run", run);
         var succeededBinding = success.Parameters.Add("$binding", SqliteType.Text);

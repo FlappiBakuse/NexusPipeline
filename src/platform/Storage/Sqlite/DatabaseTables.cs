@@ -24,7 +24,7 @@ internal static class DatabaseTables
         ["recovery_index_state"] = DatabaseDomain.Runtime,
         ["automation_catalog_state"] = DatabaseDomain.Automation,
         ["automation_run_days_state"] = DatabaseDomain.Automation,
-        ["execution_binding_successes"] = DatabaseDomain.Runtime,
+        ["binding_history_successes"] = DatabaseDomain.Records,
         ["automation_mutations"] = DatabaseDomain.Automation,
         ["automation_assets"] = DatabaseDomain.Automation,
         ["settings_snapshots"] = DatabaseDomain.System,

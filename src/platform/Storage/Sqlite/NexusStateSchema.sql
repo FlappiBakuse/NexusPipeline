@@ -132,14 +132,6 @@ CREATE TABLE binding_latest_results (
     reason TEXT NOT NULL,
     PRIMARY KEY(binding_id,user_id,script_id)
 ) STRICT;
-CREATE TABLE binding_history_successes (
-    run_id TEXT NOT NULL REFERENCES history_runs ON DELETE CASCADE,
-    binding_id TEXT NOT NULL,
-    started_at_utc_ticks INTEGER NOT NULL CHECK(started_at_utc_ticks > 0),
-    PRIMARY KEY (run_id, binding_id)
-) STRICT;
-CREATE INDEX binding_history_successes_day ON binding_history_successes (binding_id, started_at_utc_ticks);
-
 -- Execution and external-side-effect facts. History files cannot reconstruct these.
 CREATE TABLE operation_deduplication (
     subject TEXT NOT NULL,
@@ -401,14 +393,14 @@ CREATE TABLE recovery_index_state (
     ready INTEGER NOT NULL CHECK(ready IN (0,1)),
     revision INTEGER NOT NULL CHECK(revision >= 1)) STRICT;
 
-CREATE TABLE execution_binding_successes (
+-- Live attempts and restored history share a single daily success ledger.
+CREATE TABLE binding_history_successes (
     run_id TEXT NOT NULL CHECK(length(run_id)=36),
     binding_id TEXT NOT NULL CHECK(length(binding_id)=36),
-    journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
     started_at_utc_ticks INTEGER NOT NULL CHECK(started_at_utc_ticks>0),
     PRIMARY KEY(run_id,binding_id)) STRICT;
 
-CREATE INDEX execution_binding_successes_day ON execution_binding_successes(binding_id,started_at_utc_ticks);
+CREATE INDEX binding_history_successes_day ON binding_history_successes(binding_id,started_at_utc_ticks);
 
 CREATE TABLE execution_provider_launcher_roots (
     journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
