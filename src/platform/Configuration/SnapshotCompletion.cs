@@ -24,8 +24,8 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, NexusSta
         lease!.VerifyHeld(instance);
         var groups = ConfigurationCompletionBinding.Read(instance, database, contracts, session.ParentJournalId);
         var current = groups.SingleOrDefault(item => item.SessionId == session.SessionId);
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare the active configuration session against the caller's expected revision and values.
-        if (current is null || !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(current), JsonSerializer.SerializeToElement(session)))
+        if (current is null || current with { Resources = session.Resources } != session ||
+            !current.Resources.SequenceEqual(session.Resources))
             throw new ConfigurationException("configuration_run_revision_conflict");
         _ = new RunStopEvidence(instance, database, contracts).ReadRestored(session);
         var parent = new OperationRecoveryStore(database).ReadJournal(session.ParentJournalId);
@@ -52,7 +52,7 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, NexusSta
                 _ = ConfigurationCompletionBinding.Read(instance, database, contracts, parent.JournalId);
                 try
                 {
-                    using var scene = HoldRestored(session);
+                    VerifyRestored(session);
                     result.Add(new(parent.OperationId, parent.JournalId, parent.Revision, parent.PlanDigest, session.SessionId,
                         intent.CompletionOperationId, intent.SubjectId, ConfigurationRunPhase.Interrupted, session.Revision, intent.EvidenceDigest, intent.SlotKeys));
                 }
@@ -114,7 +114,7 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, NexusSta
         }
     }
 
-    internal IDisposable HoldRestored(ConfigurationRunStatus session) => new ConfigurationSceneEvidence(instance, database, contracts).Hold(
+    internal void VerifyRestored(ConfigurationRunStatus session) => new ConfigurationSceneEvidence(instance, database, contracts).Verify(
         session.Resources.Select(resource => new ConfigurationSceneResource(resource.OperationId, resource.JournalId, JournalKind.ConfigExchange,
             resource.Address, resource.PlanPath, resource.PlanDigest)).ToArray(), installed: false);
 

@@ -84,15 +84,13 @@ public sealed class RecoveryCompletionService(RuntimeInstance instance, NexusSta
             transaction.Commit();
             if (!restored) return false;
         }
-        IDisposable scene;
         try
         {
-            scene = RunBindingEvidence.HoldRestored(instance, database, contracts, state, state.Total.Steps.Select(step => step.StepId));
+            RunBindingEvidence.VerifyRestored(instance, database, contracts, state, state.Total.Steps.Select(step => step.StepId));
         }
         catch (Exception error) when (ScopedConfigurationRecovery.CanDeferScene(error))
         { return false; }
-        using (scene)
-            if (state.Latest.Phase == JournalPhase.Quarantined) terminal.MarkApplied(state.Journal.JournalId);
+        if (state.Latest.Phase == JournalPhase.Quarantined) terminal.MarkApplied(state.Journal.JournalId);
         return true;
     }
 

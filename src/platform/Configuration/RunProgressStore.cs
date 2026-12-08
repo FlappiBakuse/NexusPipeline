@@ -47,8 +47,8 @@ internal sealed class RunProgressStore(RuntimeInstance instance, NexusStateDatab
             !sample.Items.Select(item => item.Resource).SequenceEqual(sample.Session.Resources) || sample.Items.Any(item =>
                 (item.Candidate is not null) != (item.ReasonCode == "configuration_sync_allowed") || item.Saved.Address != item.Resource.Address))
             throw new IOException("configuration_run_progress_unbound");
-        using var scene = terminal.HasValue ? new ConfigurationSceneEvidence(instance, database, contracts).Hold(sample.Session.Resources.Select(item =>
-            new ConfigurationSceneResource(item.OperationId, item.JournalId, JournalKind.ConfigExchange, item.Address, item.PlanPath, item.PlanDigest)).ToArray(), installed: false) : null;
+        if (terminal.HasValue) new ConfigurationSceneEvidence(instance, database, contracts).Verify(sample.Session.Resources.Select(item =>
+            new ConfigurationSceneResource(item.OperationId, item.JournalId, JournalKind.ConfigExchange, item.Address, item.PlanPath, item.PlanDigest)).ToArray(), installed: false);
         var identity = new OperationIdentity(operationId, subject, Digest(sample, terminal), terminal.HasValue ? "configuration.run.finish" : "configuration.run.sync");
         if (sample.Prepared is { } prepared)
         {

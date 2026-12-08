@@ -14,9 +14,9 @@ namespace NexusPipeline.Platform.Extensions;
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledActivation(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ExtensionActivator.ApplyReservation reservation, ResourceOperationLease root, RuntimeExtensionEvidence evidence,
-    ExtensionManifest manifest, byte[] bytes, TreeReadLease files, BlobReference archive,
+    ExtensionManifest manifest, byte[] bytes, BlobReference archive,
     CancellationToken cancellation, Func<bool>? developmentEnabled = null,
-    Func<List<IDisposable>, ReadProviderPackage>? developmentInputs = null) : IAsyncDisposable
+    Func<List<IDisposable>, ReadProviderPackage>? developmentInputs = null)
 {
     internal string ExtensionId => evidence.Metadata.ExtensionId;
     internal string TargetPath => evidence.TargetPath;
@@ -63,7 +63,6 @@ internal sealed class InstalledActivation(RuntimeInstance instance, NexusStateDa
 
     internal ExtensionManifest ReadManifest() => manifest;
     internal byte[] ReadManifestBytes() => bytes.ToArray();
-    internal TreeReadLease.TreeBorrow HoldRuntimeFiles() => files.Borrow();
     internal string ResolveFile(string relative)
     {
         if (!evidence.Tree.Snapshot.Entries.Any(item => item.Kind == FileObjectKind.File && item.RelativePath == relative))
@@ -82,12 +81,11 @@ internal sealed class InstalledActivation(RuntimeInstance instance, NexusStateDa
             tree, TargetPath, evidence.Tree.OriginalIdentity!);
     }
 
-    internal InstalledPackageAssets CaptureAssets(ExtensionScope scope, InstalledExtensionConsumption consumption, TreeReadLease.TreeBorrow held) =>
-        new(this, scope, consumption, TargetPath, held, evidence.Tree);
+    internal InstalledPackageAssets CaptureAssets(ExtensionScope scope, InstalledExtensionConsumption consumption) =>
+        new(this, scope, consumption, TargetPath, evidence.Tree);
 
     internal ReadProviderPackage ReadPackageInputs(List<IDisposable> held)
     {
-        held.Add(files.Borrow());
         if (developmentInputs is not null) return developmentInputs(held);
         var path = ExtensionReceiptFiles.PackagePath(instance, archive);
         var stream = ExtensionReceiptFiles.OpenPackage(instance, archive) ?? throw new IOException("extension_package_missing");
@@ -102,9 +100,19 @@ internal sealed class InstalledActivation(RuntimeInstance instance, NexusStateDa
         return new(TargetPath, path, manifest, bytes.ToArray(), members, proof);
     }
 
-    public ValueTask DisposeAsync()
+    internal FileStream OpenFile(string path)
     {
-        files.Dispose();
-        return ValueTask.CompletedTask;
+        var relative = Path.GetRelativePath(TargetPath, path).Replace('\\', '/');
+        var entry = evidence.Tree.Snapshot.Entries.SingleOrDefault(item => item.Kind == FileObjectKind.File && item.RelativePath == relative)
+            ?? throw new IOException("extension_activation_file_missing");
+        var input = File.OpenRead(PathGuard.Resolve(TargetPath, path));
+        try
+        {
+            if (input.Length != entry.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(input)) != entry.Sha256)
+                throw new IOException("extension_activation_file_changed");
+            input.Position = 0;
+            return input;
+        }
+        catch { input.Dispose(); throw; }
     }
 }

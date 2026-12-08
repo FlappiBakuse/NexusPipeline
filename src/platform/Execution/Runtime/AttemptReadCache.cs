@@ -24,10 +24,7 @@ internal sealed class AttemptReadCache : IDisposable
     private readonly BlobReference _planReference;
     private readonly ExecutionPlan _total;
     internal AttemptReadMemo ParsedHistory { get; }
-    private readonly DatabaseValidationLease _cancellationSql;
-    private ExecutionCancellationIntent? _close;
     private readonly Action _released;
-    private readonly DirectoryAttributeProtection _paths;
     private readonly Dictionary<(StepEvidenceBinding, RawOutputReference), (AutomationJudgement Definition, RawReplayResult Result)> _replays = [];
     private AutomationBundle? _definitions;
     private BoundPreparedAttempt? _bound;
@@ -46,16 +43,6 @@ internal sealed class AttemptReadCache : IDisposable
         _inputs = AttemptPreparedBinding.ReadPlanInputs(instance, contracts, registered);
         _total = _inputs.Total;
         ParsedHistory = new(_total);
-        try
-        {
-            _paths = DirectoryAttributeProtection.Acquire(instance);
-            try
-            {
-                _cancellationSql = new(database, "attempt.cancel.validate", DatabaseDomain.Runtime);
-            }
-            catch { _paths.Dispose(); throw; }
-        }
-        catch { _inputs.Dispose(); throw; }
     }
 
     internal bool Matches(ExecutionPlan total) => !_disposed && _total.RunId == total.RunId &&
@@ -70,10 +57,11 @@ internal sealed class AttemptReadCache : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (parent.JournalId != JournalId || parent.OperationId.ToString("D") != _inputs.Plan.OperationId)
                 throw new IOException("attempt_read_context_unbound");
-            using var paths = DirectoryAttributeScope.Enter(_paths);
-            _cancellationSql.RequireCurrent((connection, transaction) =>
-                _close = ExecutionCancellationRows.Read(connection, transaction, parent, _inputs.Plan));
-            return _close;
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
+            using var transaction = DatabaseConnections.BeginRead(connection);
+            var result = ExecutionCancellationRows.Read(connection, transaction, parent, _inputs.Plan);
+            transaction.Commit();
+            return result;
         }
     }
 
@@ -82,7 +70,6 @@ internal sealed class AttemptReadCache : IDisposable
         lock (_gate)
         {
             if (_disposed) return read(null, null);
-            using var paths = DirectoryAttributeScope.Enter(_paths);
             using var instance = _database.RuntimeLease is { } owner
                 ? InstanceReadScope.Hold(_instance, owner) : InstanceReadScope.Hold(_instance, _contracts);
             var latest = _journals.Read(JournalId);
@@ -128,7 +115,6 @@ internal sealed class AttemptReadCache : IDisposable
         {
             if (_disposed) return null;
             if (journal.JournalId != JournalId) throw new IOException("attempt_read_context_unbound");
-            using var paths = DirectoryAttributeScope.Enter(_paths);
             return reader.ContextFromValidatedRead(binding, journal, _inputs.Plan, _total, _journals.Read(JournalId), role);
         }
     }
@@ -187,7 +173,7 @@ internal sealed class AttemptReadCache : IDisposable
             {
                 _replays.Clear(); _bound = null; _prefix = null; _definitions = null;
                 ParsedHistory.Dispose();
-                _cancellationSql.Dispose(); _inputs.Dispose(); _paths.Dispose();
+                _inputs.Dispose();
             }
             finally { _released(); }
         }

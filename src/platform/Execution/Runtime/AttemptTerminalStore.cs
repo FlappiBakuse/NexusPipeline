@@ -128,7 +128,8 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         if (state.Latest.Phase == JournalPhase.Committed) throw new IOException("attempt_recorded_commit_requires_reconciliation");
         if (state.Latest.Phase == JournalPhase.Applied)
         {
-            using var recovered = state.Journal.Phase == JournalPhase.Quarantined ? HoldRestored(state, requireCompletedGroups: false, allowUnregistered: false) : null;
+            if (state.Journal.Phase == JournalPhase.Quarantined)
+            VerifyRestored(state, requireCompletedGroups: false, allowUnregistered: false);
             Synchronize(parentJournalId, false, null); return;
         }
         if (state.Latest.Phase == JournalPhase.Prepared) { EnsureApplyingCore(parentJournalId); state = Read(parentJournalId); }
@@ -136,7 +137,8 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         AttemptTerminalEvidence.RequireCollected(database, state);
-        using var restored = state.Latest.Phase == JournalPhase.Quarantined ? HoldRestored(state, requireCompletedGroups: false, allowUnregistered: false) : null;
+        if (state.Latest.Phase == JournalPhase.Quarantined)
+            VerifyRestored(state, requireCompletedGroups: false, allowUnregistered: false);
         Append(state, JournalPhase.Applied, _ => { }, verifiedRecovery: state.Latest.Phase == JournalPhase.Quarantined, noEffects: false, preflight: null);
         Synchronize(parentJournalId, false, null);
     }
@@ -154,8 +156,8 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
             AttemptTerminalEvidence.RequireCollected(database, state);
         }
-        using var restored = state.Journal.Phase == JournalPhase.Quarantined && state.Latest.Phase == JournalPhase.Applied
-            ? HoldRestored(state, requireCompletedGroups: false, allowUnregistered: false) : null;
+        if (state.Journal.Phase == JournalPhase.Quarantined && state.Latest.Phase == JournalPhase.Applied)
+            VerifyRestored(state, requireCompletedGroups: false, allowUnregistered: false);
         Synchronize(parentJournalId, false, null);
     }
 
@@ -179,7 +181,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         }
         using var untouched = NoEffectLease.Acquire(instance, contracts, database, state.Attempt,
             AttemptPreparedBinding.Reference(instance, state.Journal), false);
-        using var restored = HoldRestored(state, requireCompletedGroups: true, allowUnregistered: true);
+        VerifyRestored(state, requireCompletedGroups: true, allowUnregistered: true);
         if (recorded is null)
         {
             var facts = AttemptFactsPolicy.Aggregate(Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId), checked((int)state.Attempt.AttemptOrdinal),
@@ -240,7 +242,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             if (state.Journal.Phase == JournalPhase.Committed) return Receipt(state);
             AttemptTerminalEvidence.RequireStopped(database, parentJournalId); RequireEmptyJobs(state);
             using var untouched = NoEffectLease.Acquire(instance, contracts, database, state.Attempt, AttemptPreparedBinding.Reference(instance, state.Journal), false);
-            using var restored = HoldRestored(state, requireCompletedGroups: true, allowUnregistered: true);
+            VerifyRestored(state, requireCompletedGroups: true, allowUnregistered: true);
             var facts = AttemptFactsPolicy.Aggregate(Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId), checked((int)state.Attempt.AttemptOrdinal),
                 state.Total.Steps.Select(step => new ExecutionStepFact(step.StepId, EngineOutcome.NotStarted, BusinessOutcome.Unverified, reasonCode)).ToArray(),
                 terminal, RecoveryOutcome.NotRequired, reasonCode);
@@ -285,7 +287,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         AttemptTerminalEvidence.RequireCollected(database, state);
-        using var restored = HoldRestored(state, requireCompletedGroups: true, allowUnregistered: false);
+        VerifyRestored(state, requireCompletedGroups: true, allowUnregistered: false);
         var steps = AttemptTerminalEvidence.Steps(state);
         if (terminal == LifecycleOutcome.Completed && steps.All(step => step.Engine == EngineOutcome.NotStarted))
             terminal = LifecycleOutcome.Skipped;
@@ -326,14 +328,14 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         }
     }
 
-    private IDisposable HoldRestored(AttemptWriterState state, bool requireCompletedGroups, bool allowUnregistered)
+    private void VerifyRestored(AttemptWriterState state, bool requireCompletedGroups, bool allowUnregistered)
     {
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             AttemptTerminalEvidence.RequireRestoredInside(connection, transaction, state, requireCompletedGroups, allowUnregistered, null); transaction.Commit();
         }
-        return RunBindingEvidence.HoldRestored(instance, database, contracts, state,
+        RunBindingEvidence.VerifyRestored(instance, database, contracts, state,
             state.Total.Steps.Select(step => step.StepId));
     }
 

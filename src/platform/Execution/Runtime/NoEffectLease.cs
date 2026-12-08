@@ -63,7 +63,7 @@ internal sealed class NoEffectLease : IDisposable
                     }
                 }
                 RequireMissing(scanner, Path.Combine(Path.GetDirectoryName(child.TargetPath)!, ".nexus-" + child.JournalId.ToString("D")));
-                lease._held.Add(TreeReadLease.Acquire(child.TargetPath, child.ParentIdentity, child.Before));
+                ScriptConfigSwapService.VerifyOriginal(child, scanner);
                 foreach (var content in codec.References(child)) lease._held.Add(blobs.OpenVerified(content));
             }
             RequireMissing(scanner, Path.Combine(instance.RuntimeRoot, plan.OutputDirectory));
@@ -99,6 +99,5 @@ internal static class NoEffectReceipt
 
     internal static bool IsExact(JsonElement receipt) => receipt.GetProperty("stepId").GetString() == "verify-no-effect" &&
         receipt.GetProperty("effect").GetString() == "notExecuted" && receipt.GetProperty("detailCode").GetString() == Reason &&
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare persisted no-effect outcomes against the required receipt payload.
-        receipt.TryGetProperty("outcomes", out var outcomes) && JsonElement.DeepEquals(outcomes, JsonSerializer.SerializeToElement(Outcomes()));
+        receipt.TryGetProperty("outcomes", out var outcomes) && AttemptResultCodec.MatchesOutcomes(outcomes, Outcomes());
 }

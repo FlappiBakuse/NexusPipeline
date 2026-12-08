@@ -120,7 +120,6 @@ internal sealed class VerifiedProviderPackage
         }
         var image = Find(path);
         var parent = Path.GetDirectoryName(path)!;
-        // Both input readers keep these verified package bytes protected throughout closure discovery.
         var runtime = RuntimeCompanionFiles.Paths(path).Select(name =>
         {
             var file = Find(Path.GetFullPath(Path.Combine(parent, name)));
@@ -138,31 +137,31 @@ internal sealed class VerifiedProviderPackage
         var held = new List<IDisposable>();
         try
         {
-            HoldFiles(held, reuseProtected: false);
+            HoldFiles(held);
             return new Lifetime(held);
         }
         catch { Release(held); throw; }
     }
 
-    private void HoldFiles(List<IDisposable> held, bool reuseProtected)
+    private void HoldFiles(List<IDisposable> held)
     {
         held.Add(StableDirectoryLease.Acquire(Root));
         if (PhysicalObjectIdentity.Read(Root) != RootIdentity) throw new IOException("execution_provider_package_changed");
-        foreach (var item in Files) HoldFile(Path.GetFullPath(Path.Combine(Root, item.RelativePath)), item, held, reuseProtected);
-        HoldFile(ArchivePath, Archive, held, reuseProtected);
+        foreach (var item in Files) HoldFile(Path.GetFullPath(Path.Combine(Root, item.RelativePath)), item, held);
+        HoldFile(ArchivePath, Archive, held);
         var names = ProviderPackageReader.Enumerate(Root, held);
         if (!names.SequenceEqual(Files.Select(file => file.RelativePath), StringComparer.Ordinal))
             throw new IOException("execution_provider_package_changed");
     }
 
-    private static void HoldFile(string path, VerifiedPackageFile expected, List<IDisposable> held, bool reuseProtected)
+    private static void HoldFile(string path, VerifiedPackageFile expected, List<IDisposable> held)
     {
         if (PhysicalPathPolicy.NormalizeWithoutLinks(path) != path) throw new IOException("execution_provider_path_invalid");
-        if (!reuseProtected) held.Add(StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!));
+        held.Add(StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!));
         var file = ProviderPackageReader.OpenRead(path, held);
         if (file.Length != expected.SizeBytes || PhysicalObjectIdentity.Read(file.SafeFileHandle) != expected.Identity ||
             PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!) != expected.ParentIdentity ||
-            !reuseProtected && Convert.ToHexStringLower(SHA256.HashData(file)) != expected.Sha256)
+            Convert.ToHexStringLower(SHA256.HashData(file)) != expected.Sha256)
             throw new IOException("execution_provider_package_changed");
         file.Position = 0;
     }
@@ -223,7 +222,18 @@ internal sealed class VerifiedProviderPackage
             try
             {
                 using var timing = StartupProfile.Measure("provider.hold");
-                Package.HoldFiles(owned, reuseProtected: true);
+                owned.Add(StableDirectoryLease.Acquire(Package.Root));
+                if (PhysicalObjectIdentity.Read(Package.Root) != Package.RootIdentity)
+                    throw new IOException("execution_provider_package_changed");
+                var runtime = new[] { Package.Worker, Package.Launcher }.OfType<ExecutionValuesInterpreterImage>()
+                    .SelectMany(image => new[] { image.Path }.Concat(image.RuntimeFiles.Select(file =>
+                        Path.Combine(Path.GetDirectoryName(image.Path)!, file.RelativePath))))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var member in Package.Files)
+                {
+                    var path = Path.Combine(Package.Root, member.RelativePath);
+                    if (runtime.Contains(path)) HoldFile(path, member, owned);
+                }
                 return new Lifetime(owned);
             }
             catch { Release(owned); throw; }

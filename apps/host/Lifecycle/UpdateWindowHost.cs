@@ -306,7 +306,6 @@ internal static class RuntimeReadiness
     public static ReadyRuntime? Verify(RuntimeInstance instance, ContractReader contracts, InstanceLease lease, PayloadApplyRoots roots,
         Action<StartupStage>? reportProgress)
     {
-        using var paths = DirectoryAttributeScope.Hold(instance);
         using var identity = InstanceReadScope.Hold(instance, contracts);
         reportProgress?.Invoke(StartupStage.CheckingDatabase);
         var database = RuntimeStorage.Initialize(instance, lease);

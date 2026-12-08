@@ -54,10 +54,11 @@ internal static class ExecutionProviderBinding
                 step.ImageSha256 != provider.Worker.Sha256 || step.ImageIdentity != provider.Worker.Identity ||
                 step.ParentIdentity != provider.Worker.ParentIdentity || !step.Arguments.SequenceEqual(declaration.Arguments))
                 throw new IOException("execution_provider_worker_unbound");
-            // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare the provider retry policy with the policy frozen in the plan.
-            if (!System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(declaration.Retry is null ? null : declaration.Retry with
-                    { Outcomes = declaration.Retry.Outcomes.Order(StringComparer.Ordinal).ToArray() }),
-                System.Text.Json.JsonSerializer.SerializeToElement(provider.Retry)))
+            var retry = declaration.Retry;
+            var frozen = provider.Retry;
+            if (retry is null ? frozen is not null : frozen is null ||
+                retry with { Outcomes = frozen.Outcomes } != frozen ||
+                !retry.Outcomes.Order(StringComparer.Ordinal).SequenceEqual(frozen.Outcomes))
                 throw new IOException("execution_provider_retry_authority_unbound");
             RequireImage(provider.Worker, provider.PackageRoot);
             ProviderControlInputs.RequireFits(step);

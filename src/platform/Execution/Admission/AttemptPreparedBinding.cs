@@ -76,7 +76,6 @@ internal static class AttemptPreparedBinding
         OperationStateStore? protectedHistory, AttemptBoundInputs? heldInputs)
     {
         using var reads = new HistoryReadScope(instance, database, contracts, false);
-        using var paths = OperatingSystem.IsWindows() ? DirectoryAttributeScope.Hold(instance) : null;
         AttemptPlanReadScope.SelectParent(instance, contracts, journalId);
         if (protectedHistory is not null && protectedHistory.Instance != instance)
             throw new IOException("attempt_journal_owner_unbound");

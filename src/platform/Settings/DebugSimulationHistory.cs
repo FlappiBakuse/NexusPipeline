@@ -41,7 +41,6 @@ internal sealed partial class DebugSimulationData
         var richSlots = slots.Take(180).Concat(slots.DistinctBy(slot => slot.Script)).ToHashSet();
         var accountRotations = new int[catalog.Scripts.Length];
         var workers = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) };
-        using var paths = DirectoryAttributeProtection.AcquireDirectories([_layout.RunLogs, _layout.Screenshots]);
         foreach (var batch in slots.Select((slot, index) => (Slot: slot, Index: index)).Chunk(256))
         {
             var jobs = batch.Select(item =>
@@ -59,7 +58,6 @@ internal sealed partial class DebugSimulationData
             var published = new (RunSummary Summary, string Path)[jobs.Length];
             Parallel.ForEach(Partitioner.Create(0, jobs.Length), workers, range =>
             {
-                using var held = DirectoryAttributeScope.Enter(paths);
                 for (var index = range.Item1; index < range.Item2; index++)
                 {
                     published[index] = CreateHistory(jobs[index]);

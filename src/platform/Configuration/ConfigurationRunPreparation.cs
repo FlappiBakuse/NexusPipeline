@@ -95,7 +95,7 @@ public sealed class ConfigurationRunPreparation
                     var selected = new ConfigurationTaskTransformation(blobs).Select(resource.OperationId, source, captured, cancellationToken, inputTree);
                     var targetPath = ConfigurationTargetPaths.Canonical(resource.Target.TargetPath);
                     var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(targetPath)!);
-                    using var original = TreeReadLease.CaptureArchive(targetPath, parent, scanner, blobs, cancellationToken, out var before);
+                    var before = scanner.CaptureArchive(targetPath, blobs, cancellationToken);
                     var candidate = new ArchivedFileTree(selected, [], selected.Entries.Where(entry => entry.Kind == FileObjectKind.File)
                         .Select(entry => new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)).Distinct().ToArray());
                     var childPlan = new ConfigurationPlanCodec(_instance, blobs).Freeze(new(_instance.InstanceId, resource.OperationId,

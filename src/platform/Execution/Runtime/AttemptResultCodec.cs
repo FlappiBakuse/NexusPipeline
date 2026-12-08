@@ -42,8 +42,15 @@ internal static class AttemptResultCodec
     internal static bool IsReceipt(JsonElement receipt, AttemptResultIntent result) => receipt.GetProperty("receiptId").GetGuid() == result.ResultId &&
         receipt.GetProperty("stepId").GetString() == Step && receipt.GetProperty("effect").GetString() == (result.Mode == "executed" ? "completed" : "notExecuted") &&
         receipt.GetProperty("detailCode").GetString() == result.Facts.ReasonCode && receipt.TryGetProperty("outcomes", out var outcomes) &&
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare persisted receipt outcomes with the finished attempt facts.
-        JsonElement.DeepEquals(outcomes, JsonSerializer.SerializeToElement(Outcomes(result.Facts)));
+        MatchesOutcomes(outcomes, Outcomes(result.Facts));
+
+    internal static bool MatchesOutcomes(JsonElement actual, ExecutionOutcomes expected) =>
+        actual.ValueKind == JsonValueKind.Object && actual.EnumerateObject().Count() == 4 &&
+        actual.Matches("engineOutcome", expected.EngineOutcome) && actual.Matches("businessOutcome", expected.BusinessOutcome) &&
+        actual.Matches("lifecycleOutcome", expected.LifecycleOutcome) && actual.Matches("recoveryOutcome", expected.RecoveryOutcome);
+
+    private static bool Matches(this JsonElement actual, string name, string expected) =>
+        actual.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.ValueEquals(expected);
 
     internal static JsonObject Participant(AttemptResultIntent result, string resource) => new()
     {

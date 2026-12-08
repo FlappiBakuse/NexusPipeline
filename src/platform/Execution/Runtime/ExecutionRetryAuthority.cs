@@ -38,8 +38,7 @@ internal static class ExecutionRetryAuthority
     {
         var maximum = bundle.Scripts.ToDictionary(script => script.Id, script => checked((int)script.Limits.MaximumAttempts), StringComparer.Ordinal);
         var expected = Capture(plan, maximum, new(plan.RetryPolicy.HostApproved, checked((int)plan.RetryPolicy.BackoffSeconds)));
-        if (!System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(expected),
-            System.Text.Json.JsonSerializer.SerializeToElement(plan.RetryPolicy))) throw new IOException("execution_retry_authority_unbound");
+        if (expected != plan.RetryPolicy) throw new IOException("execution_retry_authority_unbound");
     }
 
     private static ExecutionRetrySurface Surface(ExecutionPlanStep step, int maximumAttempts) =>

@@ -416,7 +416,7 @@ public sealed class NexusStateDatabase
         ReadCommittedVersion(static database => database._controlStatisticsVersion);
 
     internal DatabaseVersion? ReadInstallationVersion(DatabaseDomain domains) =>
-        ReadCommittedVersion(database => DatabaseVersion.Read(database, null, domains, null));
+        ReadCommittedVersion(database => DatabaseVersion.Read(database, domains));
 
     private T? ReadCommittedVersion<T>(Func<NexusStateDatabase, T> read) where T : struct
     {

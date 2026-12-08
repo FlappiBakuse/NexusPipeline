@@ -17,7 +17,6 @@ public sealed class InstanceLease : IDisposable
     private readonly object _databaseGate = new();
     internal object ConfigurationBackupGate { get; } = new();
     private Sqlite.DatabaseConnectionPool? _databaseReads;
-    private DirectoryAttributeProtection? _directories;
     public RuntimeInstance Instance { get; }
     internal Sqlite.NexusStateDatabase? Database { get; private set; }
     internal Guid StartupGeneration { get; private set; } = Guid.NewGuid();
@@ -81,7 +80,7 @@ public sealed class InstanceLease : IDisposable
             try { lock (_databaseGate) _databaseReads?.Dispose(); }
             finally
             {
-                try { _directories?.Dispose(); _lock.Dispose(); _identity.Dispose(); }
+                try { _lock.Dispose(); _identity.Dispose(); }
                 finally { _identityDirectory?.Dispose(); }
             }
         });
@@ -140,8 +139,6 @@ public sealed class InstanceLease : IDisposable
         return _executionPublications.Run(() =>
         {
             VerifyHeld(Instance);
-            using var paths = OperatingSystem.IsWindows()
-                ? DirectoryAttributeScope.Enter(_directories ??= DirectoryAttributeProtection.Acquire(Instance)) : null;
             using var instance = OperatingSystem.IsWindows() ? InstanceReadScope.Hold(Instance, this) : null;
             using var identity = OperatingSystem.IsWindows() ? new Processes.ProcessIdentityScope(ExecutorIdentity) : null;
             using var reads = OperatingSystem.IsWindows() ? Sqlite.DatabaseReadScope.Hold(Sqlite.DatabaseLayout.RuntimePath(Instance)) : null;

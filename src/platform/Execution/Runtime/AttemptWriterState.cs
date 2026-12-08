@@ -27,7 +27,6 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
     internal static AttemptWriterState Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid journalId)
     {
         using var reads = OperatingSystem.IsWindows() ? DatabaseReadScope.Hold(database.DatabasePath) : null;
-        using var paths = OperatingSystem.IsWindows() ? DirectoryAttributeScope.Hold(instance) : null;
         AttemptPlanReadScope.SelectParent(instance, contracts, journalId);
         var journals = database.AttemptReads?.Find(journalId)?.Journals ?? new OperationStateStore(instance, contracts);
         var bound = AttemptPreparedBinding.Read(instance, contracts, database, journalId, journals);

@@ -132,10 +132,7 @@ internal sealed class ExtensionCatalogStore
                     _verifier.RequireRecorded(bytes[current.Pointer], bytes[current.Catalog], bytes[current.Signature],
                         current.Identity, current.KeyId, null);
                 if (current.Identity.Sequence < original.Identity.Sequence) throw Invalid();
-                var sql = new DatabaseValidationLease(_database, "catalog.sql.validate", DatabaseDomain.Extensions);
-                held.Add(sql);
-                var result = new InstalledHistory(this, borrow, original, current, held, sql);
-                result.RequireCurrent(); return result;
+                return new InstalledHistory(this, borrow, original, current, held);
             });
         }
         catch
@@ -146,8 +143,7 @@ internal sealed class ExtensionCatalogStore
     }
 
     internal sealed class InstalledHistory(ExtensionCatalogStore owner, ResourceOperationBorrow borrow,
-        ExtensionCatalogSaved original, ExtensionCatalogSaved current, IReadOnlyList<IDisposable> held,
-        DatabaseValidationLease sql) : IDisposable
+        ExtensionCatalogSaved original, ExtensionCatalogSaved current, IReadOnlyList<IDisposable> held) : IDisposable
     {
         private int _disposed;
 
@@ -157,11 +153,11 @@ internal sealed class ExtensionCatalogStore
             owner._lease.VerifyHeld(owner._instance);
             borrow.Use(() =>
             {
-                sql.RequireCurrent((connection, transaction) =>
-                {
-                    ExtensionCatalogRows.RequireAcceptedInside(connection, transaction, original);
-                    if (ExtensionCatalogRows.ReadHead(connection, transaction, original.Identity.Channel) != current) throw Invalid();
-                });
+                using var connection = DatabaseConnections.Open(owner._database.DatabasePath, readOnly: true, allowPooling: true);
+                using var transaction = DatabaseConnections.BeginRead(connection);
+                ExtensionCatalogRows.RequireAcceptedInside(connection, transaction, original);
+                if (ExtensionCatalogRows.ReadHead(connection, transaction, original.Identity.Channel) != current) throw Invalid();
+                transaction.Commit();
                 return true;
             });
         }

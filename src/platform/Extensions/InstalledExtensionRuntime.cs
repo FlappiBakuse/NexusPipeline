@@ -26,7 +26,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
 {
     private readonly InstalledActivation _source;
     private readonly ExtensionScope _scope;
-    private readonly IDisposable _files;
+    private readonly NativeInputs? _files;
     private readonly InstalledNativeSlot _nativeSlot;
     private readonly InstalledNativeSource _nativeSource;
     private readonly InstalledNativeLifetime? _nativeLifetime;
@@ -41,14 +41,14 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
     internal Guid ActivationId => _scope.ActivationId;
     private int _disposed;
 
-    private InstalledExtensionRuntime(InstalledActivation source, ExtensionScope scope, IDisposable files, InstalledNativeSlot nativeSlot, InstalledNativeSource nativeSource,
+    private InstalledExtensionRuntime(InstalledActivation source, ExtensionScope scope, NativeInputs? files, InstalledNativeSlot nativeSlot, InstalledNativeSource nativeSource,
         PackageLoadContext? context, ConstructorInfo? entry, ExtensionActivationContext? activationContext,
         TaskAdapterExecutor? adapter, ExecutionProviderRegistry? providers, InstalledExtensionConsumption? adapterConsumption)
     {
         _source = source; _scope = scope; _files = files; _nativeSlot = nativeSlot; _nativeSource = nativeSource;
         _context = context; _entry = entry; _activationContext = activationContext; _adapter = adapter; _providers = providers; _adapterConsumption = adapterConsumption;
         _consumption = adapterConsumption;
-        if (context is { HasDeclaredNative: true }) _nativeLifetime = new(files, context.Unload);
+        if (files is not null) _nativeLifetime = new(files, context!.Unload);
     }
 
     internal static InstalledExtensionRuntime Load(InstalledActivation source, ExtensionScope scope, ContractReader contracts, ExecutionProviderRegistry? providers,
@@ -57,7 +57,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         using var timing = Storage.StartupProfile.Measure("managed.load");
         source.RequireBeforeCallback();
         var manifest = source.ReadManifest();
-        var files = source.HoldRuntimeFiles();
+        NativeInputs? files = null;
         PackageLoadContext? context = null;
         try
         {
@@ -65,36 +65,33 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
             if (manifest.Kind == "managed-code")
             {
                 var entryPath = source.ResolveFile(manifest.Managed!.EntryAssembly);
-                context = new(source.AssemblyFiles(), entryPath,
-                    (manifest.Managed.NativeLibraries ?? []).Select(source.ResolveFile).ToImmutableArray(), scope, nativeSlot);
+                var native = (manifest.Managed.NativeLibraries ?? []).Select(source.ResolveFile).ToImmutableArray();
+                if (!native.IsEmpty) files = new(source, native);
+                context = new(source, source.AssemblyFiles(), entryPath, native, scope, nativeSlot);
                 var assembly = context.LoadEntry(entryPath);
                 var entry = assembly.GetType(manifest.Managed.EntryType, throwOnError: true, ignoreCase: false)!;
                 if (!entry.IsPublic || entry.IsAbstract || !typeof(IExtension).IsAssignableFrom(entry) ||
                     entry.GetConstructor([typeof(ExtensionActivationContext)]) is null) throw new IOException("extension_managed_entry_invalid");
-                var activationContext = (ports ?? throw new IOException("extension_port_factory_unavailable")).Create(source, scope, files, out var consumption);
+                var activationContext = (ports ?? throw new IOException("extension_port_factory_unavailable")).Create(source, scope, out var consumption);
                 return new(source, scope, files, nativeSlot, nativeSource, context, entry.GetConstructor([typeof(ExtensionActivationContext)]), activationContext, manifest.Specialized is null ? null : ReadAdapter(source, scope, contracts), providers,
                     consumption);
             }
             if (manifest.Kind != "data-specialized") throw new IOException("extension_kind_unavailable");
-            var adapterPath = source.ResolveFile(manifest.Specialized!.AdapterEntry);
-            var bytes = File.ReadAllBytes(adapterPath);
-            if (bytes.Length is < 1 or > 262144) throw new IOException("extension_adapter_size_invalid");
-            var script = new UTF8Encoding(false, true).GetString(bytes);
-            var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
-            var adapter = new TaskAdapterExecutor(source.ReadManifestBytes(), scope, contracts,
-                manifest.Specialized.AdapterEntry, script, sha);
+            var adapter = ReadAdapter(source, scope, contracts);
             return new(source, scope, files, nativeSlot, nativeSource, null, null, null, adapter, providers,
                 (ports ?? throw new IOException("extension_port_factory_unavailable")).CreateConsumption(source, scope));
         }
-        catch { try { context?.ReleaseNativeLibraries(); } finally { context?.Unload(); files.Dispose(); } throw; }
+        catch { try { context?.ReleaseNativeLibraries(); } finally { context?.Unload(); files?.Dispose(); } throw; }
     }
 
     private static TaskAdapterExecutor ReadAdapter(InstalledActivation source, ExtensionScope scope, ContractReader contracts)
     {
         var manifest = source.ReadManifest();
         var path = manifest.Specialized!.AdapterEntry;
-        var bytes = File.ReadAllBytes(source.ResolveFile(path));
-        if (bytes.Length is < 1 or > 262144) throw new IOException("extension_adapter_size_invalid");
+        using var input = source.OpenFile(source.ResolveFile(path));
+        if (input.Length is < 1 or > 262144) throw new IOException("extension_adapter_size_invalid");
+        var bytes = new byte[checked((int)input.Length)];
+        input.ReadExactly(bytes);
         return new(source.ReadManifestBytes(), scope, contracts, path, new UTF8Encoding(false, true).GetString(bytes),
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
     }
@@ -165,18 +162,35 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         var remaining = context?.ResidualNative() ?? ImmutableDictionary<string, InstalledNativeMapping>.Empty;
         if (!remaining.IsEmpty)
         {
-            _nativeSlot.Retain(_nativeSource, remaining, _files, context!.Unload);
+            _nativeSlot.Retain(_nativeSource, remaining, _files!, context!.Unload);
             _nativeLifetime?.Transfer();
         }
         else if (_nativeLifetime is not null) _nativeLifetime.Release();
-        else { try { context?.Unload(); } finally { _files.Dispose(); } }
+        else { try { context?.Unload(); } finally { _files?.Dispose(); } }
+    }
+
+    private sealed class NativeInputs : IDisposable
+    {
+        private readonly List<FileStream> _streams = [];
+
+        internal NativeInputs(InstalledActivation source, ImmutableArray<string> paths)
+        {
+            try { foreach (var path in paths) _streams.Add(source.OpenFile(path)); }
+            catch { Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            foreach (var stream in _streams) stream.Dispose();
+            _streams.Clear();
+        }
     }
 
     private sealed class PackageLoadContext : AssemblyLoadContext
     {
         private readonly ImmutableDictionary<string, (string Path, string Identity)> _assemblies;
         private readonly InstalledNativeLibraries _native;
-        internal bool HasDeclaredNative { get; }
+        private readonly InstalledActivation _source;
         private static readonly Assembly Sdk = typeof(IExtension).Assembly;
         private static readonly ImmutableHashSet<string> HostNames = ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase,
             typeof(InstalledExtensionRuntime).Assembly.GetName().Name!, typeof(NexusPipeline.Core.Extensions.ExtensionApplyPolicy).Assembly.GetName().Name!,
@@ -185,9 +199,10 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         private static readonly ImmutableHashSet<string> RuntimeNames = Directory.EnumerateFiles(RuntimeRoot, "*.dll")
             .Select(path => Path.GetFileNameWithoutExtension(path)).ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
 
-        internal PackageLoadContext(ImmutableArray<string> files, string entryPath, ImmutableArray<string> nativeFiles,
+        internal PackageLoadContext(InstalledActivation source, ImmutableArray<string> files, string entryPath, ImmutableArray<string> nativeFiles,
             ExtensionScope scope, InstalledNativeSlot nativeSlot) : base(isCollectible: true)
         {
+            _source = source;
             using var timing = Storage.StartupProfile.Measure("managed.metadata");
             var candidates = new List<(string Path, AssemblyName Name)>();
             foreach (var path in files)
@@ -198,7 +213,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
             var map = ImmutableDictionary.CreateBuilder<string, (string Path, string Identity)>(StringComparer.OrdinalIgnoreCase);
             Add(entryPath);
             _assemblies = map.ToImmutable();
-            _native = new(nativeFiles, scope, nativeSlot); HasDeclaredNative = !nativeFiles.IsEmpty;
+            _native = new(nativeFiles, scope, nativeSlot);
 
             void Add(string path)
             {
@@ -258,7 +273,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         private Assembly LoadPackageAssembly(string path)
         {
             // File-backed assembly mappings can outlive the scope and block directory rollback.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = _source.OpenFile(path);
             return LoadFromStream(stream);
         }
 

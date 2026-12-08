@@ -195,14 +195,14 @@ public sealed class ExecutionRetryService(RuntimeInstance instance, NexusStateDa
     {
         lock (_waitingGate)
         {
-            var revision = DatabaseVersion.Read(database, null, DatabaseDomain.Runtime | DatabaseDomain.Records, null);
+            var revision = DatabaseVersion.Read(database, DatabaseDomain.Runtime | DatabaseDomain.Records);
             if (_waitingRevision == revision) return _waiting;
             using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var values = ExecutionRetryRows.Waiting(connection, transaction)
                 .Select(id => ExecutionRetryRows.Read(connection, transaction, id)).ToArray();
             // These bounded candidates carry no admission authority; due retries acquire fresh preparation.
-            if (revision == DatabaseVersion.Read(database, null, DatabaseDomain.Runtime | DatabaseDomain.Records, null))
+            if (revision == DatabaseVersion.Read(database, DatabaseDomain.Runtime | DatabaseDomain.Records))
             { _waiting = values; _waitingRevision = revision; }
             return values;
         }

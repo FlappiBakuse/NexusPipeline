@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Extensibility.Protocol;
@@ -98,7 +97,10 @@ internal static class TaskRetryEvidence
         }
     }
 
-    internal static bool Same<T>(T left, T right) =>
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare independently captured evidence values, including nested collections.
-        JsonElement.DeepEquals(JsonSerializer.SerializeToElement(left), JsonSerializer.SerializeToElement(right));
+    internal static bool Same(ExecutionTaskRetry? left, ExecutionTaskRetry? right) =>
+        left is null ? right is null : right is not null && left with { Selection = right.Selection } == right &&
+            Same(left.Selection, right.Selection);
+
+    internal static bool Same(AdapterRetryTasks left, AdapterRetryTasks right) =>
+        left.Targets.SequenceEqual(right.Targets) && left.SelectedIds.SequenceEqual(right.SelectedIds);
 }

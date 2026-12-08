@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledPackageAssets(InstalledActivation source, ExtensionScope scope,
-    InstalledExtensionConsumption consumption, string root, TreeReadLease.TreeBorrow files, ArchivedFileTree original)
+    InstalledExtensionConsumption consumption, string root, ArchivedFileTree original)
     : IExtensionPackageAssets
 {
     internal IDisposable? Enter()
@@ -24,21 +24,18 @@ internal sealed class InstalledPackageAssets(InstalledActivation source, Extensi
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var access = Enter();
-        var held = files.Borrow();
-        PackageLease? result = null;
+        var result = new PackageLease(this, root, original);
         try
         {
-            PhysicalTreeIdentity.RequireSingleLinks(root, original.Snapshot);
-            result = new(this, root, original, held);
             await scope.OwnAsync(result).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested(); scope.Cancellation.ThrowIfCancellationRequested();
             return result;
         }
-        catch { if (result is not null) await result.DisposeAsync(); else held.Dispose(); throw; }
+        catch { await result.DisposeAsync(); throw; }
     }
 
     private sealed class PackageLease(InstalledPackageAssets owner, string root,
-        ArchivedFileTree original, IDisposable held) : IExtensionPackageReadLease
+        ArchivedFileTree original) : IExtensionPackageReadLease
     {
         private readonly object _gate = new();
         private readonly List<FileStream> _streams = [];
@@ -108,8 +105,7 @@ internal sealed class InstalledPackageAssets(InstalledActivation source, Extensi
             {
                 if (_disposed) return ValueTask.CompletedTask;
                 _disposed = true;
-                try { foreach (var stream in _streams) stream.Dispose(); }
-                finally { held.Dispose(); }
+                foreach (var stream in _streams) stream.Dispose();
                 _streams.Clear();
             }
             return ValueTask.CompletedTask;

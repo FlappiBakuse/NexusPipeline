@@ -83,8 +83,7 @@ public sealed class TaskAdapterExecutor
         if (request.Compiled is { } supplied)
         {
             if (compiled is null || supplied.Fingerprint != compiled.Fingerprint || supplied.CanExecute != compiled.CanExecute ||
-                // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare the supplied task view with the independently compiled view.
-                !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(supplied.View), compiled.View))
+                !MatchesView(supplied.View, compiled.View))
                 throw new UnauthorizedAccessException("task_compilation_unbound");
             compiled.RequireCurrent();
         }
@@ -164,6 +163,11 @@ public sealed class TaskAdapterExecutor
         VerifyPatches(request, response);
     }
 
+    private static bool MatchesView(IReadOnlyDictionary<string, JsonElement> supplied, JsonElement compiled) =>
+        compiled.ValueKind == JsonValueKind.Object && compiled.EnumerateObject().Count() == supplied.Count &&
+        supplied.All(property => compiled.TryGetProperty(property.Key, out var value) &&
+            JsonElement.DeepEquals(property.Value, value));
+
     private static void VerifyPatches(TaskAdapter request, TaskAdapter response)
     {
         if (response.ConfigPatches is not { Count: > 0 } patches) return;
@@ -175,8 +179,7 @@ public sealed class TaskAdapterExecutor
         {
             var intent = intents.SingleOrDefault(item => item.ResourceId == patch.ResourceId);
             if (intent is null || patch.Edits.Any(edit => !intent.Edits.Any(allowed =>
-                // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Match the requested selector and values to a separately authorized patch edit.
-                JsonElement.DeepEquals(JsonSerializer.SerializeToElement(allowed.Selector), JsonSerializer.SerializeToElement(edit.Selector)) &&
+                TaskAdapterProtocol.SameSelector(allowed.Selector, edit.Selector) &&
                 (allowed.ExpectedExists ?? true) == (edit.ExpectedExists ?? true) &&
                 JsonElement.DeepEquals(allowed.Expected, edit.Expected) && JsonElement.DeepEquals(allowed.Value, edit.Value))))
                 throw new JsonException("task_adapter_patch_exceeds_intent");

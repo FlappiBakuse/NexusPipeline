@@ -50,20 +50,12 @@ public sealed partial class ConfigurationSwapTests
         fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
         fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
         backups.ReleaseRestored(plan.JournalId, plan.TargetPath);
-        using (fixture.Swap.HoldRestored(prepared, fixture.Stopped, false))
-        {
-            AssertOriginal(fixture);
-            var original = plan.Before.Snapshot.Entries.FirstOrDefault(entry => entry.Kind == FileObjectKind.File);
-            if (original is not null)
-            {
-                var path = Path.Combine(plan.TargetPath, original.RelativePath);
-                Assert.Throws<IOException>(() => File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read));
-            }
-        }
+        fixture.Swap.VerifyRestored(prepared, fixture.Stopped);
+        AssertOriginal(fixture);
         if (plan.Before.Snapshot.Shape != FileObjectKind.Missing)
         {
             File.WriteAllText(Path.Combine(prepared.WorkPath, "before"), "unexpected backup");
-            Assert.Throws<IOException>(() => fixture.Swap.HoldRestored(prepared, fixture.Stopped, false));
+            Assert.Throws<IOException>(() => fixture.Swap.VerifyRestored(prepared, fixture.Stopped));
         }
     }
 

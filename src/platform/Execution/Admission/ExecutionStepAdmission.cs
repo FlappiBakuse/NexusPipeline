@@ -89,7 +89,7 @@ internal static class ExecutionStepAdmission
     }
 
     [SupportedOSPlatform("windows")]
-    internal static IDisposable HoldPredecessors(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    internal static void VerifyPredecessors(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, int ordinal)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -111,7 +111,7 @@ internal static class ExecutionStepAdmission
             RequirePredecessorsInside(connection, transaction, state, state.Latest, ordinal);
             return true;
         }, DatabaseDomain.Runtime | DatabaseDomain.Configuration);
-        return RunBindingEvidence.HoldRestored(instance, database, contracts, state,
+        RunBindingEvidence.VerifyRestored(instance, database, contracts, state,
             state.Total.Steps.Take(ordinal).Select(step => step.StepId));
     }
 

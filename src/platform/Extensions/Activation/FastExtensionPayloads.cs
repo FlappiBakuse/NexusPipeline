@@ -82,8 +82,8 @@ internal static class FastExtensionPayloads
         }
         var parentIdentity = PhysicalObjectIdentity.Read(parent);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        using var held = TreeReadLease.Capture(root, parentIdentity, scanner, default, "fast.extension.hash", out var captured, null);
-        var files = captured.Snapshot.Entries.Where(item => item.Kind == FileObjectKind.File).ToArray();
+        var snapshot = scanner.Capture(root, default);
+        var files = snapshot.Entries.Where(item => item.Kind == FileObjectKind.File).ToArray();
         if (files.Length != members.Count || files.Any(file => !members.TryGetValue(file.RelativePath, out var member) ||
             member.Path != file.RelativePath || member.SizeBytes != file.SizeBytes || member.Sha256 != file.Sha256) ||
             !members.TryGetValue("manifest.json", out var declaration) || declaration.Path != "manifest.json" ||
@@ -93,7 +93,7 @@ internal static class FastExtensionPayloads
         var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(manifestBytes, extension.ExtensionId);
         var contents = files.Select(file => new BlobReference($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!))
             .Distinct().ToArray();
-        var tree = new ArchivedFileTree(captured.Snapshot, captured.Objects, contents);
+        var tree = new ArchivedFileTree(snapshot, PhysicalTreeIdentity.Capture(root, snapshot), contents);
         var evidence = JsonSerializer.SerializeToUtf8Bytes(extension);
         var hash = SHA256.HashData(evidence);
         var revision = (long)(BinaryPrimitives.ReadUInt64LittleEndian(hash) & ((1UL << 52) - 1)) + 1;
@@ -121,8 +121,6 @@ internal sealed class FastExtensionPayload(RuntimeExtensionEvidence evidence, Ex
     internal BlobReference IndexProof => new(index.RelativePath, index.SizeBytes, index.Sha256);
     internal bool Contains(string path) => Evidence.Tree.Snapshot.Entries.Any(file =>
         file.Kind == FileObjectKind.File && file.RelativePath == path);
-
-    internal TreeReadLease Hold() => TreeReadLease.Acquire(Evidence.TargetPath, Evidence.ParentIdentity, Evidence.Tree);
 
     internal bool Enabled(NexusStateDatabase database) => new HostSettingsStore(database).Read().Values.Extensions
         .SingleOrDefault(item => item.ExtensionId == Manifest.ExtensionId)?.Enabled ?? true;

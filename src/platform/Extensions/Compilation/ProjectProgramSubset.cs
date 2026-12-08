@@ -10,7 +10,6 @@ internal sealed class ProjectProgramSubset : IDisposable
 {
     private readonly List<IDisposable> _held = [];
     private readonly Dictionary<string, PhysicalObjectIdentity> _directories = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<TreeReadLease> _trees = [];
     internal IReadOnlyList<string> IncludedPaths { get; private set; } = [];
     internal ArchivedFileTree Archive { get; private set; } = null!;
 
@@ -37,7 +36,7 @@ internal sealed class ProjectProgramSubset : IDisposable
             path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
             if (_directories.ContainsKey(path)) return;
             if (entries.Count >= 4096) throw new IOException("project_resource_subset_limit");
-            _held.Add(StableDirectoryLease.Acquire(path)); var identity = PhysicalObjectIdentity.Read(path); _directories.Add(path, identity);
+            var identity = PhysicalObjectIdentity.Read(path); _directories.Add(path, identity);
             entries.Add(relative, new(relative, FileObjectKind.Directory, 0, null)); identities.Add(relative, new(relative, identity));
         }
         DirectoryEntry("");
@@ -50,15 +49,12 @@ internal sealed class ProjectProgramSubset : IDisposable
             var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root, relative));
             for (var offset = relative.IndexOf('/'); offset >= 0; offset = relative.IndexOf('/', offset + 1))
                 DirectoryEntry(relative[..offset]);
-            var tree = TreeReadLease.Capture(path, _directories[Path.GetDirectoryName(path)!], scanner, cancellation,
-                "project.source.hash", out var captured, null);
-            _held.Add(tree);
-            _trees.Add(tree);
-            if (captured.Snapshot.Shape == FileObjectKind.Missing) throw Changed();
-            var claims = PathResourceClaims.ReadTree(path, captured.Snapshot);
+            var snapshot = scanner.Capture(path, cancellation);
+            if (snapshot.Shape == FileObjectKind.Missing) throw Changed();
+            var claims = PathResourceClaims.ReadTree(path, snapshot);
             foreach (var batch in claims.Chunk(4096)) _held.Add(ProjectReadLease.Acquire(manager, batch, actualRoot));
-            var capturedIdentities = captured.Objects.ToDictionary(item => item.RelativePath, item => item.Identity);
-            foreach (var entry in captured.Snapshot.Entries)
+            var capturedIdentities = PhysicalTreeIdentity.Capture(path, snapshot).ToDictionary(item => item.RelativePath, item => item.Identity);
+            foreach (var entry in snapshot.Entries)
             {
                 var name = ProjectSubsetPolicy.Combine(relative, entry.RelativePath);
                 if (entry.RelativePath.Length == 0) name = relative;
@@ -78,7 +74,6 @@ internal sealed class ProjectProgramSubset : IDisposable
     internal void RequireCurrent()
     {
         foreach (var (path, identity) in _directories) if (PhysicalObjectIdentity.Read(path) != identity) throw Changed();
-        foreach (var tree in _trees) { using var current = tree.Borrow(); }
     }
     public void Dispose() { for (var index = _held.Count - 1; index >= 0; index--) _held[index].Dispose(); _held.Clear(); }
     private static IOException Changed() => new("project_source_changed");

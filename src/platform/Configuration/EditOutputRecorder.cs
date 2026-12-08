@@ -86,14 +86,13 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         var observed = new ConfigurationWriterObservation(instance.InstanceId, journalId, true, WriterState.Stopped);
         var scanner = new FileTreeScanner(SnapshotBudget.Default); var blobs = new RuntimePayloadStore(instance, contracts);
         var swap = new ScriptConfigSwapService(scanner, blobs);
-        using var scene = HoldOutput(prepared, observed, swap, scanner, blobs, recovering, matchesStoppedScene, out var output);
-        if (scene is null) return null;
+        var output = CaptureOutput(prepared, observed, swap, scanner, blobs, recovering, matchesStoppedScene);
+        if (output is null) return null;
         observer?.Reached(ConfigurationOutputBoundary.ContentArchived, journalId);
         var codec = new EditOutputCodec(instance, contracts, blobs);
         var bytes = codec.Encode(prepared, physical.PlanDigest, output, stopReference, database, parent);
         observer?.Reached(ConfigurationOutputBoundary.PlanFrozen, journalId);
         lease.VerifyHeld(instance);
-        scene.RequireNamespace(default);
         var document = binding.Document; var previous = physical.Revision;
         document["revision"] = previous + 1; document["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
         document["receipts"]!.AsArray().Add(new JsonObject { ["receiptId"] = Guid.NewGuid().ToString("D"),
@@ -116,26 +115,21 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         return output.Snapshot;
     }
 
-    private static TreeReadLease? HoldOutput(PreparedConfigurationExchange prepared, ConfigurationWriterObservation observed,
-        ScriptConfigSwapService swap, FileTreeScanner scanner, RuntimePayloadStore blobs, bool recovering, Func<string, bool>? matchesStoppedScene,
-        out ArchivedFileTree output)
+    private static ArchivedFileTree? CaptureOutput(PreparedConfigurationExchange prepared, ConfigurationWriterObservation observed,
+        ScriptConfigSwapService swap, FileTreeScanner scanner, RuntimePayloadStore blobs, bool recovering, Func<string, bool>? matchesStoppedScene)
     {
-        TreeReadLease? scene = null;
         try
         {
             swap.VerifyEditableScene(prepared, observed);
             var plan = prepared.Plan;
-            scene = TreeReadLease.CaptureArchive(plan.TargetPath, plan.ParentIdentity, scanner, blobs, default, out output);
+            var output = scanner.CaptureArchive(plan.TargetPath, blobs, default);
             if (matchesStoppedScene?.Invoke(plan.TargetPath) == false) throw new IOException("configuration_backup_scene_changed");
             if (recovering) ConfigurationOutputEvidence.Require(prepared, output);
-            return scene;
+            return output;
         }
         catch (Exception error) when (recovering && error is IOException or UnauthorizedAccessException or ConfigurationException)
         {
-            scene?.Dispose();
-            output = null!;
             return null;
         }
-        catch { scene?.Dispose(); throw; }
     }
 }

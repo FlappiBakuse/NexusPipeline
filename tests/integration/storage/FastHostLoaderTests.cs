@@ -36,7 +36,6 @@ public sealed class FastHostLoaderTests
             payload.Contains("debug-fixtures/heavy.json")));
         foreach (var payload in payloads.Values)
         {
-            using var held = payload.Hold();
             if (payload.Manifest.Frontend is { } frontend)
             {
                 Assert.True(payload.Contains(frontend.Entry));
@@ -85,7 +84,7 @@ public sealed class FastHostLoaderTests
         var repeated = await adapters.DiscoverAsync("fast-loader", selection with { OperationId = Guid.NewGuid() }, default, null);
         Assert.Equal(discovered.Tasks.Select(item => item.TaskId), repeated.Tasks.Select(item => item.TaskId));
 
-        using var compilation = new ProjectCompilerInstallation(source.Instance, source.Database, contracts, roots,
+        var compilation = new ProjectCompilerInstallation(source.Instance, source.Database, contracts, roots,
             runtime.Activator, "maa-framework");
         Assert.Contains("project", compilation.Manifest.Managed!.Compilers!);
         var preview = await runtime.Activator.Compilers.UseAsync("maa-framework", "project", (compiler, _) =>

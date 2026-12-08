@@ -47,7 +47,6 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         NativeClientBinding? nativeBinding,
         Func<bool>? automationAllowed, Func<bool>? notificationsAllowed)
     {
-        using var paths = DirectoryAttributeScope.Hold(instance);
         _simulation = lease.IsSimulation;
         _state = lease.OpenState();
         Retention = new(database, new(instance, database, contracts, lease, resources, recovery), null);

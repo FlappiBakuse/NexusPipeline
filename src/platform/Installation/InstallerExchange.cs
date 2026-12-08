@@ -60,25 +60,23 @@ internal sealed class InstallerExchange(InstallerPaths paths, string profile)
         var runtime = new InstallerRetainedRuntime(paths).RequireRuntime(original);
         using var lease = InstanceLease.AcquireInstaller(runtime, new(), plan.SetupOwner);
         _ = new InstallerRuntimeAdmission(runtime).Open(lease, workRoot, null);
-        using (InstallationPayload.Open(root, original.ManifestSha256, profile, exclusiveRoot: false)) { }
+        _ = InstallationPayload.Open(root, original.ManifestSha256, profile, exclusiveRoot: false);
         RequireUnused(root);
         var staging = AtomicDirectorySwap.StagingPath(root, Payload);
         try
         {
-            using (var input = InstallationPayload.Open(source, plan.ManifestSha256, profile, exclusiveRoot: true))
+            var input = InstallationPayload.Open(source, plan.ManifestSha256, profile, exclusiveRoot: true);
+            ExclusiveDirectory.Create(staging);
+            foreach (var item in input.Snapshot.Entries.Skip(1))
             {
-                ExclusiveDirectory.Create(staging);
-                foreach (var item in input.Snapshot.Entries.Skip(1))
-                {
-                    var destination = PathGuard.Resolve(staging, item.RelativePath);
-                    if (item.Kind == FileObjectKind.Directory) Directory.CreateDirectory(destination);
-                    else File.Copy(PathGuard.Resolve(input.Root, item.RelativePath), destination);
-                }
+                var destination = PathGuard.Resolve(staging, item.RelativePath);
+                if (item.Kind == FileObjectKind.Directory) Directory.CreateDirectory(destination);
+                else File.Copy(PathGuard.Resolve(input.Root, item.RelativePath), destination);
             }
-            using (InstallationPayload.Open(staging, plan.ManifestSha256, profile, exclusiveRoot: true)) { }
+            _ = InstallationPayload.Open(staging, plan.ManifestSha256, profile, exclusiveRoot: true);
             AtomicDirectorySwap.SwapOwned(root, Payload, ApplicationTree.Roots, () =>
             {
-                using var installed = InstallationPayload.Open(root, plan.ManifestSha256, profile, exclusiveRoot: false);
+                var installed = InstallationPayload.Open(root, plan.ManifestSha256, profile, exclusiveRoot: false);
                 if (installed.Manifest.HostVersion != plan.ProductVersion) throw InstallationIdentityCodec.Invalid();
                 Anchor.PublishUpdate(paths, plan.Original, Target(plan));
                 Write(root, plan with { Published = true });
@@ -126,7 +124,7 @@ internal sealed class InstallerExchange(InstallerPaths paths, string profile)
         if (current != target && current != plan.Original) throw InstallationIdentityCodec.Invalid();
         var expected = plan.Published ? target : plan.Original;
         AtomicDirectorySwap.RecoverOwned(root, Payload, ApplicationTree.Roots, plan.Published);
-        using var restored = InstallationPayload.Open(root, expected.ManifestSha256, profile, exclusiveRoot: false);
+        var restored = InstallationPayload.Open(root, expected.ManifestSha256, profile, exclusiveRoot: false);
         Anchor.PublishUpdate(paths, plan.Published ? plan.Original : target, expected);
         File.Delete(Marker(root));
     }

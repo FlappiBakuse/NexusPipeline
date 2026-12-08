@@ -41,7 +41,7 @@ internal sealed class ScriptSourceService(RuntimeInstance instance, NexusStateDa
 
     internal (long Revision, bool ExclusiveInUserSession) ReadEditorPolicy(string extensionId)
     {
-        using var installed = new ProjectCompilerInstallation(instance, database, contracts, roots, activator, extensionId);
+        var installed = new ProjectCompilerInstallation(instance, database, contracts, roots, activator, extensionId);
         return (installed.Metadata.Revision, installed.Manifest.Specialized?.ExclusiveProgramInUserSession == true);
     }
 
@@ -58,7 +58,7 @@ internal sealed class ScriptSourceService(RuntimeInstance instance, NexusStateDa
         using var use = resources.TryAcquire(operationId, [new("extension:" + extensionId, ResourceClaimMode.Reference),
             new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("script_source_extension_busy");
-        using var installed = new ProjectCompilerInstallation(instance, database, contracts, roots, activator, extensionId);
+        var installed = new ProjectCompilerInstallation(instance, database, contracts, roots, activator, extensionId);
         if (installed.Metadata.Revision != revision) throw new IOException("script_source_extension_changed");
         void Current()
         {
@@ -397,11 +397,11 @@ internal sealed class ScriptProjectService(RuntimeInstance instance, NexusStateD
         var script = new AutomationDefinitionStore(database).Read().Scripts.SingleOrDefault(item => item.Id == scriptId)
             ?? throw new IOException("project_script_missing");
         var extension = script.ExtensionId ?? throw new IOException("project_compiler_declaration_required");
-        using var consumerRoot = Hold(extension); using var consumer = Installation(extension);
+        using var consumerRoot = Hold(extension); var consumer = Installation(extension);
         var use = ProjectCompilationService.RequireConsumer(consumer);
         if (requiredProvider is not null && requiredProvider != use.ExtensionId)
             throw new UnauthorizedAccessException("project_frontend_provider_unbound");
-        using var providerRoot = Hold(use.ExtensionId); using var provider = Installation(use.ExtensionId);
+        using var providerRoot = Hold(use.ExtensionId); var provider = Installation(use.ExtensionId);
         ProjectCompilationService.RequireProvider(provider, use.CompilerId);
         using var source = SelectedProjectSource.ForScript(instance, database, lease, resources, scriptId, script.Revision, extension, requireCaller);
         var choice = new ScriptChoiceStore(instance, database, lease, resources).Read(source, use.ExtensionId);
@@ -473,9 +473,9 @@ internal sealed class ScriptProjectService(RuntimeInstance instance, NexusStateD
         CancellationToken cancellation)
     {
         requireCaller(); cancellation.ThrowIfCancellationRequested(); lease.VerifyHeld(instance);
-        using var consumerRoot = Hold(extensionId); using var consumer = Installation(extensionId);
+        using var consumerRoot = Hold(extensionId); var consumer = Installation(extensionId);
         var use = ProjectCompilationService.RequireConsumer(consumer);
-        using var providerRoot = Hold(use.ExtensionId); using var provider = Installation(use.ExtensionId);
+        using var providerRoot = Hold(use.ExtensionId); var provider = Installation(use.ExtensionId);
         ProjectCompilationService.RequireProvider(provider, use.CompilerId);
         void Live()
         {

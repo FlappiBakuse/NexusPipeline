@@ -18,7 +18,6 @@ internal sealed class HistoryReadScope : IDisposable
     private SqliteConnection? _sql;
     private long? _snapshotVersion;
     private readonly Dictionary<Guid, RecoveryRegistrySnapshot> _snapshots = [];
-    private DirectoryAttributeScope? _paths;
     private InstanceReadScope? _identity;
     private bool _reading;
     private bool _disposed;
@@ -31,7 +30,6 @@ internal sealed class HistoryReadScope : IDisposable
         _reads = DatabaseReadScope.Hold(database.DatabasePath);
         try
         {
-            _paths = DirectoryAttributeScope.Hold(instance);
             _identity = InstanceReadScope.Hold(instance, contracts);
             _current = this;
         }
@@ -114,9 +112,6 @@ internal sealed class HistoryReadScope : IDisposable
     private void Release()
     {
         try { _identity?.Dispose(); }
-        finally
-        {
-            try { _paths?.Dispose(); } finally { _reads.Dispose(); }
-        }
+        finally { _reads.Dispose(); }
     }
 }

@@ -112,6 +112,20 @@ public static class RunTaskPolicy
             throw new ConfigurationException("configuration_run_initial_tasks_unbound");
     }
 
+    public static bool MatchesPreparedRule(RunTaskRule expected, RunTaskRule actual) =>
+        expected.RelativePath == actual.RelativePath && expected.Syntax == actual.Syntax &&
+        SameGrants(expected.Access.Read, actual.Access.Read) && SameGrants(expected.Access.Write, actual.Access.Write) &&
+        expected.Access.Protected.Length == actual.Access.Protected.Length &&
+        expected.Access.Protected.Zip(actual.Access.Protected).All(pair => pair.First.Steps.SequenceEqual(pair.Second.Steps)) &&
+        SameDeclaration(expected.Declaration, actual.Declaration) &&
+        expected.Repetitions.Length == actual.Repetitions.Length && expected.Repetitions.Zip(actual.Repetitions).All(pair =>
+            pair.First.TaskId == pair.Second.TaskId && pair.First.OriginalCount == pair.Second.OriginalCount &&
+            pair.First.InvocationCount == pair.Second.OriginalCount && pair.First.Selector.Steps.SequenceEqual(pair.Second.Selector.Steps));
+
+    private static bool SameGrants(ImmutableArray<ConfigurationAccessGrant> left, ImmutableArray<ConfigurationAccessGrant> right) =>
+        left.Length == right.Length && left.Zip(right).All(pair =>
+            pair.First.Descendants == pair.Second.Descendants && pair.First.Selector.Steps.SequenceEqual(pair.Second.Selector.Steps));
+
     private static bool SameDeclaration(ConfigurationTaskDeclaration left, ConfigurationTaskDeclaration right) =>
         left.AuthorizedIds.SequenceEqual(right.AuthorizedIds) && left.Source.IdPrefix == right.Source.IdPrefix && ((left.Source, right.Source) switch
         {

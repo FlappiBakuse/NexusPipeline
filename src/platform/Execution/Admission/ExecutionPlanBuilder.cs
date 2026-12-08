@@ -21,6 +21,13 @@ public sealed record ExecutionPreparationLimits(int StopTimeoutSeconds, int Drai
 
 public sealed class ExecutionPlanBuilder
 {
+    private static bool MatchesAdapter(ExecutionAdapter current, ExecutionAdapter? recorded) =>
+        recorded is not null && current with { Resources = recorded.Resources, SourceFiles = recorded.SourceFiles,
+            CompiledResources = recorded.CompiledResources } == recorded &&
+        current.Resources.SequenceEqual(recorded.Resources) &&
+        (current.SourceFiles is { } files ? recorded.SourceFiles is { } expected && files.SequenceEqual(expected) : recorded.SourceFiles is null) &&
+        (current.CompiledResources is { } resources ? recorded.CompiledResources is { } names && resources.SequenceEqual(names) : recorded.CompiledResources is null);
+
     private readonly object _owner = new();
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
@@ -277,10 +284,8 @@ public sealed class ExecutionPlanBuilder
                     var adapter = (_adapters ?? throw new IOException("execution_extension_adapter_unavailable")).CaptureForPlan(item.Source, actualRoot,
                         request.Target is ProjectInitializationTarget);
                     var original = wire.Steps.Single(step => step.StepId == item.Source.StepId);
-                    // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Match current adapter discovery against the independently frozen plan.
-                    if (!System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(adapter.Descriptor), System.Text.Json.JsonSerializer.SerializeToElement(original.Adapter)) ||
-                        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Match current adapter discovery against the independently frozen plan.
-                        !System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(adapter.Discovery.Tasks.Select(TaskAdapterProtocol.WriteTask)), System.Text.Json.JsonSerializer.SerializeToElement(original.Tasks)) ||
+                    if (!MatchesAdapter(adapter.Descriptor, original.Adapter) ||
+                        !TaskAdapterProtocol.MatchesTasks(adapter.Discovery.Tasks.Select(TaskAdapterProtocol.WriteTask), original.Tasks) ||
                         adapter.Lock != wire.ExtensionLocks.Single(value => value.ExtensionId == item.Source.Script.ExtensionId) ||
                         adapter.CompilerLocks.Any(compiler => compiler != wire.ExtensionLocks.Single(value => value.ExtensionId == compiler.ExtensionId)))
                         throw new IOException("execution_adapter_source_changed");

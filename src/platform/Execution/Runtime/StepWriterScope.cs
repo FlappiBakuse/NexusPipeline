@@ -51,7 +51,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
         _captureRunId = Guid.Parse(state.Attempt.RunId); _capturePlanDigest = state.Journal.PlanDigest;
         _captureAttemptOrdinal = checked((int)state.Attempt.AttemptOrdinal);
         using var ownerProcess = System.Diagnostics.Process.GetCurrentProcess(); _captureSessionId = ownerProcess.SessionId;
-        using (HoldAdmission(state)) { }
+        VerifyAdmission(state);
         var step = state.Total.Steps.SingleOrDefault(step => step.StepId == stepId) ?? throw new IOException("execution_writer_step_unbound");
         if (step.EngineKind is not ("process" or "extensionWorker") || (step.EngineKind == "extensionWorker") != (_provider is not null))
             throw new IOException("execution_writer_engine_unavailable");
@@ -69,7 +69,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
     public void RequirePrepared()
     {
         using var identity = InstanceReadScope.Hold(_instance, _lease);
-        using var prior = HoldPrepared(Read());
+        VerifyPrepared(Read());
     }
 
     public void RequirePreviousWriter(ConfigurationWriterProcess previous, StoppedConfigurationEditor stopped)
@@ -79,9 +79,9 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
         previous.UseStepEvidence(StepResultCodec.Binding(parent.Latest.Root, job), stopped, (_, _) => true);
     }
 
-    private IDisposable HoldPrepared(AttemptWriterState state)
+    private void VerifyPrepared(AttemptWriterState state)
     {
-        if (_jobName is null) return HoldAdmission(state);
+        if (_jobName is null) { VerifyAdmission(state); return; }
         var step = RequiredStep(state);
         if (state.IsDispatchClosed || state.Latest.Revision != state.Journal.Revision || step.ClosedElapsedMilliseconds is not null ||
             state.Journal.Phase is not (JournalPhase.Prepared or JournalPhase.Applying) ||
@@ -89,7 +89,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             throw new IOException("execution_writer_registration_closed");
         var ordinal = state.Total.Steps.ToList().FindIndex(item => item.StepId == _stepId);
         if (BindingSkipCodec.Processed(state.Latest.Root, state.Total, state.Jobs).Length != ordinal + 1) throw new IOException("execution_writer_job_unbound");
-        return ExecutionStepAdmission.HoldPredecessors(_instance, _database, _contracts, state, ordinal);
+        ExecutionStepAdmission.VerifyPredecessors(_instance, _database, _contracts, state, ordinal);
     }
 
     public void RegisterJob(OwnedWorkerJob job)
@@ -98,7 +98,8 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
     private void RegisterJobCore(OwnedWorkerJob job)
     {
         var state = Read();
-        using (HoldPrepared(state)) RegisterPreparedJob(job, state);
+        VerifyPrepared(state);
+        RegisterPreparedJob(job, state);
         Synchronize();
     }
 
@@ -330,13 +331,13 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             hook.Arguments.ToImmutableArray(), hook.WorkingDirectory), true);
     }
 
-    private IDisposable HoldAdmission(AttemptWriterState state)
+    private void VerifyAdmission(AttemptWriterState state)
     {
         if (state.IsDispatchClosed || state.Latest.Revision != state.Journal.Revision ||
             state.Gate.State != (state.Journal.Phase == JournalPhase.Prepared ? EffectGateState.Unentered : EffectGateState.Entered))
             throw new IOException("execution_writer_registration_closed");
         var ordinal = ExecutionStepAdmission.RequireNext(state.Latest, state.Total, _stepId, _role);
-        return ExecutionStepAdmission.HoldPredecessors(_instance, _database, _contracts, state, ordinal);
+        ExecutionStepAdmission.VerifyPredecessors(_instance, _database, _contracts, state, ordinal);
     }
     private AttemptWriterState Read()
     {

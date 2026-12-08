@@ -105,7 +105,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
 
     private async Task<bool> TickAsync()
     {
-        var observed = DatabaseVersion.Read(_database, null, DatabaseDomain.Runtime | DatabaseDomain.System | DatabaseDomain.Extensions, null);
+        var observed = DatabaseVersion.Read(_database, DatabaseDomain.Runtime | DatabaseDomain.System | DatabaseDomain.Extensions);
         if (_observedMutation == observed && !_hasPending && !_pendingPluginScan && _clock.GetUtcNow() < _nextCheck) return false;
         if (await ApplyPendingAsync(false)) return true;
         var saved = _settings.Read();

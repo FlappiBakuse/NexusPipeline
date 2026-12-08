@@ -20,7 +20,7 @@ internal static class HostPayloadExchange
         HostUpdateRequest request, HostUpdateFeed feed, HostUpdateRelease release, Stream input, CancellationToken cancellation)
     {
         var previous = ManifestDigest(root);
-        using var original = InstallationPayload.Open(root, previous, profile, exclusiveRoot: false);
+        var original = InstallationPayload.Open(root, previous, profile, exclusiveRoot: false);
         if (AutomaticUpdatePolicy.CompareVersions(release.HostVersion, original.Manifest.HostVersion) < 0) throw Invalid();
         using var archive = PayloadArchive.Open(input, new(4096, 1073741824), Invalid, PayloadArchiveKind.Application, cancellation, null);
         var manifest = new UpdateManifestCodec(contracts).Read(archive.ReadManifest(cancellation), release, profile);
@@ -48,8 +48,8 @@ internal static class HostPayloadExchange
         var release = UpdateFeedStore.RequireCurrent(instance, database, contracts, verifier, update.Feed, update.Version);
         if (release.PayloadManifestSha256 != update.Manifest) throw Invalid();
         var staging = Staging(root, update);
-        using (InstallationPayload.Open(root, update.PreviousManifest, verifier.PayloadProfile, exclusiveRoot: false)) { }
-        using (InstallationPayload.Open(staging, update.Manifest, verifier.PayloadProfile, exclusiveRoot: true)) { }
+        _ = InstallationPayload.Open(root, update.PreviousManifest, verifier.PayloadProfile, exclusiveRoot: false);
+        _ = InstallationPayload.Open(staging, update.Manifest, verifier.PayloadProfile, exclusiveRoot: true);
         if (ReadInstallation(root, update) is { } installation && installation.Anchor.Read(root) != installation.Original) throw Invalid();
         foreach (var entry in new[] { ApplicationTree.HostEntry, ApplicationTree.MaintenanceEntry, ApplicationTree.DesktopEntry, ApplicationTree.LauncherEntry })
             ExclusiveProgramAdmission.RequireStopped(PathGuard.Resolve(root, entry), false);

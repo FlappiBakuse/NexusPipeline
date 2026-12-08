@@ -24,8 +24,6 @@ internal static class LocalExplorer
 
     internal static void Open(string root, string target, bool selectFile)
     {
-        using var protectedPath = DirectoryAttributeProtection.AcquireDirectories([selectFile ? Path.GetDirectoryName(target)! : target]);
-        using var scope = DirectoryAttributeScope.Enter(protectedPath);
         using var process = Process.Start(StartInfo(root, target, selectFile));
     }
 }
@@ -63,12 +61,11 @@ internal static class PhysicalPathPolicy
     internal static string NormalizeWithoutLinks(string path)
     {
         var syntax = ReadSyntax(path);
-        // A synchronous publication shares its pinned ancestor facts; mutation boundaries refresh them.
         foreach (var current in syntax.Ancestors)
         {
             try
             {
-                var attributes = DirectoryAttributeScope.TryReadCurrent(current, out var held) ? held : File.GetAttributes(current);
+                var attributes = File.GetAttributes(current);
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("filesystem_reparse_point_rejected");
             }

@@ -9,10 +9,9 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ProjectCompilerInstallation : IDisposable
+internal sealed class ProjectCompilerInstallation
 {
     private readonly ExtensionInstallations _evidence;
-    private readonly IDisposable _held;
     private readonly ExtensionActivator _activator;
     private readonly object _runtime;
     private readonly RuntimeInstance _instance;
@@ -29,18 +28,13 @@ internal sealed class ProjectCompilerInstallation : IDisposable
         Metadata = installed.Metadata;
         if (!Metadata.IsInstalled) throw Invalid();
         _runtime = activator.RequirePublishedRuntime(extensionId);
-        _held = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
-        try
-        {
-            var entry = installed.Tree.Snapshot.Entries.Single(item => item.RelativePath == "manifest.json");
-            if (entry.Sha256 != Metadata.Package.ManifestSha256 || entry.SizeBytes is < 1 or > 262144) throw Invalid();
-            ManifestContent = new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
-            _manifest = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, "manifest.json")));
-            if (_manifest.LongLength != entry.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(_manifest)) != entry.Sha256) throw Invalid();
-            Manifest = ExtensionManifestAdmission.ReadAdmitted(_manifest, extensionId);
-            RequireCurrent();
-        }
-        catch { _held.Dispose(); throw; }
+        var entry = installed.Tree.Snapshot.Entries.Single(item => item.RelativePath == "manifest.json");
+        if (entry.Sha256 != Metadata.Package.ManifestSha256 || entry.SizeBytes is < 1 or > 262144) throw Invalid();
+        ManifestContent = new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
+        _manifest = File.ReadAllBytes(PathGuard.Resolve(installed.TargetPath, "manifest.json"));
+        if (_manifest.LongLength != entry.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(_manifest)) != entry.Sha256) throw Invalid();
+        Manifest = ExtensionManifestAdmission.ReadAdmitted(_manifest, extensionId);
+        RequireCurrent();
     }
 
     internal BlobReference PersistManifest(RuntimePayloadStore blobs, CancellationToken cancellation)
@@ -61,6 +55,5 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     internal void RequireActive()
     { if (!ReferenceEquals(_runtime, _activator.RequirePublishedRuntime(Metadata.ExtensionId))) throw Invalid(); }
 
-    public void Dispose() => _held.Dispose();
     private static IOException Invalid() => new("project_compiler_installation_changed");
 }

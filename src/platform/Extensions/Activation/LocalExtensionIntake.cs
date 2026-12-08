@@ -189,23 +189,20 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
         var parent = PhysicalObjectIdentity.Read(roots.ExtensionPayloadRoot);
         var identity = PhysicalObjectIdentity.Read(path);
         var before = ExtensionInstalledRows.ReadIds(database, installedOnly: true).ToHashSet(StringComparer.Ordinal);
-        using (TreeReadLease.Capture(path, parent, new(SnapshotBudget.Default), stopping, "extension.local.bundle", out _, null))
+        var pointer = PathGuard.Resolve(path, "index.json");
+        var info = new FileInfo(pointer);
+        if (info.Length is < 1 or > StrictJson.MaximumBytes) throw new IOException("extension_bundle_metadata_size_invalid");
+        using var index = StrictJson.Parse(File.ReadAllBytes(pointer));
+        if (index.RootElement.ValueKind != JsonValueKind.Object ||
+            !index.RootElement.TryGetProperty("channel", out var value) || value.ValueKind != JsonValueKind.String)
+            throw new IOException("extension_channel_invalid");
+        var channel = value.GetString() switch
         {
-            var pointer = Path.Combine(path, "index.json");
-            var info = new FileInfo(pointer);
-            if (info.Length is < 1 or > StrictJson.MaximumBytes) throw new IOException("extension_bundle_metadata_size_invalid");
-            using var index = StrictJson.Parse(File.ReadAllBytes(pointer));
-            if (index.RootElement.ValueKind != JsonValueKind.Object ||
-                !index.RootElement.TryGetProperty("channel", out var value) || value.ValueKind != JsonValueKind.String)
-                throw new IOException("extension_channel_invalid");
-            var channel = value.GetString() switch
-            {
-                "stable" => ExtensionStoreChannel.Stable,
-                "develop" => ExtensionStoreChannel.Develop,
-                _ => throw new IOException("extension_channel_invalid")
-            };
-            await installBundle(path, channel).ConfigureAwait(false);
-        }
+            "stable" => ExtensionStoreChannel.Stable,
+            "develop" => ExtensionStoreChannel.Develop,
+            _ => throw new IOException("extension_channel_invalid")
+        };
+        await installBundle(path, channel).ConfigureAwait(false);
         MoveProcessed(path, parent, identity, FileObjectKind.Directory);
         foreach (var id in ExtensionInstalledRows.ReadIds(database, installedOnly: true).Where(id => !before.Contains(id)))
         {
@@ -357,11 +354,8 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
             var fresh = LocalExtensionInput.Read(input.Path, contracts, stopping);
             if (fresh.CandidateId != input.CandidateId) return;
             var sourceParent = PhysicalObjectIdentity.Read(roots.ExtensionPayloadRoot);
-            if (input.Tree is { } tree)
-            {
-                using (TreeReadLease.Acquire(input.Path, sourceParent, tree)) { }
+            if (input.Tree is not null)
                 MoveProcessed(input.Path, sourceParent, input.ObjectIdentity, FileObjectKind.Directory);
-            }
             else
             {
                 using var content = new FileStream(PathGuard.Resolve(roots.ExtensionPayloadRoot, input.Path),

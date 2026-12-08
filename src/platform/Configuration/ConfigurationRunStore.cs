@@ -92,7 +92,7 @@ public sealed class ConfigurationRunStore
         var session = Read(sessionId, subject) ?? throw new ConfigurationException("configuration_run_missing");
         RequirePrepared(session, expectedRevision);
         _ = ReadBound(session);
-        using var evidence = new ConfigurationSceneEvidence(_instance, _database, _contracts).Hold(session.Resources.Select(resource =>
+        new ConfigurationSceneEvidence(_instance, _database, _contracts).Verify(session.Resources.Select(resource =>
             new ConfigurationSceneResource(resource.OperationId, resource.JournalId, JournalKind.ConfigExchange, resource.Address, resource.PlanPath, resource.PlanDigest)).ToArray(), installed: true);
         return _database.Write((connection, transaction) =>
         {

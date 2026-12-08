@@ -24,12 +24,11 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         NexusPipeline.Core.Extensions.ExtensionIdentifiers.Require(extensionId);
         var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
         if (installed?.Metadata.IsInstalled != true) return null;
-        using var held = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
-        var manifest = ReadHeldListing(installed, contracts);
+        var manifest = ReadListing(installed);
         if (manifest.Icon is not { } name) return null;
         var file = installed.Tree.Snapshot.Entries.SingleOrDefault(item => item.RelativePath == name);
         if (file is null || file.SizeBytes is < 1 or > 1048576) throw new IOException("extension_icon_invalid");
-        var bytes = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, name)));
+        var bytes = File.ReadAllBytes(PathGuard.Resolve(installed.TargetPath, name));
         if (bytes.LongLength != file.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(bytes)) != file.Sha256)
             throw new IOException("extension_icon_changed");
         var png = bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
@@ -41,25 +40,11 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         return (bytes, png ? "image/png" : "image/x-icon");
     }
 
-    internal static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadListing(RuntimeExtensionEvidence installed, ContractReader contracts)
-    {
-        var (tree, manifest) = HoldListing(installed, contracts);
-        using (tree) return manifest;
-    }
-
-    internal static (TreeReadLease Tree, NexusPipeline.Extensibility.Protocol.ExtensionManifest Manifest) HoldListing(
-        RuntimeExtensionEvidence installed, ContractReader contracts)
-    {
-        var tree = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
-        try { return (tree, ReadHeldListing(installed, contracts)); }
-        catch { tree.Dispose(); throw; }
-    }
-
-    private static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadHeldListing(RuntimeExtensionEvidence installed, ContractReader contracts)
+    internal static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadListing(RuntimeExtensionEvidence installed)
     {
         var file = installed.Tree.Snapshot.Entries.Single(item => item.RelativePath == "manifest.json");
         if (file.SizeBytes > 262144) throw new IOException("extension_manifest_limit");
-        var bytes = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, "manifest.json")));
+        var bytes = File.ReadAllBytes(PathGuard.Resolve(installed.TargetPath, "manifest.json"));
         if (bytes.LongLength != file.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)
             throw new IOException("extension_manifest_changed");
         return ExtensionManifestAdmission.ReadAdmitted(bytes, installed.Metadata.ExtensionId);
@@ -72,7 +57,6 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
             throw new ArgumentException("extension_id_invalid");
         var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
         if (installed is null || !installed.Metadata.IsInstalled) return null;
-        using var held = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
         var manifestBytes = ReadFile("manifest.json", 256 * 1024) ?? throw new IOException("extension_manifest_missing");
         if (Convert.ToHexStringLower(SHA256.HashData(manifestBytes)) != installed.Metadata.Package.ManifestSha256)
             throw new IOException("extension_manifest_changed");
@@ -102,7 +86,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
             var file = installed.Tree.Snapshot.Entries.SingleOrDefault(item => item.RelativePath == name);
             if (file is null) return null;
             if (file.SizeBytes > limit) throw new IOException("extension_document_limit");
-            var bytes = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, name)));
+            var bytes = File.ReadAllBytes(PathGuard.Resolve(installed.TargetPath, name));
             if (bytes.LongLength != file.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(bytes)) != file.Sha256)
                 throw new IOException("extension_document_changed");
             return bytes;

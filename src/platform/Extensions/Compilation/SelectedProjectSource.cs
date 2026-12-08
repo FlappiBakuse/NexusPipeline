@@ -46,7 +46,6 @@ internal sealed class SelectedProjectSource : IDisposable
     private readonly List<IDisposable> _held = [];
     private readonly HashSet<string> _missing = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SourceResourceArchive> _archives = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, TreeReadLease> _resourceLeases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ProjectProgramSubset> _subsets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PhysicalObjectIdentity> _readOnlyResources = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _inputs = new(StringComparer.OrdinalIgnoreCase);
@@ -212,7 +211,6 @@ internal sealed class SelectedProjectSource : IDisposable
         PhysicalPathPolicy.ValidateRelativePath(relative);
         var path = Resolve(relative);
         var identity = ProjectResourceSubset.DirectoryIdentity(path);
-        _held.Add(HoldPhysical(path));
         _readOnlyResources.Add(path, identity);
         return identity;
     }
@@ -236,32 +234,23 @@ internal sealed class SelectedProjectSource : IDisposable
             var result = new SourceResourceArchive(relative, captured.Archive); _subsets.Add(relative, captured); _archives.Add(relative, result); _held.Add(captured); return result;
         }
         var path = Resolve(relative); var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var before = scanner.CaptureArchive(path, cancellation);
+        var archive = persist ? scanner.CaptureArchive(path, _blobs, cancellation) : CaptureInventory();
+        var before = archive.Snapshot;
+        ArchivedFileTree CaptureInventory()
+        {
+            var snapshot = scanner.Capture(path, cancellation);
+            return ArchivedFileTree.FromSnapshot(snapshot, PhysicalTreeIdentity.Capture(path, snapshot));
+        }
         if (before.Shape == FileObjectKind.Missing || _archives.Values.Sum(item => item.Archive.Snapshot.Entries.Sum(entry => entry.SizeBytes)) + before.Entries.Sum(item => item.SizeBytes) > 1_073_741_824) throw Limit();
         var claims = PathResourceClaims.ReadTree(path, before); var held = new List<IDisposable>();
         try
         {
             foreach (var batch in claims.Chunk(4096))
                 held.Add(ProjectReadLease.Acquire(_manager, batch, _actualRoot));
-            var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!);
-            ArchivedFileTree archive;
-            TreeReadLease tree;
-            if (persist)
-            {
-                tree = TreeReadLease.CaptureArchive(path, parent, scanner, _blobs, cancellation, out archive);
-            }
-            else
-            {
-                archive = ArchivedFileTree.FromSnapshot(before, PhysicalTreeIdentity.Capture(path, before));
-                tree = TreeReadLease.Acquire(path, parent, archive);
-            }
-            held.Add(tree);
-            if (archive.Snapshot.Shape != before.Shape || !archive.Snapshot.Entries.SequenceEqual(before.Entries) ||
-                !PathResourceClaims.ReadTree(path, archive.Snapshot).SequenceEqual(claims)) throw Changed();
             if (persist)
                 foreach (var content in archive.Contents) { cancellation.ThrowIfCancellationRequested(); held.Add(_blobs.OpenVerified(content)); }
             var result = new SourceResourceArchive(relative, archive);
-            _resourceLeases.Add(relative, tree); _archives.Add(relative, result); _held.AddRange(held);
+            _archives.Add(relative, result); _held.AddRange(held);
             return result;
         }
         catch { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); throw; }
@@ -294,7 +283,8 @@ internal sealed class SelectedProjectSource : IDisposable
         foreach (var resource in _archives.Values)
         {
             if (_subsets.TryGetValue(resource.Path, out var subset)) { subset.RequireCurrent(); continue; }
-            using var current = _resourceLeases[resource.Path].Borrow();
+            var path = Resolve(resource.Path);
+            if (PhysicalObjectIdentity.Read(path) != resource.Archive.OriginalIdentity) throw Changed();
         }
         foreach (var (path, identity) in _readOnlyResources)
             if (ProjectResourceSubset.DirectoryIdentity(PhysicalPathPolicy.NormalizeWithoutLinks(path)) != identity) throw Changed();

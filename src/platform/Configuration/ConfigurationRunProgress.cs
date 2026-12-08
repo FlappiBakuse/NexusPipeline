@@ -81,8 +81,11 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDat
                 if (sealedOutput && !ConfigurationJournalBinding.HasSealedOutput(physical))
                     throw new IOException("configuration_run_output_not_sealed");
                 var raw = workspace.Plan.Candidate;
-                using var backup = sealedOutput ? null : swap.HoldWritableWorkspace(workspace, false);
-                using var scene = sealedOutput ? null : TreeReadLease.CaptureArchive(frozen.Plan.TargetPath, frozen.Plan.ParentIdentity, scanner, blobs, default, out raw);
+                if (!sealedOutput)
+                {
+                    swap.VerifyWritableWorkspace(workspace, allowMissingOriginal: false);
+                    raw = scanner.CaptureArchive(frozen.Plan.TargetPath, blobs, default);
+                }
                 ConfigurationOutputEvidence.Require(workspace, raw);
                 var normalized = new ConfigurationContentValidation(blobs).RequireTransformed(resource.OperationId, resource.Address,
                     frozen.State.Source.Revision, frozen.Plan.EditPolicy!, raw.Snapshot,

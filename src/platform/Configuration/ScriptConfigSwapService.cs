@@ -12,10 +12,8 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
 {
     public PreparedConfigurationExchange Prepare(FrozenConfigurationExchange plan, ConfigurationWriterObservation writers, CancellationToken cancellationToken)
     {
-        using var parentLease = StableDirectoryLease.Acquire(Path.GetDirectoryName(plan.TargetPath)!);
         VerifyWriters(plan, writers);
         VerifyParent(plan);
-        VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
         var work = WorkPath(plan);
         ExclusiveDirectory.Create(work);
         var identity = PhysicalObjectIdentity.Read(work);
@@ -27,52 +25,45 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
 
     public void PreserveOriginal(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
     {
-        using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers);
         var plan = prepared.Plan;
         var backup = Path.Combine(prepared.WorkPath, "before");
-        if (Matches(backup, plan.Before.Snapshot, plan.Before.OriginalObjects) && IsMissing(plan.TargetPath)) return;
-        VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
+        if (IsMissing(plan.TargetPath) && MatchesRoot(backup, plan.Before.Snapshot.Shape, plan.Before.OriginalIdentity)) return;
+        VerifyOriginal(plan, scanner);
         RequireMissing(backup);
         if (plan.Before.Snapshot.Shape == FileObjectKind.Missing) return;
         MoveConfiguration(plan, plan.TargetPath, backup, plan.Before.Snapshot.Shape);
-        VerifyTree(backup, plan.Before.Snapshot, plan.Before.OriginalObjects);
     }
 
     public void InstallCandidate(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
     {
-        using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers);
         var plan = prepared.Plan;
         var candidate = Path.Combine(prepared.WorkPath, "candidate");
-        VerifyTree(Path.Combine(prepared.WorkPath, "before"), plan.Before.Snapshot, plan.Before.OriginalObjects);
-        if (Matches(plan.TargetPath, plan.Candidate.Snapshot, prepared.CandidateObjects) && IsMissing(candidate)) return;
+        RequireRoot(Path.Combine(prepared.WorkPath, "before"), plan.Before.Snapshot.Shape, plan.Before.OriginalIdentity);
+        if (IsMissing(candidate) && MatchesRoot(plan.TargetPath, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared))) return;
         RequireMissing(plan.TargetPath);
-        VerifyTree(candidate, plan.Candidate.Snapshot, prepared.CandidateObjects);
+        RequireRoot(candidate, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared));
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
         MoveConfiguration(plan, candidate, plan.TargetPath, plan.Candidate.Snapshot.Shape);
-        VerifyTree(plan.TargetPath, plan.Candidate.Snapshot, prepared.CandidateObjects);
     }
 
     public void RetireCandidate(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
     {
-        using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers, restoring: true);
         var plan = prepared.Plan;
         var spent = Path.Combine(prepared.WorkPath, "spent");
-        if (MatchesRestored(prepared)) return;
-        if (IsMissing(plan.TargetPath) && (Matches(spent, plan.Candidate.Snapshot, prepared.CandidateObjects) ||
-            Matches(Path.Combine(prepared.WorkPath, "candidate"), plan.Candidate.Snapshot, prepared.CandidateObjects))) return;
-        VerifyTree(plan.TargetPath, plan.Candidate.Snapshot, prepared.CandidateObjects);
+        if (IsMissing(plan.TargetPath) && (MatchesRoot(spent, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared)) ||
+            MatchesRoot(Path.Combine(prepared.WorkPath, "candidate"), plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared)))) return;
+        if (!MatchesRoot(plan.TargetPath, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared)) && MatchesRestored(prepared)) return;
+        RequireRoot(plan.TargetPath, plan.Candidate.Snapshot.Shape, CandidateIdentity(prepared));
         RequireMissing(spent);
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
         MoveConfiguration(plan, plan.TargetPath, spent, plan.Candidate.Snapshot.Shape);
-        VerifyTree(spent, plan.Candidate.Snapshot, prepared.CandidateObjects);
     }
 
     public void RestoreOriginal(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
     {
-        using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers, restoring: true);
         var plan = prepared.Plan;
         var backup = Path.Combine(prepared.WorkPath, "before");
@@ -82,64 +73,48 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
         if (!IsMissing(staged))
         {
             RequireMissing(backup);
-            using (HoldOriginalContent(staged, prepared.WorkIdentity, plan.Before.Snapshot, out _)) { }
+            if (!SameTree(scanner.Capture(staged, default), plan.Before.Snapshot)) throw new IOException("configuration_backup_contents_changed");
             MoveConfiguration(plan, staged, plan.TargetPath, plan.Before.Snapshot.Shape);
             return;
         }
-        VerifyTree(backup, plan.Before.Snapshot, plan.Before.OriginalObjects);
+        RequireRoot(backup, plan.Before.Snapshot.Shape, plan.Before.OriginalIdentity);
         if (plan.Before.Snapshot.Shape == FileObjectKind.Missing) return;
         MoveConfiguration(plan, backup, plan.TargetPath, plan.Before.Snapshot.Shape);
-        VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
     }
 
-    public void VerifyRestored(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
-    {
-        using var held = HoldRestored(prepared, writers, false);
-    }
+    public void VerifyRestored(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers) =>
+        VerifyRestored(prepared, writers, workspaceCleaned: false);
 
-    internal TreeReadLease HoldRestored(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers, bool workspaceCleaned)
+    internal void VerifyRestored(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers, bool workspaceCleaned)
     {
-        using var pathLease = workspaceCleaned ? null : StableDirectoryLease.Acquire(prepared.WorkPath);
         var plan = prepared.Plan;
         VerifyWriters(plan, writers);
+        VerifyParent(plan);
         if (!workspaceCleaned) VerifyWorkspace(prepared);
-        var target = HoldOriginalContent(plan.TargetPath, plan.ParentIdentity, plan.Before.Snapshot, out _);
-        try
+        if (!SameTree(scanner.Capture(plan.TargetPath, default), plan.Before.Snapshot))
+            throw new IOException("configuration_backup_contents_changed");
+        if (workspaceCleaned) RequireMissing(prepared.WorkPath);
+        else
         {
-            if (workspaceCleaned) RequireMissing(prepared.WorkPath);
-            else
-            {
-                RequireMissing(Path.Combine(prepared.WorkPath, "before"));
-                RequireMissing(RestorePath(prepared));
-            }
-            return target;
+            RequireMissing(Path.Combine(prepared.WorkPath, "before"));
+            RequireMissing(RestorePath(prepared));
         }
-        catch { target.Dispose(); throw; }
     }
 
     internal void VerifyEditableScene(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
     {
         VerifyWriters(prepared.Plan, writers);
-        using var held = HoldWritableWorkspace(prepared, allowMissingOriginal: true);
+        VerifyWritableWorkspace(prepared, allowMissingOriginal: true);
     }
 
-    internal IDisposable HoldWritableWorkspace(PreparedConfigurationExchange prepared, bool allowMissingOriginal)
+    internal void VerifyWritableWorkspace(PreparedConfigurationExchange prepared, bool allowMissingOriginal)
     {
-        var path = StableDirectoryLease.Acquire(prepared.WorkPath);
-        try
-        {
-            VerifyWorkspace(prepared);
-            var backup = Path.Combine(prepared.WorkPath, "before");
-            var beforeTree = allowMissingOriginal && IsMissing(backup) ? new ArchivedFileTree(new(FileObjectKind.Missing, []), [], []) : prepared.Plan.Before;
-            var before = TreeReadLease.Acquire(backup, prepared.WorkIdentity, beforeTree);
-            try
-            {
-                RequireMissing(Path.Combine(prepared.WorkPath, "candidate")); RequireMissing(Path.Combine(prepared.WorkPath, "spent"));
-                return new WritableWorkspaceLease(path, before);
-            }
-            catch { before.Dispose(); throw; }
-        }
-        catch { path.Dispose(); throw; }
+        VerifyWorkspace(prepared);
+        var backup = Path.Combine(prepared.WorkPath, "before");
+        if (!allowMissingOriginal || !IsMissing(backup))
+            RequireRoot(backup, prepared.Plan.Before.Snapshot.Shape, prepared.Plan.Before.OriginalIdentity);
+        RequireMissing(Path.Combine(prepared.WorkPath, "candidate"));
+        RequireMissing(Path.Combine(prepared.WorkPath, "spent"));
     }
 
     public bool CanRestore(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
@@ -148,21 +123,17 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
     internal string? InspectRestoration(PreparedConfigurationExchange prepared,
         ConfigurationWriterObservation writers, bool hasTrustedCopy)
     {
-        using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers, restoring: true);
         return InspectScene(prepared, hasTrustedCopy);
     }
 
     internal void PrepareRestoration(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers, Action<string>? copyBackup)
     {
-        using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers, restoring: true);
-        if (InspectScene(prepared, copyBackup is not null) is { } failure) throw new IOException(failure);
         if (copyBackup is null || prepared.Plan.Before.Snapshot.Shape == FileObjectKind.Missing || MatchesRestored(prepared) ||
             !IsMissing(Path.Combine(prepared.WorkPath, "before"))) return;
         var staged = RestorePath(prepared);
         if (IsMissing(staged)) copyBackup(staged);
-        using var held = HoldOriginalContent(staged, prepared.WorkIdentity, prepared.Plan.Before.Snapshot, out _);
     }
 
     private string? InspectScene(PreparedConfigurationExchange prepared, bool hasTrustedCopy)
@@ -172,13 +143,12 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
         var backup = Path.Combine(prepared.WorkPath, "before");
         var candidate = Path.Combine(prepared.WorkPath, "candidate");
         var spent = Path.Combine(prepared.WorkPath, "spent");
-        using var held = TreeReadLease.Capture(plan.TargetPath, plan.ParentIdentity, scanner, CancellationToken.None,
-            "configuration.scene.hash", out var target, null);
+        var target = scanner.Capture(plan.TargetPath, default);
         var backupMissing = IsMissing(backup);
         var stageMissing = IsMissing(RestorePath(prepared));
-        var restored = backupMissing && stageMissing && SameTree(target.Snapshot, plan.Before.Snapshot);
-        var targetCandidate = SameTree(target.Snapshot, plan.Candidate.Snapshot) && target.Objects.SequenceEqual(prepared.CandidateObjects);
-        if (!restored && !targetCandidate && target.Snapshot.Shape != FileObjectKind.Missing) return unverified;
+        var restored = backupMissing && stageMissing && SameTree(target, plan.Before.Snapshot);
+        var targetCandidate = SameTree(target, plan.Candidate.Snapshot) && MatchesRoot(plan.TargetPath, target.Shape, CandidateIdentity(prepared));
+        if (!restored && !targetCandidate && target.Shape != FileObjectKind.Missing) return unverified;
         if (!backupMissing && !Matches(backup, plan.Before.Snapshot, plan.Before.OriginalObjects)) return unverified;
         var candidateReady = Matches(candidate, plan.Candidate.Snapshot, prepared.CandidateObjects);
         var candidateSpent = Matches(spent, plan.Candidate.Snapshot, prepared.CandidateObjects);
@@ -188,7 +158,7 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
         if (!stageMissing)
         {
             if (!backupMissing || !hasTrustedCopy || plan.Before.Snapshot.Shape == FileObjectKind.Missing) return unverified;
-            using var staged = HoldOriginalContent(RestorePath(prepared), prepared.WorkIdentity, plan.Before.Snapshot, out _);
+            if (!SameTree(scanner.Capture(RestorePath(prepared), default), plan.Before.Snapshot)) return unverified;
         }
         return plan.Before.Snapshot.Shape != FileObjectKind.Missing && backupMissing && !restored && !hasTrustedCopy ?
             "configuration_original_lost" : null;
@@ -209,14 +179,6 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
     {
         if (!IsMissing(Path.Combine(prepared.WorkPath, "before")) || !IsMissing(RestorePath(prepared))) return false;
         return SameTree(scanner.Capture(prepared.Plan.TargetPath, default), prepared.Plan.Before.Snapshot);
-    }
-
-    private TreeReadLease HoldOriginalContent(string path, PhysicalObjectIdentity parent, FileTreeSnapshot expected, out TreeReadLease.CapturedTree actual)
-    {
-        var held = TreeReadLease.Capture(path, parent, scanner, default, "configuration.scene.hash", out actual, null);
-        if (SameTree(actual.Snapshot, expected)) return held;
-        held.Dispose();
-        throw new IOException("configuration_backup_contents_changed");
     }
 
     private static string RestorePath(PreparedConfigurationExchange prepared) => PathGuard.Resolve(prepared.WorkPath, "restore");
@@ -252,16 +214,34 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
             throw new IOException("configuration_parent_identity_changed");
     }
 
-    private void VerifyTree(string path, FileTreeSnapshot expected, IReadOnlyList<PhysicalTreeObject> identities)
+    internal static void VerifyOriginal(FrozenConfigurationExchange plan, FileTreeScanner scanner)
     {
-        if (!Matches(path, expected, identities)) throw new IOException("configuration_tree_or_identity_changed");
+        VerifyParent(plan);
+        var actual = scanner.Capture(plan.TargetPath, default);
+        if (!SameTree(actual, plan.Before.Snapshot) ||
+            !PhysicalTreeIdentity.Capture(plan.TargetPath, actual).SequenceEqual(plan.Before.OriginalObjects))
+            throw new IOException("configuration_tree_or_identity_changed");
     }
 
     private bool Matches(string path, FileTreeSnapshot expected, IReadOnlyList<PhysicalTreeObject> identities)
     {
-        using var held = TreeReadLease.Capture(path, PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), scanner,
-            CancellationToken.None, "configuration.scene.hash", out var actual, null);
-        return SameTree(actual.Snapshot, expected) && actual.Objects.SequenceEqual(identities);
+        var actual = scanner.Capture(path, default);
+        return SameTree(actual, expected) && PhysicalTreeIdentity.Capture(path, actual).SequenceEqual(identities);
+    }
+
+    private static PhysicalObjectIdentity? CandidateIdentity(PreparedConfigurationExchange prepared) =>
+        prepared.CandidateObjects.SingleOrDefault(item => item.RelativePath.Length == 0)?.Identity;
+
+    private static void RequireRoot(string path, FileObjectKind kind, PhysicalObjectIdentity? identity)
+    {
+        if (!MatchesRoot(path, kind, identity)) throw new IOException("configuration_tree_or_identity_changed");
+    }
+
+    private static bool MatchesRoot(string path, FileObjectKind kind, PhysicalObjectIdentity? identity)
+    {
+        if (IsMissing(path)) return kind == FileObjectKind.Missing;
+        return kind != FileObjectKind.Missing && Directory.Exists(path) == (kind == FileObjectKind.Directory) &&
+            PhysicalObjectIdentity.Read(path) == identity;
     }
 
     private static bool SameTree(FileTreeSnapshot actual, FileTreeSnapshot expected) =>
@@ -286,9 +266,4 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayl
 
     private static string WorkPath(FrozenConfigurationExchange plan) => PhysicalPathPolicy.NormalizeWithoutLinks(
         Path.Combine(Path.GetDirectoryName(plan.TargetPath)!, ".nexus-" + plan.JournalId.ToString("D")));
-
-    private sealed class WritableWorkspaceLease(IDisposable path, IDisposable before) : IDisposable
-    {
-        public void Dispose() { before.Dispose(); path.Dispose(); }
-    }
 }

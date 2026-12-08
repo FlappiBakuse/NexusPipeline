@@ -51,8 +51,8 @@ internal static class ExecutionLaunchInputs
             throw new IOException("execution_launch_source_unbound");
         if (kind == "native")
         {
-            // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Bind the launch command to its independently recorded source.
-            if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(launch.Source), JsonSerializer.SerializeToElement(launch.Command)))
+            if (launch.Source with { RuntimeFiles = launch.Command.RuntimeFiles } != launch.Command ||
+                !launch.Source.RuntimeFiles.SequenceEqual(launch.Command.RuntimeFiles))
                 throw new IOException("execution_launch_command_unbound");
         }
         else if (launch.Command.Path != CommandPath(kind) || !Path.GetExtension(source).Equals(".com", StringComparison.OrdinalIgnoreCase) && launch.Source.RuntimeFiles.Count != 0)

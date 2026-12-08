@@ -78,7 +78,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         RequireCurrent();
         var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId)
             ?? throw Invalid();
-        var policy = ExtensionDetailsReader.ReadListing(installed, _contracts).Specialized?.InstancePolicy;
+        var policy = ExtensionDetailsReader.ReadListing(installed).Specialized?.InstancePolicy;
         if (policy?.GamePathResource is null || policy.GamePathSelector is not { } selector) return default;
         var resource = Resources.SingleOrDefault(item => item.ResourceId == policy.GamePathResource);
         var (_, script) = ReadDefinitions();
@@ -153,7 +153,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             if (!installed.Metadata.IsInstalled || installed.Metadata.Revision != selection.ExpectedInstalledRevision ||
                 IsDraft && installed.Metadata.Package.Kind != ExtensionPackageKind.DataSpecialized ||
                 installed.Metadata.Package.Kind is not (ExtensionPackageKind.DataSpecialized or ExtensionPackageKind.ManagedCode)) throw Invalid();
-            Automation.SpecializedScriptPolicy.Require(script, ExtensionDetailsReader.ReadListing(installed, contracts));
+            Automation.SpecializedScriptPolicy.Require(script, ExtensionDetailsReader.ReadListing(installed));
             _installed = installed.Metadata;
             var configurations = new List<ConfigurationRevision>();
             var inputs = ImmutableArray.CreateBuilder<TaskDefinitionsResource>();

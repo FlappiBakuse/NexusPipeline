@@ -48,7 +48,7 @@ public sealed class RunCompletionService
         _ = _runs.ReadBound(session);
         _ = ConfigurationCompletionBinding.Read(_instance, _database, _contracts, session.ParentJournalId);
         var owner = new SnapshotCompletionOwner(_instance, _database, _contracts, _lease);
-        using var scene = owner.HoldRestored(session);
+        owner.VerifyRestored(session);
         try
         {
             if (!session.IsWriterAdmissionClosed)

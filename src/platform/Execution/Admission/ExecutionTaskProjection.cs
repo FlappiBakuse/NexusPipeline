@@ -96,11 +96,8 @@ internal static class ExecutionTaskProjection
     {
         var expected = Rules(total, step, source, blobs, contracts);
         if (expected.IsEmpty) return;
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Match provider rules against the independently frozen selection rules.
-        if (expected.Length != actual.Length || expected.Where((rule, index) => !JsonElement.DeepEquals(
-            JsonSerializer.SerializeToElement(rule with { SelectedIds = actual[index].SelectedIds }),
-            JsonSerializer.SerializeToElement(actual[index] with { Repetitions = actual[index].Repetitions.Select(item =>
-                item with { InvocationCount = item.OriginalCount }).ToImmutableArray() }))).Any()) throw Invalid();
+        if (expected.Length != actual.Length || !expected.Zip(actual).All(pair => RunTaskPolicy.MatchesPreparedRule(pair.First, pair.Second)))
+            throw Invalid();
     }
 
     private static IOException Invalid() => new("execution_task_projection_unbound");

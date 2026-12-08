@@ -56,9 +56,9 @@ internal sealed class ProjectCompilationService
         RequireNonPreviewSelection(selection);
         using var parsed = StrictJson.Parse(BoundedJson.Serialize(selection, null, 65536));
         var choice = parsed.RootElement.Clone();
-        using var root = Hold(extensionId); using var consumer = Installation(extensionId);
+        using var root = Hold(extensionId); var consumer = Installation(extensionId);
         var use = RequireConsumer(consumer);
-        using var providerRoot = Hold(use.ExtensionId); using var provider = Installation(use.ExtensionId);
+        using var providerRoot = Hold(use.ExtensionId); var provider = Installation(use.ExtensionId);
         RequireProvider(provider, use.CompilerId);
         void Live()
         {
@@ -89,9 +89,9 @@ internal sealed class ProjectCompilationService
             DraftBindingOwner.Resolve(definitions, bindingId, draft.Owner);
         var script = definitions.Scripts.SingleOrDefault(item => item.Id == binding.ScriptId) ?? throw new IOException("project_script_missing");
         var extension = script.ExtensionId ?? throw new IOException("project_compiler_declaration_required");
-        using var root = Hold(extension); using var consumer = Installation(extension); var use = RequireConsumer(consumer);
+        using var root = Hold(extension); var consumer = Installation(extension); var use = RequireConsumer(consumer);
         if (requiredProvider is not null && use.ExtensionId != requiredProvider) throw new UnauthorizedAccessException("project_frontend_provider_unbound");
-        using var providerRoot = Hold(use.ExtensionId); using var provider = Installation(use.ExtensionId); RequireProvider(provider, use.CompilerId);
+        using var providerRoot = Hold(use.ExtensionId); var provider = Installation(use.ExtensionId); RequireProvider(provider, use.CompilerId);
         using var selected = new SelectedProjectSource(_instance, _database, _lease, _resources, binding.Id, binding.Revision, extension, requireCaller, draft: draft?.Owner, actualRoot: null);
         if (draft is not null)
         {
@@ -216,10 +216,10 @@ internal sealed class ProjectCompilationService
         if (selection.ValueKind != JsonValueKind.Object) throw new IOException("project_selection_invalid");
         using var parsed = StrictJson.Parse(BoundedJson.Serialize(selection, null, 65536)); var chosen = parsed.RootElement.Clone();
         using var root = Hold(extensionId);
-        using var consumer = Installation(extensionId);
+        var consumer = Installation(extensionId);
         var use = RequireConsumer(consumer);
         using var providerRoot = Hold(use.ExtensionId);
-        using var provider = Installation(use.ExtensionId);
+        var provider = Installation(use.ExtensionId);
         RequireProvider(provider, use.CompilerId);
         // The caller guard re-reads capabilities and the client session from storage, and the compiler calls it
         // once per source operation, so it is validated per bounded interval instead of per call.
@@ -435,7 +435,7 @@ internal sealed class ProjectCompilationService
     private ProjectCompilerInstallation Installation(string extensionId) => new(_instance, _database, _contracts, _roots, _activator, extensionId);
     private string ProviderId(string consumerId)
     {
-        using var root = Hold(consumerId); using var consumer = Installation(consumerId);
+        using var root = Hold(consumerId); var consumer = Installation(consumerId);
         return RequireConsumer(consumer).ExtensionId;
     }
     internal static (string ExtensionId, string CompilerId) RequireConsumer(ProjectCompilerInstallation consumer)

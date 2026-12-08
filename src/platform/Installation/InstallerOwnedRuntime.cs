@@ -24,7 +24,7 @@ internal sealed class InstallerOwnedRuntime(InstallerPaths paths, string profile
         using var native = InstallationAnchor.OpenNative(paths, destination.Root, identity.ProductVersion, identity.ProductVersion, writable: false);
         foreach (var name in new[] { ApplicationTree.HostEntry, ApplicationTree.LauncherEntry, ApplicationTree.MaintenanceEntry, ApplicationTree.DesktopEntry })
             ExclusiveProgramAdmission.RequireStopped(Path.Combine(destination.Root, name), false);
-        using var payload = InstallationPayload.Open(destination.Root, identity.ManifestSha256, profile, false);
+        var payload = InstallationPayload.Open(destination.Root, identity.ManifestSha256, profile, false);
         if (payload.RootIdentity != identity.RootIdentity) throw InstallationIdentityCodec.Invalid();
         var runtime = new InstallerRetainedRuntime(paths).RequireRuntime(identity);
         using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), setup);

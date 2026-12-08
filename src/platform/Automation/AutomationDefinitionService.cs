@@ -31,7 +31,7 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
         using var lease = Acquire(operation, claims);
         if (store.ReadRevision() != reorder.ExpectedCatalogRevision)
             return store.Lookup(operation) ?? throw new AutomationConflictException();
-        using var listings = SpecializedScriptPolicy.Capture(instance, database, contracts, payloadRoots, extensions);
+        var listings = SpecializedScriptPolicy.Capture(instance, database, contracts, payloadRoots, extensions);
         return store.CommitReorder(operation, reorder, acceptedAt, listings, requireWrite);
     }
 
@@ -59,7 +59,7 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
             .Append(new("automation:definitions", ResourceClaimMode.Mutation));
         if (ids is not null) claims = claims.Concat(drafts!.Claims(ids, operation.SubjectId));
         using var lease = Acquire(operation, claims.Distinct().ToArray());
-        using var listings = SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, changes.Scripts);
+        SpecializedScriptPolicy.RequireAll(instance, database, contracts, payloadRoots, changes.Scripts);
         return ids is null ? store.Commit(operation, changes, acceptedAt) : store.CommitDrafts(operation, changes, acceptedAt, ids, drafts!);
     }
 

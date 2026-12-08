@@ -189,11 +189,9 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             throw new IOException("extension_release_trust_unprovisioned");
         var evidence = installed.Open(_roots.ExtensionPayloadRoot);
         var manifest = new ExtensionManifestAdmission(_contracts).ReadCurrent(installed.ManifestBytes, evidence.Metadata.ExtensionId);
-        var held = TreeReadLease.Acquire(evidence.TargetPath, evidence.ParentIdentity, evidence.Tree);
         var source = new InstalledActivation(_instance, _database, _lease, reservation, root, evidence, manifest,
-            installed.ManifestBytes, held, installed.Archive, cancellation);
-        try { return await reservation.PrepareCandidateAsync(source).ConfigureAwait(false); }
-        catch { await source.DisposeAsync().ConfigureAwait(false); throw; }
+            installed.ManifestBytes, installed.Archive, cancellation);
+        return await reservation.PrepareCandidateAsync(source).ConfigureAwait(false);
     }
 
     public async Task<ExtensionRuntimeState> ReconcileAsync(ExtensionRuntimeSelection selection, CancellationToken cancellation)
@@ -225,9 +223,8 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
                 if (_development.TryGetValue(id, out var payload))
                 {
                     var source = new InstalledActivation(_instance, _database, _lease, reservation, root, payload.Evidence,
-                        payload.Manifest, payload.ReadManifest(), payload.Hold(), payload.IndexProof, cancellation,
+                        payload.Manifest, payload.ReadManifest(), payload.IndexProof, cancellation,
                         () => payload.Enabled(_database), payload.ReadProviderInputs);
-                    await using (source)
                     await using (var activation = await reservation.PrepareCandidateAsync(source).ConfigureAwait(false))
                         activation.Publish();
                 }

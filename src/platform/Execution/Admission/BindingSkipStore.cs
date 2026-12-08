@@ -22,7 +22,7 @@ internal sealed class BindingSkipStore(RuntimeInstance instance, NexusStateDatab
         var processed = BindingSkipCodec.Processed(state.Latest.Root, state.Total, state.Jobs);
         var step = state.Total.Steps.Skip(processed.Length).FirstOrDefault();
         if (step?.StepId != stepId) throw Invalid();
-        using var predecessors = ExecutionStepAdmission.HoldPredecessors(instance, database, contracts, state, processed.Length);
+        ExecutionStepAdmission.VerifyPredecessors(instance, database, contracts, state, processed.Length);
         var now = DateTimeOffset.UtcNow;
         var day = ExecutionBindingSuccesses.Day(now);
         var count = step.BindingId is null ? 0 : ExecutionBindingSuccesses.CountInWindow(database, Guid.Parse(step.BindingId), day, now);

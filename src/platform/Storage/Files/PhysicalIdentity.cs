@@ -16,15 +16,9 @@ public sealed record PhysicalObjectIdentity(string VolumeSerial, string FileId)
     }
 
     internal static SafeFileHandle OpenRead(string requestedPath, FileShare share)
-        => OpenRead(requestedPath, share, access: 0x80);
-
-    internal static FileStream OpenContentRead(string requestedPath)
-        => new(OpenRead(requestedPath, FileShare.Read, access: 0x80000000), FileAccess.Read, bufferSize: 1);
-
-    private static SafeFileHandle OpenRead(string requestedPath, FileShare share, uint access)
     {
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(requestedPath);
-        var handle = CreateFile(PhysicalPathPolicy.NativePath(path), access, (uint)share, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        var handle = CreateFile(PhysicalPathPolicy.NativePath(path), 0x80, (uint)share, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
         var error = new Win32Exception(Marshal.GetLastWin32Error());
         handle.Dispose();

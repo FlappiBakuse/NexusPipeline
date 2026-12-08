@@ -9,6 +9,35 @@ namespace NexusPipeline.Platform.Extensions;
 
 internal static class TaskAdapterProtocol
 {
+    internal static bool MatchesTasks(IEnumerable<TaskDefinitionsTask> current, IReadOnlyList<TaskDefinitionsTask> recorded)
+    {
+        var tasks = current.ToArray();
+        return tasks.Length == recorded.Count && tasks.Zip(recorded).All(pair => MatchesTask(pair.First, pair.Second));
+    }
+
+    private static bool MatchesTask(TaskDefinitionsTask current, TaskDefinitionsTask recorded) =>
+        current with { Dependencies = recorded.Dependencies, Projection = recorded.Projection,
+            RetryPrerequisites = recorded.RetryPrerequisites, NativeResumeScope = recorded.NativeResumeScope,
+            TitleLocales = recorded.TitleLocales } == recorded &&
+        current.Dependencies.SequenceEqual(recorded.Dependencies) &&
+        SameOptional(current.RetryPrerequisites, recorded.RetryPrerequisites) &&
+        SameOptional(current.NativeResumeScope, recorded.NativeResumeScope) &&
+        MatchesProjection(current.Projection, recorded.Projection) &&
+        (current.TitleLocales is { } locales ? recorded.TitleLocales is { } titles && locales.Count == titles.Count &&
+            locales.All(item => titles.TryGetValue(item.Key, out var title) && JsonElement.DeepEquals(item.Value, title)) : recorded.TitleLocales is null);
+
+    private static bool MatchesProjection(TaskDefinitionsTaskProjection? current, TaskDefinitionsTaskProjection? recorded) =>
+        current is null ? recorded is null : recorded is not null &&
+        current.ResourceId == recorded.ResourceId && current.RelativePath == recorded.RelativePath &&
+        SameSelector(current.Selector, recorded.Selector) && SameSelector(current.RepetitionSelector, recorded.RepetitionSelector);
+
+    private static bool SameOptional(IReadOnlyList<string>? current, IReadOnlyList<string>? recorded) =>
+        current is null ? recorded is null : recorded is not null && current.SequenceEqual(recorded);
+
+    internal static bool SameSelector(IReadOnlyList<JsonElement>? current, IReadOnlyList<JsonElement>? recorded) =>
+        current is null ? recorded is null : recorded is not null && current.Count == recorded.Count &&
+        current.Zip(recorded).All(pair => JsonElement.DeepEquals(pair.First, pair.Second));
+
     internal static AdapterTask ReadTask(TaskDefinitionsTask task) => new(task.TaskId, task.Title, task.IsSelected,
         task.IsEnabled, task.Dependencies.ToImmutableArray(), task.RetrySafety == "safe", task.WorkflowRole switch
         {

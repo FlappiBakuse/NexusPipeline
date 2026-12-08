@@ -44,13 +44,13 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
         {
             var intent = ReadDataHandoff(root, native, finishing: false);
             _data.RequireStopped(intent, native);
-            using var original = InstallationPayload.Open(root, InstallationIdentityCodec.Unseal(intent.Installation, root).ManifestSha256, profile, false);
+            var original = InstallationPayload.Open(root, InstallationIdentityCodec.Unseal(intent.Installation, root).ManifestSha256, profile, false);
             InstallerRuntimeRemoval.Verify(intent, false);
             return (InstallerRuntimeGate.Name(root), true);
         }
         var identity = ReadHandoff(root, native);
         RequireStopped(identity.ApplicationRoot);
-        using var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile, false);
+        var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile, false);
         var instance = Runtime(identity);
         using var lease = InstanceLease.AcquireInstaller(instance, new ContractReader(), native);
         return (InstallerRuntimeGate.Name(root), false);
@@ -63,14 +63,14 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
         if (_data.Exists)
         {
             var saved = ReadDataHandoff(root, native, finishing: false);
-            using var original = InstallationPayload.Open(root, InstallationIdentityCodec.Unseal(saved.Installation, root).ManifestSha256, profile, false);
+            var original = InstallationPayload.Open(root, InstallationIdentityCodec.Unseal(saved.Installation, root).ManifestSha256, profile, false);
             _data.Claim(saved, transactionId, native);
             InstallerRuntimeRemoval.Remove(saved);
             return;
         }
         var identity = ReadHandoff(root, native);
         RequireStopped(root);
-        using var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile, false);
+        var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile, false);
         var instance = Runtime(identity);
         using var lease = InstanceLease.AcquireInstaller(instance, new ContractReader(), native);
         var ready = new InstallerRuntimeAdmission(instance).Open(lease, workRoot, null);
@@ -120,7 +120,7 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
         var identity = ReadHandoff(root, native);
         InstallerRuntimeGate.RequireHeld(root);
         RequireStopped(identity.ApplicationRoot);
-        using var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile, false);
+        var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile, false);
         var instance = Runtime(identity);
         using var lease = InstanceLease.AcquireInstaller(instance, new ContractReader(), native);
         if (identity.State == "active")

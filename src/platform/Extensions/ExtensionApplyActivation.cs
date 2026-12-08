@@ -89,20 +89,10 @@ internal sealed class ExtensionApplyActivation : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try
-        {
-            if (!_committed)
-            {
-                var cleanup = _scope.DisposeAsync().AsTask(); Observe(cleanup);
-                try { await Task.WhenAll(cleanup, _callback).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
-                finally { _inventory.CandidateEnded(); }
-            }
-        }
-        finally
-        {
-            var release = _source.DisposeAsync().AsTask(); Observe(release);
-            await release.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-        }
+        if (_committed) return;
+        var cleanup = _scope.DisposeAsync().AsTask(); Observe(cleanup);
+        try { await Task.WhenAll(cleanup, _callback).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        finally { _inventory.CandidateEnded(); }
     }
 
     private static void Observe(Task task) => _ = task.ContinueWith(static failure => { _ = failure.Exception; },

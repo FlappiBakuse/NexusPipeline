@@ -8,9 +8,8 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Installation;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstallationPayload : IDisposable
+internal sealed class InstallationPayload
 {
-    private readonly TreeReadLease _held;
     internal string Root { get; }
     internal string ManifestSha256 { get; }
     internal ApplicationManifest Manifest { get; }
@@ -19,8 +18,8 @@ internal sealed class InstallationPayload : IDisposable
     internal IReadOnlyList<PhysicalTreeObject> Objects { get; }
 
     private InstallationPayload(string root, string digest, ApplicationManifest manifest, PhysicalObjectIdentity identity,
-        FileTreeSnapshot snapshot, IReadOnlyList<PhysicalTreeObject> objects, TreeReadLease held)
-    { Root = root; ManifestSha256 = digest; Manifest = manifest; RootIdentity = identity; Snapshot = snapshot; Objects = objects; _held = held; }
+        FileTreeSnapshot snapshot, IReadOnlyList<PhysicalTreeObject> objects)
+    { Root = root; ManifestSha256 = digest; Manifest = manifest; RootIdentity = identity; Snapshot = snapshot; Objects = objects; }
 
     internal static InstallationPayload Open(string applicationRoot, string expectedManifestSha256, string profile, bool exclusiveRoot)
     {
@@ -37,24 +36,16 @@ internal sealed class InstallationPayload : IDisposable
         var snapshot = exclusiveRoot ? scanner.Capture(root, default) : ApplicationTree.Capture(scanner, root, default);
         var objects = PhysicalTreeIdentity.Capture(root, snapshot);
         PhysicalTreeIdentity.RequireSingleLinks(root, snapshot);
-        var held = TreeReadLease.AcquireApplication(root, PhysicalObjectIdentity.Read(Path.GetDirectoryName(root)!), snapshot, objects, exclusiveRoot);
-        try
-        {
-            ApplicationManifest.RequireSnapshot(snapshot, manifest, bytes.LongLength, expectedManifestSha256, allowMissing: false);
-            using var host = File.OpenRead(Path.Combine(root, ApplicationTree.HostEntry));
-            UpdateBuildProfile.RequireBundle(host, "NexusPipeline.Host.dll", profile);
-            using var window = File.OpenRead(Path.Combine(root, ApplicationTree.MaintenanceEntry));
-            var hostSha256 = manifest.Files.Single(file => file.RelativePath == ApplicationTree.HostEntry).Sha256;
-            UpdateBuildProfile.RequireWindow(window, profile, hostSha256);
-            using var launcher = File.OpenRead(Path.Combine(root, ApplicationTree.LauncherEntry));
-            UpdateBuildProfile.RequireBundle(launcher, "NexusPipeline.Launcher.dll", profile);
-            return new(root, expectedManifestSha256, manifest, objects.Single(item => item.RelativePath.Length == 0).Identity,
-                snapshot, Array.AsReadOnly(objects.ToArray()), held);
-        }
-        catch { held.Dispose(); throw; }
+        ApplicationTree.Validate(snapshot, complete: true);
+        ApplicationManifest.RequireSnapshot(snapshot, manifest, bytes.LongLength, expectedManifestSha256, allowMissing: false);
+        using var host = File.OpenRead(Path.Combine(root, ApplicationTree.HostEntry));
+        UpdateBuildProfile.RequireBundle(host, "NexusPipeline.Host.dll", profile);
+        using var window = File.OpenRead(Path.Combine(root, ApplicationTree.MaintenanceEntry));
+        var hostSha256 = manifest.Files.Single(file => file.RelativePath == ApplicationTree.HostEntry).Sha256;
+        UpdateBuildProfile.RequireWindow(window, profile, hostSha256);
+        using var launcher = File.OpenRead(Path.Combine(root, ApplicationTree.LauncherEntry));
+        UpdateBuildProfile.RequireBundle(launcher, "NexusPipeline.Launcher.dll", profile);
+        return new(root, expectedManifestSha256, manifest, objects.Single(item => item.RelativePath.Length == 0).Identity,
+            snapshot, Array.AsReadOnly(objects.ToArray()));
     }
-
-    internal IDisposable Borrow() => _held.Borrow();
-
-    public void Dispose() => _held.Dispose();
 }

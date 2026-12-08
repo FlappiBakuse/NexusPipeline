@@ -57,7 +57,7 @@ public sealed class InstalledPortFactory
     }
 
     internal ExtensionActivationContext Create(InstalledActivation source, ExtensionScope scope,
-        TreeReadLease.TreeBorrow files, out InstalledExtensionConsumption consumption)
+        out InstalledExtensionConsumption consumption)
     {
         _lease.VerifyHeld(_instance); _lease.RequireExtensionActivator(_activator, _resources);
         source.RequirePortOwner(_instance, _database, _lease, scope);
@@ -84,7 +84,7 @@ public sealed class InstalledPortFactory
             notifications is null || _lease.IsSimulation ? unavailable : new InstalledNotificationPort(consumption, notifications),
             previews is null ? unavailable : new InstalledMediaPort(source, consumption, previews),
             screenshots is null ? unavailable : new InstalledScreenshotPort(consumption, screenshots),
-            source.CaptureAssets(scope, consumption, files),
+            source.CaptureAssets(scope, consumption),
             new ExtensionOutputDirectories(_instance, source, scope, consumption),
             new InstalledDocumentPort(_database, _resources, consumption, manifest.ExtensionId,
                 manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true),

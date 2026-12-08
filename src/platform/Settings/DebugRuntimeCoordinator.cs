@@ -99,7 +99,6 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             Restore(state);
             return Off(!state.DisableOnRestore);
         }
-        if (state is not null) VerifyInventory(state, Real);
         if (intent is not null && intent.OperationId == state?.Intent.OperationId) { Cancel(intent); intent = null; }
 
         if (state is not null && (!enabled || intent?.TargetProfile == DebugProfile.Off))
@@ -127,12 +126,10 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         {
             Checkpoint();
             using var read = OpenDatabase(_layout.Database);
-            VerifyDatabase(read);
             using var configuration = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
             var config = configuration.Read(true);
             if (!config.DebugEnabled || config.Diagnostics.Count != 0 || config.Automation is not { } automation)
                 throw new IOException("debug_source_configuration_invalid");
-            SecretFieldStore.VerifyFiles(instance, read);
             var summary = new DebugBackupSummary(DateTimeOffset.UtcNow, automation.Catalog.Users.Length, automation.Scripts.Length,
                 automation.Catalog.Bindings.Length, (long)DatabaseConnections.Scalar(read, "SELECT count(*) FROM history_runs;"));
             state = Archive(Save(new(intent, DebugStoragePhase.Archiving, summary, Inventory(instance.RuntimeRoot))));
@@ -152,8 +149,6 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             VerifyInventory(state, stage);
             Directory.Move(stage, Real);
         }
-        VerifyInventory(state, Real);
-        VerifyArchive();
         return Save(state with { Phase = DebugStoragePhase.Publishing });
     }
 
@@ -188,7 +183,6 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         if (!state.RestoreVerified)
         {
             VerifyInventory(state, Real);
-            VerifyArchive();
             ResetWorkspace();
             WindowsSecretDirectory.Initialize(instance);
             Copy(state.Sources, Real, instance.RuntimeRoot);
@@ -203,7 +197,6 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             VerifyRestored(state.DisableOnRestore);
             state = Save(state with { RestoreVerified = true });
         }
-        else VerifyRestored(state.DisableOnRestore);
         DeleteTree(Real);
         File.Delete(IntentFile);
         File.Delete(StateFile);
@@ -238,8 +231,6 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
     {
         DatabaseInspector.VerifyIdentity(connection, instance.InstanceId, null);
         DatabaseSchema.VerifyCatalog(connection, null);
-        if (!Equals(DatabaseConnections.Scalar(connection, "PRAGMA quick_check(1);"), "ok"))
-            throw new IOException("debug_database_integrity_failed");
     }
 
     private static SqliteConnection OpenDatabase(string path)

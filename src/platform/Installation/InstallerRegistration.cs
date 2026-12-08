@@ -90,14 +90,14 @@ internal sealed class InstallerRegistration(InstallerPaths paths, string profile
             var current = Anchor.Read(root);
             if (transactionId == Guid.Empty || current is not { State: "active" } || current.Worker.Sha256 != worker)
                 throw InstallationIdentityCodec.Invalid();
-            using var ready = InstallationPayload.Open(root, current.ManifestSha256, profile, exclusiveRoot: false);
+            var ready = InstallationPayload.Open(root, current.ManifestSha256, profile, exclusiveRoot: false);
             using var native = InstallationAnchor.OpenNative(paths, root, current.ProductVersion, current.ProductVersion, writable: false);
             return current;
         }
 
         var plan = RequireCurrent(root, transactionId);
         if (plan.Worker != worker) throw InstallationIdentityCodec.Invalid();
-        using var payload = InstallationPayload.Open(root, plan.Manifest, profile, exclusiveRoot: false);
+        var payload = InstallationPayload.Open(root, plan.Manifest, profile, exclusiveRoot: false);
         using var registration = InstallationAnchor.OpenNative(paths, root, payload.Manifest.HostVersion, payload.Manifest.HostVersion, writable: false);
         paths.RequireShortcuts(root);
         var retained = new InstallerRetainedRuntime(paths);

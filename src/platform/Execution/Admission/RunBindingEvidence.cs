@@ -107,7 +107,7 @@ internal sealed class RunBindingEvidence
             var current = AttemptWriterState.Read(instance, database, contracts, journalId);
             var ordinal = ExecutionStepAdmission.RequireNext(new OperationStateStore(instance, contracts).Read(journalId), bound.Total, stepId,
                 bound.Total.Steps.Single(step => step.StepId == stepId).Hooks?.Any(hook => hook.Role == "preHook") == true ? "preHook" : "process");
-            using var predecessors = ExecutionStepAdmission.HoldPredecessors(instance, database, contracts, current, ordinal);
+            ExecutionStepAdmission.VerifyPredecessors(instance, database, contracts, current, ordinal);
         }
         var expected = ExecutionInvocationCodec.CurrentPlans(new OperationStateStore(instance, contracts).Read(journalId).Root, bound.Plan, stepId).ToHashSet();
         if (!expected.SetEquals(references) || journal.Phase is not (JournalPhase.Prepared or JournalPhase.Applying))
@@ -128,13 +128,13 @@ internal sealed class RunBindingEvidence
         return ExecutionInvocationCodec.Ordinal(new OperationStateStore(instance, contracts).Read(journalId).Root, stepId);
     }
 
-    internal static IDisposable HoldRestored(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    internal static void VerifyRestored(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, IEnumerable<string> selectedSteps)
     {
         var selected = selectedSteps.ToHashSet(StringComparer.Ordinal);
         var references = ExecutionInvocationCodec.Plans(state.Latest.Root, state.Total, state.Attempt)
             .Where(item => selected.Contains(item.StepId)).Select(item => (item.StepId, Reference: AttemptPlanCodec.Reference(item.Plan)));
-        return new ConfigurationSceneEvidence(instance, database, contracts).HoldRestored(state.Journal.JournalId, references,
+        new ConfigurationSceneEvidence(instance, database, contracts).VerifyRestored(state.Journal.JournalId, references,
             (stepId, reference) => ExecutionInvocationCodec.PlanOrdinal(state.Latest.Root, state.Total, state.Attempt, stepId, reference));
     }
 }

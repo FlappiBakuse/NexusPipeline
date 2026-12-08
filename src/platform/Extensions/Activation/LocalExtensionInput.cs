@@ -23,21 +23,21 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
     {
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(selected);
         if (!Directory.Exists(path)) return ReadZip(path, contracts, cancellation);
-        var parent = PhysicalObjectIdentity.Read(System.IO.Path.GetDirectoryName(path)!);
-        using var held = TreeReadLease.Capture(path, parent, new(Budget), cancellation, "extension.local.hash", out var captured, null);
-        if (captured.Snapshot.Shape != FileObjectKind.Directory) throw Invalid();
-        var files = captured.Snapshot.Entries.Where(entry => entry.Kind == FileObjectKind.File).ToArray();
+        var snapshot = new FileTreeScanner(Budget).Capture(path, cancellation);
+        var objects = PhysicalTreeIdentity.Capture(path, snapshot);
+        if (snapshot.Shape != FileObjectKind.Directory) throw Invalid();
+        var files = snapshot.Entries.Where(entry => entry.Kind == FileObjectKind.File).ToArray();
         var manifestEntry = files.SingleOrDefault(entry => entry.RelativePath == "manifest.json") ?? throw Invalid();
         if (manifestEntry.SizeBytes > 262144 || files.Length > ExtensionPackageArchive.MaximumFiles) throw Invalid();
-        var bytes = File.ReadAllBytes(System.IO.Path.Combine(path, "manifest.json"));
+        var bytes = File.ReadAllBytes(PathGuard.Resolve(path, "manifest.json"));
         if (Digest(bytes) != manifestEntry.Sha256) throw Invalid();
         var manifest = ReadManifest(contracts, bytes);
         var entry = Describe(manifest, 0, "", manifestEntry.Sha256!);
         VerifiedExtensionPackage.RequireManifest(entry, manifest, bytes,
             files.Select(file => new PayloadArchiveFile(file.RelativePath, file.SizeBytes, file.Sha256!, 0)).ToImmutableArray());
-        var tree = new ArchivedFileTree(captured.Snapshot, captured.Objects, files.Select(file =>
+        var tree = new ArchivedFileTree(snapshot, objects, files.Select(file =>
             new BlobReference($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!)).Distinct().ToArray());
-        var identity = Digest(JsonSerializer.SerializeToUtf8Bytes(new { path, captured.Snapshot, captured.Objects }));
+        var identity = Digest(JsonSerializer.SerializeToUtf8Bytes(new { path, snapshot, objects }));
         return new(path, identity, manifest, entry, tree, null, tree.OriginalIdentity!);
     }
 
@@ -73,7 +73,6 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
     internal LocalArchiveDraft MakeArchive(RuntimeInstance instance, CancellationToken cancellation)
     {
         var tree = Tree ?? throw Invalid();
-        using var hold = TreeReadLease.Acquire(Path, PhysicalObjectIdentity.Read(System.IO.Path.GetDirectoryName(Path)!), tree);
         var staging = PhysicalPathPolicy.NormalizeWithoutLinks(new RuntimeLayout(instance).Downloads);
         Directory.CreateDirectory(staging);
         using var stagingLease = StableDirectoryLease.Acquire(staging);
@@ -84,6 +83,7 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
             using (var output = new FileStream(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read))
             {
                 owned = PhysicalObjectIdentity.Read(output.SafeFileHandle);
+                var buffer = new byte[65536];
                 using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
                     foreach (var member in tree.Snapshot.Entries.Where(member => member.RelativePath.Length != 0))
                     {
@@ -92,9 +92,20 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
                         var entry = zip.CreateEntry(member.RelativePath + (directory ? "/" : ""), CompressionLevel.NoCompression);
                         entry.LastWriteTime = new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
                         if (directory) continue;
-                        using var source = File.OpenRead(System.IO.Path.Combine(Path, member.RelativePath));
+                        using var source = File.OpenRead(PathGuard.Resolve(Path, member.RelativePath));
+                        if (source.Length != member.SizeBytes) throw Invalid();
                         using var destination = entry.Open();
-                        source.CopyTo(destination);
+                        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                        long count = 0;
+                        while (source.Read(buffer) is var read && read != 0)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            count += read;
+                            hash.AppendData(buffer, 0, read);
+                            destination.Write(buffer, 0, read);
+                        }
+                        if (count != member.SizeBytes || Convert.ToHexStringLower(hash.GetHashAndReset()) != member.Sha256)
+                            throw Invalid();
                     }
             }
             var result = OpenDraft(name, owned);

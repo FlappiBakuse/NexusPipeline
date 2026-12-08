@@ -45,7 +45,6 @@ internal static class DebugExtensionFixtures
         foreach (var (id, payload) in development)
         {
             if (!MayActivate(id) || !payload.Contains("debug-fixtures/" + fixture)) continue;
-            using var held = payload.Hold();
             LoadFixture(database, id, Path.Combine(payload.Evidence.TargetPath, "debug-fixtures"), profile);
         }
 #endif

@@ -89,7 +89,6 @@ internal static class ExecutionHistoryInventory
     internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, RegisteredJournal expected)
     {
         using var timing = StartupProfile.Measure("inventory.execution-history");
-        using var paths = DirectoryAttributeScope.Hold(instance);
         using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, null);
         AttemptPlanReadScope.SelectParent(instance, contracts, expected.JournalId);
         var state = AttemptWriterState.Read(instance, database, contracts, expected.JournalId);
