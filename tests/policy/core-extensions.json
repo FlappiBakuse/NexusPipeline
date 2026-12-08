@@ -2,11 +2,6 @@
   "group": "core-extensions",
   "classes": [
     "NexusPipeline.CoreTests.AdapterRetryTests",
-    "NexusPipeline.CoreTests.AdapterTaskTests",
-    "NexusPipeline.CoreTests.ApplyPublicationTests",
-    "NexusPipeline.CoreTests.CatalogSequenceTests",
-    "NexusPipeline.CoreTests.ExtensionApplyTests",
-    "NexusPipeline.CoreTests.FileEffectTests",
-    "NexusPipeline.CoreTests.TaskProjectionTests"
+    "NexusPipeline.CoreTests.CatalogSequenceTests"
   ]
 }

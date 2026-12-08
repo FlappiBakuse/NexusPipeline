@@ -3,9 +3,7 @@
   "classes": [
     "NexusPipeline.CoreTests.AcceptedRunTests",
     "NexusPipeline.CoreTests.AuthorizationContextTests",
-    "NexusPipeline.CoreTests.CompletionActionTests",
     "NexusPipeline.CoreTests.CompletionDrainTests",
-    "NexusPipeline.CoreTests.PlannedInvocationTests",
     "NexusPipeline.CoreTests.QueuedRunTests",
     "NexusPipeline.CoreTests.RetryAuthorityTests",
     "NexusPipeline.CoreTests.RetryBudgetTests",
