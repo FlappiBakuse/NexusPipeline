@@ -13,13 +13,12 @@ from build_product import build_environment, build_product, capture_build
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from desktop_bundle import bundle_desktop, require_no_links
-from dotnet_bundle import verify_publish
+from dotnet_bundle import pe_subsystem, verify_execution_level, verify_publish
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
 from git_source import clean_commit, git_identity
 from pathlib import Path
 from sdk_locks import lock_arguments
 from source_snapshot import digest, external_directory, ordinary_path, source_files, write_json
-from verify_manifests import pe_subsystem, verify_execution_level
 from web_build import reuse_web
 
 
@@ -244,7 +243,7 @@ def publish_component(root, build_root, output, profile, build, source, frozen, 
                           runtime='win-x64', selfContained=False,
                           singleFile=True, nativeExtraction=True, readyToRun=ready, restoreLocks=lock_files,
                           sdkSha256=sdk_hash, boundImageSha256=image_hash,
-                          tools={name: hash_file(root / 'tooling' / name) for name in ('product_publish.py', 'dotnet_bundle.py', 'verify_manifests.py')})
+                          tools={name: hash_file(root / 'tooling' / name) for name in ('product_publish.py', 'dotnet_bundle.py')})
     if component.get('conservativeReasons'):
         publish_inputs['sourceSnapshotHash'] = source['sourceSnapshotHash']
     signature = digest(json.dumps(publish_inputs, sort_keys=True).encode())

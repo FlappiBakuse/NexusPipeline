@@ -31,41 +31,38 @@ def assemble_product(workspace, output, bundle_root, replace_application):
         raise ValueError('Publication execution level differs from its profile and purpose')
     sources, verified = collect_inputs(workspace, published)
     initial, initial_receipt = collect_initial(bundle_root, published['profile']) if bundle_root is not None else ({}, None)
-    if published['profile'] == 'test' and published['acceptance']:
-        expected = [verified[name] for name in sorted(verified)]
-    else:
-        expected = [dict(path=name, sizeBytes=path.stat().st_size, sha256=hash_file(path))
-                    for name, path in sorted(sources.items())]
+    expected = [verified[name] for name in sorted(verified)]
     ownership = output / 'assembly.json'
     application = output
     previous = dict(files=[])
     if output.exists() and any(output.iterdir()):
         if not ownership.is_file():
             raise ValueError('Existing assembly has no matching ownership receipt')
-        else:
-            previous = json.loads(ownership.read_bytes())
-            if (previous.get('format') != 'nexus.product.assembly' or previous.get('version') != 1 or
-                    previous.get('publicationWorkspace') != str(workspace) or owned_inventory(application, previous['files']) != previous['files']):
-                raise ValueError('Existing application has changed or unowned files')
-            if previous['files'] != expected and not replace_application:
-                raise ValueError('Preserve existing acceptance data before replacing the application')
+        previous = json.loads(ownership.read_bytes())
+        if (previous.get('format') != 'nexus.product.assembly' or previous.get('version') != 1 or
+                previous.get('publicationWorkspace') != str(workspace) or owned_inventory(application, previous['files']) != previous['files']):
+            raise ValueError('Existing application has changed or unowned files')
+        if previous['files'] != expected and not replace_application:
+            raise ValueError('Preserve existing acceptance data before replacing the application')
     application.mkdir(parents=True, exist_ok=True)
     record = dict(format='nexus.product.assembly', version=1, status='ASSEMBLY_INCOMPLETE',
         profile=published['profile'], acceptance=published['acceptance'], executionLevel=execution_level,
         source=published['source'], publicationWorkspace=str(workspace),
         publishReceipt=pointer, initialExtensions=initial_receipt, toolSha256=hash_file(Path(__file__)),
         scope='Host, GUI launcher, maintenance runtime, desktop shell and declared default bundle. Runtime acceptance is separate.')
-    known_files = expected + previous['files']
-    known = {(item['path'], item['sizeBytes'], item['sha256']) for item in known_files}
     try:
         copy_application(application, sources, expected, previous['files'])
         if not (application / 'runtime/instance.json').exists():
             copy_initial(application, initial)
-        record['status'] = 'PASS_APPLICATION_ASSEMBLED'
-    finally:
-        record['files'] = [item for item in owned_inventory(application, known_files)
+    except BaseException:
+        records = expected + previous['files']
+        known = {(item['path'], item['sizeBytes'], item['sha256']) for item in records}
+        record['files'] = [item for item in owned_inventory(application, records)
                            if (item['path'], item['sizeBytes'], item['sha256']) in known]
         write_json(ownership, record)
+        raise
+    record.update(status='PASS_APPLICATION_ASSEMBLED', files=expected)
+    write_json(ownership, record)
     return dict(status='PASS_APPLICATION_ASSEMBLED', application=str(application), receipt=str(ownership))
 
 
