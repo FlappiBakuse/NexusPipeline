@@ -9,6 +9,7 @@ from uuid import uuid4
 import json
 import os
 import re
+import shutil
 from desktop_bundle import require_no_links, safe_name
 from pathlib import Path
 from product_publish import desktop_execution_level, inventory
