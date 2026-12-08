@@ -39,17 +39,6 @@ internal static class ExtensionCatalogRows
         return row.GetString(12);
     }
 
-    internal static void RequireAcceptanceOperation(SqliteConnection connection, SqliteTransaction transaction,
-        ExtensionCatalogSaved expected, string? operation)
-    {
-        if (operation is null) throw Invalid();
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT request_digest,operation_kind,status FROM main.operations WHERE operation_id=$0;", operation);
-        using var row = command.ExecuteReader();
-        if (!row.Read() || row.GetString(0) != RequestDigest(expected) ||
-            row.GetString(1) != "extension.catalog.accept" || row.GetString(2) != "completed") throw Invalid();
-    }
-
     internal static void AcceptInside(SqliteConnection connection, SqliteTransaction transaction,
         ExtensionCatalogSaved candidate, long floor, Guid operationId)
     {

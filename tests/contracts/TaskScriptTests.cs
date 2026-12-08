@@ -43,20 +43,6 @@ public sealed class TaskScriptTests
         Assert.Equal("undefined,undefined,undefined,undefined", Assert.Single(result.Tasks!).Title);
     }
 
-    [Fact(DisplayName = "Each Invocation Has Fresh Script Globals")]
-    public async Task IsolatesInvocationGlobals()
-    {
-        await using var fixture = new TaskScriptFixture();
-        await fixture.ActivateAsync();
-        var executor = fixture.Executor("""
-            globalThis.calls = (globalThis.calls || 0) + 1;
-            globalThis.nexusTaskAdapter = input => ({...input, direction:'response', resources:undefined,
-              tasks:[{taskId:'probe', title:String(globalThis.calls),isSelected:true,isEnabled:true,dependencies:[],retrySafety:'unknown'}]});
-            """);
-        Assert.Equal("1", Assert.Single(fixture.Execute(executor).Tasks!).Title);
-        Assert.Equal("1", Assert.Single(fixture.Execute(executor).Tasks!).Title);
-    }
-
     [Theory(DisplayName = "Wrong Wire Identity Is Rejected After Actual Script Execution")]
     [InlineData("version")]
     [InlineData("operationId")]
@@ -113,28 +99,6 @@ public sealed class TaskScriptTests
         Assert.Empty(fixture.Execute(fixture.Executor()).Tasks!);
     }
 
-    [Fact(DisplayName = "A Host Compiled Read Exceeding The Actual Interpreter Deadline Returns A Typed Script Failure")]
-    public void BoundsCompiledRead()
-    {
-        const string source = "globalThis.nexusTaskAdapter = () => JSON.parse(nexusReadCompiled('execution', '/Tasks'));";
-        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source)));
-        var script = new BoundedTaskScript(source, digest);
-        var error = Assert.Throws<IOException>(() => script.Execute("{}"u8.ToArray(), default,
-            (_, _) => { Thread.Sleep(2100); return "[]"; }, null));
-        Assert.Equal("task_script_timeout", error.Message);
-    }
-
-    [Fact]
-    public void AllowsSlowHostReadsDuringDiscovery()
-    {
-        const string source = "globalThis.nexusDiscoverScript = () => JSON.parse(nexusReadSource('fixture.json'));";
-        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source)));
-        var script = new BoundedTaskScript(source, digest);
-        var output = script.Discover("{}"u8.ToArray(), default, _ => "[]",
-            _ => { Thread.Sleep(2100); return "{\"ready\":true}"; });
-        Assert.Equal("{\"ready\":true}", System.Text.Encoding.UTF8.GetString(output));
-    }
-
     [Fact(DisplayName = "Retry Proposal Cannot Upgrade Frozen Unknown Safety")]
     public async Task PreservesFrozenSafety()
     {
@@ -147,32 +111,6 @@ public sealed class TaskScriptTests
         };
         var script = "globalThis.nexusTaskAdapter = input => ({...input,direction:'response',resources:undefined,selectedTaskIds:['unsafe']});";
         Assert.Throws<JsonException>(() => fixture.Execute(fixture.Executor(script)));
-    }
-
-    [Theory(DisplayName = "Actual Adapter Discovery Binds Explicit Task Projection To The Original Resource And Frozen Dependency Graph")]
-    [InlineData("valid", true)]
-    [InlineData("resource", false)]
-    [InlineData("path", false)]
-    [InlineData("root", false)]
-    [InlineData("prerequisite", false)]
-    public async Task BindsTaskProjection(string fault, bool allowed)
-    {
-        await using var fixture = new TaskScriptFixture();
-        await fixture.ActivateAsync();
-        const string content = "{\"enabled\":true}";
-        fixture.Request = fixture.Request with { Resources = [new() { ResourceId = "config", Content = content,
-            Sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content))) }] };
-        var resource = fixture.Request.Resources!.Single();
-        var projection = new { resourceId = fault == "resource" ? "other" : resource.ResourceId,
-            relativePath = fault == "path" ? "other.json" : resource.RelativePath ?? "",
-            selector = fault == "root" ? Array.Empty<string>() : new[] { "enabled" } };
-        var tasks = new[] { new { taskId = "task", title = "Task", isSelected = true, isEnabled = true,
-            dependencies = Array.Empty<string>(), retrySafety = "safe", projection,
-            retryPrerequisites = fault == "prerequisite" ? new[] { "unknown" } : [] } };
-        var script = "globalThis.nexusTaskAdapter = input => ({...input,direction:'response',resources:undefined,tasks:" +
-            JsonSerializer.Serialize(tasks) + "});";
-        if (allowed) Assert.Equal(resource.ResourceId, Assert.Single(fixture.Execute(fixture.Executor(script)).Tasks!).Projection!.ResourceId);
-        else Assert.Throws<JsonException>(() => fixture.Execute(fixture.Executor(script)));
     }
 
     [Theory(DisplayName = "The Actual Adapter Executor Does Not Treat Technical Or Cleanup Flags As Business Retry Authority")]

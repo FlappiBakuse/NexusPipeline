@@ -19,6 +19,9 @@ public sealed class TaskAdapterExecutor
     private readonly bool _canAdapt;
     private readonly bool _canConfigure;
     private readonly bool _canDiscoverSource;
+    internal ExtensionManifest Manifest { get; }
+    internal string ManifestSha256 { get; }
+    internal string ScriptSha256 { get; }
     internal bool UsesCompilation { get; }
     private readonly AdapterSourcePolicy? _sourcePolicy;
     internal bool ReadsSources => _sourcePolicy is not null;
@@ -31,6 +34,9 @@ public sealed class TaskAdapterExecutor
         if (manifest.Kind is not ("data-specialized" or "managed-code") || manifest.Specialized?.AdapterEntry != adapterEntry)
             throw new JsonException("specialized_entry_identity_mismatch");
         _manifestBytes = manifestBytes.ToArray(); _scriptBytes = Encoding.UTF8.GetBytes(script);
+        Manifest = manifest;
+        ManifestSha256 = Convert.ToHexStringLower(SHA256.HashData(_manifestBytes));
+        ScriptSha256 = scriptSha256;
         _reader = reader; _scope = scope;
         _canAdapt = manifest.Capabilities.Contains("task.adapt", StringComparer.Ordinal);
         _canConfigure = manifest.Capabilities.Contains("configuration.edit", StringComparer.Ordinal);

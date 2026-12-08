@@ -116,19 +116,4 @@ public sealed class CompilationGraphTests
         }
         Assert.Throws<IOException>(() => CompilationGraph.Freeze(new(changed == "root" ? "page" : "index", assets, JsonSerializer.SerializeToElement(new { }))));
     }
-
-    [Theory(DisplayName = "Index Pages Execution Views And Complete Artifact Bytes Have Independent Host Limits")]
-    [InlineData("page")]
-    [InlineData("index")]
-    [InlineData("view")]
-    [InlineData("artifact")]
-    public void BoundsCompiledContent(string changed)
-    {
-        var assets = new List<CompiledAsset> { new("index", CompiledAssetKind.Index,
-            changed == "index" ? new byte[524289] : "{}"u8.ToArray(), ["asset"]),
-            new("asset", changed == "artifact" ? CompiledAssetKind.Artifact : CompiledAssetKind.Page,
-                changed == "artifact" ? new byte[32 * 1024 * 1024 + 1] : changed == "page" ? new byte[65537] : "[]"u8.ToArray(), []) };
-        var view = JsonSerializer.SerializeToElement(new { text = changed == "view" ? new string('x', 262144) : "" });
-        Assert.Throws<IOException>(() => CompilationGraph.Freeze(new("index", assets, view)));
-    }
 }

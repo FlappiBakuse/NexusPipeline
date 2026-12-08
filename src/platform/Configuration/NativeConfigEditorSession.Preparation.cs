@@ -94,8 +94,7 @@ public sealed partial class NativeConfigEditorSession
         using var root = AcquireEditorAdapter(extensionId);
         return activator.RequirePublishedRuntime(extensionId).InvokeAdapterAsync(root, () => { }, (executor, current) =>
         {
-            var original = executor.ReadInputs();
-            var manifest = new ExtensionManifestAdmission(_contracts).ReadCurrent(original.Manifest, extensionId);
+            var manifest = executor.Manifest;
             if ((manifest.Specialized?.EditorForbiddenArguments ?? []).Any(forbidden =>
                 arguments.Any(value => value.Split('=')[0] == forbidden)))
                 throw new ConfigurationException("configuration_editor_automatic_arguments_forbidden");
@@ -107,7 +106,7 @@ public sealed partial class NativeConfigEditorSession
                 !access.Write.Any(grant => Covers(grant.Selector, grant.Descendants)) || access.Protected.Any(value => Covers(value, true)))
                 throw new ConfigurationException("configuration_edit_adapter_field_not_granted");
             current();
-            return ValueTask.FromResult<ConfigurationEditAdapter?>(new(extensionId, HashEditBytes(original.Manifest), HashEditBytes(original.Script),
+            return ValueTask.FromResult<ConfigurationEditAdapter?>(new(extensionId, executor.ManifestSha256, executor.ScriptSha256,
                 resourceId, relativePath, rule.Field, rule.PrepareValue, rule.CommitValue));
         }).GetAwaiter().GetResult();
     }
@@ -131,8 +130,7 @@ public sealed partial class NativeConfigEditorSession
             using var root = AcquireEditorAdapter(rule.ExtensionId);
             activator.RequirePublishedRuntime(rule.ExtensionId).InvokeAdapterAsync(root, () => { }, (executor, current) =>
             {
-                var original = executor.ReadInputs();
-                if (HashEditBytes(original.Manifest) != rule.ManifestSha256 || HashEditBytes(original.Script) != rule.ScriptSha256)
+                if (executor.ManifestSha256 != rule.ManifestSha256 || executor.ScriptSha256 != rule.ScriptSha256)
                     throw new ConfigurationException("configuration_edit_adapter_changed");
                 var request = new TaskAdapter
                 {

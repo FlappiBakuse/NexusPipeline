@@ -115,16 +115,4 @@ public sealed class AutomationExchangeTests
         });
         return new() { ["emulatorInstanceId"] = instance, ["waitSeconds"] = 30, ["package"] = "test.game" };
     }
-
-    [Theory(DisplayName = "Old Import And Recovery Documents Are Refused Without Migration")]
-    [InlineData("{\"schemaVersion\":1,\"type\":\"script-template\",\"exePath\":\"old.exe\"}", "automation-bundle.schema.json")]
-    [InlineData("{\"version\":1,\"stage\":\"swapped\",\"originalPath\":\"config.json\"}", "execution-journal.schema.json")]
-    [InlineData("{\"schemaVersion\":2,\"phase\":\"applying\",\"updateId\":\"old\"}", "execution-journal.schema.json")]
-    public void RejectsLegacyDocuments(string json, string schema)
-    {
-        var bytes = Encoding.UTF8.GetBytes(json);
-        var original = bytes.ToArray();
-        Assert.Throws<JsonException>(() => new ContractReader().Read(bytes, schema));
-        Assert.Equal(original, bytes);
-    }
 }

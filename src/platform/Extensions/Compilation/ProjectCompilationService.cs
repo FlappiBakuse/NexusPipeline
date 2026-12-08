@@ -121,7 +121,7 @@ internal sealed class ProjectCompilationService
             if (readSelection)
             {
                 using var choice = new ProjectChoiceLease(_instance, _database, _lease, _resources, _contracts, binding.Id, binding.Revision, extension);
-                selection = choice.Selection; revision = choice.Proof.Source.ExpectedRevision; choice.RequireCurrent();
+                selection = choice.Selection; revision = choice.Proof.Source.ExpectedRevision; choice.RequireLive();
             }
         }
         selected.RequireCurrent(); consumer.RequireCurrent(); provider.RequireCurrent(); requireCaller();
@@ -249,7 +249,7 @@ internal sealed class ProjectCompilationService
             void Current()
             {
                 // Publication must observe revocation even inside the source-read validation interval.
-                Live(); requireCaller(); consumer.RequireCurrent(); provider.RequireCurrent(); configurations.RequireCurrent(); choice?.RequireCurrent();
+                Live(); requireCaller(); consumer.RequireCurrent(); provider.RequireCurrent(); configurations.RequireCurrent(); choice?.RequireLive();
             }
             try
             {

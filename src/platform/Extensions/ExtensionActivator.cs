@@ -164,9 +164,6 @@ public sealed partial class ExtensionActivator
         return await ApplyReservation.PrepareAsync(this, root.OperationId, extensionId, acceptedCancellation, requireInactive).ConfigureAwait(false);
     }
 
-    internal ValueTask<ApplyReservation> ReserveForApplyAsync(Guid operationId, string extensionId, CancellationToken cancellation) =>
-        ApplyReservation.PrepareAsync(this, operationId, extensionId, cancellation, false);
-
     private sealed class Slot(ExtensionScope? scope, InstalledNativeSlot? native)
     {
         internal readonly ExtensionScope? Scope = scope;
@@ -192,7 +189,6 @@ public sealed partial class ExtensionActivator
         private readonly string _extensionId;
         private readonly object _gate = new();
         private bool _disposed;
-        private int _uses;
         private bool _released;
         private readonly CancellationToken _cancellation;
         private ApplyReservation(ExtensionActivator owner, Slot slot, object marker, Guid operationId, string extensionId, CancellationToken cancellation)
@@ -251,40 +247,8 @@ public sealed partial class ExtensionActivator
             }
         }
 
-        internal T Use<T>(ResourceOperationLease root, Func<ExtensionObservedActivity, ExtensionScopeClosure, Guid?, T> effect)
-        {
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this); _uses = checked(_uses + 1);
-            }
-            try
-            {
-                using var borrow = root.Borrow(_owner._resources!, _operationId,
-                    [new("extension:" + _extensionId, ResourceClaimMode.Mutation)]);
-                return borrow.Use(() =>
-                {
-                    RequireCurrent();
-                    if (!root.IsActive) throw new IOException("extension_scope_resource_root_closed");
-                    return effect(_slot.Scope is null ? ExtensionObservedActivity.None : ExtensionObservedActivity.Active,
-                        _slot.Scope is null ? ExtensionScopeClosure.NotRequired : ExtensionScopeClosure.Stopped,
-                        _slot.Scope?.ActivationId);
-                });
-            }
-            finally
-            {
-                lock (_gate) { _uses--; ReleaseIfUnused(); }
-            }
-        }
-
         internal InstalledNativeSlot Native => _slot.Native;
         internal void RequireNativeUnmapped() { RequireCurrent(); _slot.Native.RequireNoResidency(); }
-
-        internal ResourceOperationBorrow BorrowForActivation(ResourceOperationLease root)
-        {
-            RequireCurrent();
-            return root.Borrow(_owner._resources!, _operationId,
-                [new("extension:" + _extensionId, ResourceClaimMode.Mutation)]);
-        }
 
         [SupportedOSPlatform("windows")]
         internal ValueTask<ExtensionApplyActivation> PrepareCandidateAsync(InstalledActivation source)
@@ -402,7 +366,7 @@ public sealed partial class ExtensionActivator
         }
         private void ReleaseIfUnused()
         {
-            if (!_disposed || _uses != 0 || _released) return;
+            if (!_disposed || _released) return;
             lock (_owner._gate)
             {
                 if (!ReferenceEquals(_slot.Reservation, _marker)) throw new IOException("extension_scope_reservation_changed");

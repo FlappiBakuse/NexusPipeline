@@ -13,7 +13,6 @@ using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage.Recovery;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text;
 using NexusPipeline.Platform.Storage;
@@ -192,8 +191,7 @@ internal sealed class AdapterObserver
         {
             void Check() { current.Require(current.Identity); requireCurrent(); }
             using var grant = _secrets.EnterSelectedBinding(current.Root, Guid.Parse(current.Step.BindingId!), current.Step.ExtensionId!, Check);
-            var original = executor.ReadInputs();
-            if (Digest(original.Manifest) != current.Step.Adapter!.Manifest.Sha256 || Digest(original.Script) != current.Step.Adapter.Script.Sha256)
+            if (executor.ManifestSha256 != current.Step.Adapter!.Manifest.Sha256 || executor.ScriptSha256 != current.Step.Adapter.Script.Sha256)
                 throw new IOException("adapter_current_runtime_source_changed");
             var identity = new TaskMessageIdentity(current.Step.ExtensionId!, current.Identity.OperationId, phase,
                 current.Identity.RunId, current.Identity.AttemptId, current.Identity.PlanDigest);
@@ -311,7 +309,6 @@ internal sealed class AdapterObserver
         public void Dispose() => Interlocked.Exchange(ref _expired, 1);
     }
 
-    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 }
 
 internal static class AdapterLogReader

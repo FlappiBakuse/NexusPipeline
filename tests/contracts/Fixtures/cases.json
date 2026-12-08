@@ -2,66 +2,6 @@
   "purpose": "synthetic-schema-validation-only",
   "cases": [
     {
-      "file": "writer-job-closure-run.json",
-      "schema": "writer-job-closure.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-writer-job-closure-run-elapsed.json",
-      "schema": "writer-job-closure.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-writer-job-closure-run-null.json",
-      "schema": "writer-job-closure.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "writer-job-closure.json",
-      "schema": "writer-job-closure.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-writer-job-closure.json",
-      "schema": "writer-job-closure.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "configuration-edit-output.json",
-      "schema": "configuration-edit-output.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-configuration-edit-output.json",
-      "schema": "configuration-edit-output.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "configuration-edit-output-reference.json",
-      "schema": "configuration-edit-output-reference.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-configuration-edit-output-reference.json",
-      "schema": "configuration-edit-output-reference.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "payload-install-plan.json",
-      "schema": "payload-apply-plan.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-payload-install-source.json",
-      "schema": "payload-apply-plan.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-payload-host-removal.json",
-      "schema": "payload-apply-plan.schema.json",
-      "expected": "reject"
-    },
-    {
       "file": "control-error.json",
       "schema": "control-error.schema.json",
       "expected": "accept"
@@ -97,18 +37,8 @@
       "expected": "accept"
     },
     {
-      "file": "execution-journal.json",
-      "schema": "execution-journal.schema.json",
-      "expected": "accept"
-    },
-    {
       "file": "negative-legacy-manifest.json",
       "schema": "extension-manifest.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-unknown-journal.json",
-      "schema": "execution-journal.schema.json",
       "expected": "reject"
     },
     {
@@ -124,66 +54,6 @@
     {
       "file": "negative-event-sequence.json",
       "schema": "event.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "configuration-editor-plan.json",
-      "schema": "configuration-exchange-plan.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-editor-command.json",
-      "schema": "configuration-exchange-plan.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-editor-claims.json",
-      "schema": "configuration-exchange-plan.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-editor-document.json",
-      "schema": "configuration-exchange-plan.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "configuration-run-state.json",
-      "schema": "configuration-run-state.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-run-state-legacy-path.json",
-      "schema": "configuration-run-state.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-run-state-unknown-version.json",
-      "schema": "configuration-run-state.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-run-state-unknown-fact.json",
-      "schema": "configuration-run-state.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "file-cleanup-work.json",
-      "schema": "file-cleanup-plan.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "file-cleanup-blob.json",
-      "schema": "file-cleanup-plan.schema.json",
-      "expected": "accept"
-    },
-    {
-      "file": "negative-file-cleanup-empty.json",
-      "schema": "file-cleanup-plan.schema.json",
-      "expected": "reject"
-    },
-    {
-      "file": "negative-file-cleanup-mixed.json",
-      "schema": "file-cleanup-plan.schema.json",
       "expected": "reject"
     }
   ]

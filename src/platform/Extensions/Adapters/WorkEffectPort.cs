@@ -18,6 +18,11 @@ internal sealed record WorkEffectClaim(Guid Id, WorkEffectKey Key, Guid? ParentI
 internal sealed record WorkEffectCloser(Guid OperationId, Guid RunId, Guid AttemptId);
 internal sealed record WorkClaimOwnership(Guid ClaimId, long Ordinal, WorkEffectOwner Owner, WorkEffectCloser? Closed);
 
+internal sealed record WorkEffectBinding(WorkEffectClaim Claim, IInstalledWork Work, SecretFieldKey Key, Guid SecretId, long SecretRevision,
+    Extensibility.Scheduling.WorkEffectState State, long Epoch, bool IsPersisted);
+internal sealed record PreparedEffectRotation(SecretFieldKey Key, Guid BeforeId, long BeforeRevision, string Family);
+internal sealed record CompletedEffectRotation(PreparedEffectRotation Before, Guid AfterId, long AfterRevision);
+
 [SupportedOSPlatform("windows")]
 internal sealed class WorkEffectPort(RuntimeInstance instance, NexusStateDatabase database, ResourceLeaseManager resources,
     InstalledExtensionConsumption consumption, PersistentScheduleService scheduling, ExtensionSecretPort secrets,
@@ -33,15 +38,14 @@ internal sealed class WorkEffectPort(RuntimeInstance instance, NexusStateDatabas
         lock (_gate) bindings = _bindings.Values.Where(item => ReferenceEquals(item.Work, work) && item.IsPersisted).ToArray();
         if (bindings.Length == 0) return [];
         using var lifetime = Linked(cancellation); using var root = Reserve(work);
-        return await new WorkEffectRotation(instance, database, secretStore).PrepareAsync(work, bindings, edits, lifetime.Token).ConfigureAwait(false);
+        return await PrepareAsync(work, bindings, edits, lifetime.Token).ConfigureAwait(false);
     }
 
     internal async ValueTask FinishRotationAsync(Guid operationId, IReadOnlyList<PreparedEffectRotation> prepared, CancellationToken cancellation)
     {
         if (prepared.Count == 0) return;
         var work = Actual(); using var lifetime = Linked(cancellation); using var root = Reserve(work);
-        var results = await new WorkEffectRotation(instance, database, secretStore)
-            .FinishAsync(operationId, consumption.SubjectId, work, prepared, lifetime.Token).ConfigureAwait(false);
+        var results = await FinishAsync(operationId, consumption.SubjectId, work, prepared, lifetime.Token).ConfigureAwait(false);
         lock (_gate)
             foreach (var id in _bindings.Keys.ToArray())
             {
@@ -52,6 +56,70 @@ internal sealed class WorkEffectPort(RuntimeInstance instance, NexusStateDatabas
                     _bindings[id] = binding with { SecretId = result.AfterId, SecretRevision = result.AfterRevision };
             }
         lifetime.Token.ThrowIfCancellationRequested(); work.RequireCurrent();
+    }
+
+    private async ValueTask<IReadOnlyList<PreparedEffectRotation>> PrepareAsync(IInstalledWork work, IReadOnlyList<WorkEffectBinding> bindings,
+        IReadOnlyList<SecretDocumentEdit> edits, CancellationToken cancellation)
+    {
+        var result = new List<PreparedEffectRotation>();
+        foreach (var group in bindings.GroupBy(binding => binding.Key))
+        {
+            var edit = edits.SingleOrDefault(item => item.SubjectId == group.Key.SubjectId && item.Field == group.Key.Field);
+            if (edit is null || edit.Disposition == SecretDisposition.Keep) continue;
+            if (edit.Disposition != SecretDisposition.Set || edit.Value is null) throw new UnauthorizedAccessException("work_effect_rotation_forbidden");
+            var current = await secretStore.GetStateAsync(group.Key, cancellation).ConfigureAwait(false);
+            if (!current.IsReadable || current.SecretId is not { } id || current.Revision != edit.ExpectedRevision ||
+                group.Any(binding => binding.SecretId != id || binding.SecretRevision != current.Revision))
+                throw new IOException("work_effect_secret_changed");
+            using var before = await secretStore.ReadAsync(group.Key, cancellation).ConfigureAwait(false);
+            work.RequireCurrent();
+            if (!work.CanRotateIdentity(group.Key.Field, before, edit.Value)) throw new UnauthorizedAccessException("work_effect_rotation_forbidden");
+            var family = Family(work, group.Key, before);
+            if (!CredentialIdentity.Matches(family, Family(work, group.Key, edit.Value)) || group.Any(binding => binding.Claim.Key.Family != family))
+                throw new UnauthorizedAccessException("work_effect_rotation_identity_changed");
+            cancellation.ThrowIfCancellationRequested(); work.RequireCurrent();
+            result.Add(new(group.Key, id, current.Revision, family));
+        }
+        return result;
+    }
+
+    private async ValueTask<IReadOnlyList<CompletedEffectRotation>> FinishAsync(Guid operationId, string subject, IInstalledWork work,
+        IReadOnlyList<PreparedEffectRotation> prepared, CancellationToken cancellation)
+    {
+        if (prepared.Count == 0) return [];
+        SecretDocumentReceipt source;
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
+        {
+            source = SecretDocumentRows.Find(connection, null, operationId) ?? throw Invalid();
+            using var transaction = DatabaseConnections.BeginRead(connection);
+            _ = SecretDocumentRows.ReadCommit(connection, transaction, source);
+            if (source.SubjectId != subject ||
+                source.ExtensionId != prepared[0].Key.ExtensionId) throw Invalid();
+        }
+        var results = new List<CompletedEffectRotation>();
+        foreach (var item in prepared)
+        {
+            var change = source.Secrets.SingleOrDefault(value => value.SubjectId == item.Key.SubjectId && value.Field == item.Key.Field);
+            if (change is null || change.Disposition != SecretDisposition.Set || change.Before.SecretId != item.BeforeId ||
+                change.Before.Revision != item.BeforeRevision || change.After.SecretId is not { } afterId ||
+                change.After.Revision != item.BeforeRevision + 1) throw Invalid();
+            var current = await secretStore.GetStateAsync(item.Key, cancellation).ConfigureAwait(false);
+            if (current.SecretId != afterId || current.Revision != change.After.Revision || !current.IsReadable)
+                throw new IOException("work_effect_secret_changed");
+            using var material = await secretStore.ReadAsync(item.Key, cancellation).ConfigureAwait(false);
+            if (!CredentialIdentity.Matches(item.Family, Family(work, item.Key, material))) throw Invalid();
+            results.Add(new(item, afterId, current.Revision));
+        }
+        work.RequireCurrent();
+        cancellation.ThrowIfCancellationRequested();
+        return results;
+    }
+
+    private string Family(IInstalledWork work, SecretFieldKey key, SecretValue material, string? version = null)
+    {
+        using var projected = work.ProjectIdentity(key.Field, material);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        return CredentialIdentity.Identity(instance, connection, key, version ?? work.RequireIdentity(), projected);
     }
 
     public async ValueTask<WorkEffectLease> BeginAsync(string field, long expectedSecretRevision, string activityId, CancellationToken cancellationToken)
@@ -65,10 +133,8 @@ internal sealed class WorkEffectPort(RuntimeInstance instance, NexusStateDatabas
         if (status.Revision != expectedSecretRevision || !status.IsReadable || status.SecretId is not { } secretId)
             throw new IOException("work_effect_secret_changed");
         using var material = await secretStore.ReadAsync(key, lifetime.Token).ConfigureAwait(false);
-        var version = work.RequireIdentity(); using var identity = work.ProjectIdentity(field, material);
-        string family;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-            family = CredentialIdentity.Identity(instance, connection, key, version, identity);
+        var version = work.RequireIdentity();
+        var family = Family(work, key, material, version);
         var owner = Owner(work, secretId, status.Revision);
         var effectKey = new WorkEffectKey(extensionId, field, activityId, work.LocalDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), family);
         await RequireSecretAsync(key, secretId, status.Revision, use, lifetime.Token).ConfigureAwait(false);

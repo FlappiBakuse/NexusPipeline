@@ -78,18 +78,3 @@ internal static class ExtensionMetadataReader
         return parsed;
     }
 }
-
-public sealed class FrontendAdmission(ContractReader reader)
-{
-    public FrontendHandshake ReadHandshake(ReadOnlyMemory<byte> manifestBytes, ReadOnlyMemory<byte> handshakeBytes, string extensionId)
-    {
-        var manifest = new ExtensionManifestAdmission(reader).ReadCurrent(manifestBytes, extensionId);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the plugin frontend handshake at the extension boundary.
-        var handshake = reader.Read<FrontendHandshake>(handshakeBytes, "frontend-handshake.schema.json");
-        if (manifest.ExtensionId != extensionId || handshake.ExtensionId != extensionId ||
-            manifest.Kind != "managed-code" || manifest.Frontend is null || !manifest.Capabilities.Contains("ui.contribute") ||
-            handshake.SdkVersion != SdkIdentity.Version || handshake.ContractFingerprint != SdkIdentity.ContractFingerprint)
-            throw new JsonException("frontend_contract_identity_mismatch");
-        return handshake;
-    }
-}

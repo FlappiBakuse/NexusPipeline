@@ -80,10 +80,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
     {
         lock (_gate)
         {
-            var verified = recovery.Current;
-            if (_phase != HostLifecyclePhase.Running || !verified.IsReady ||
-                verified.Isolations.Any(item => Conflicts(claims, item.ResourceKey, item.Mode)) ||
-                verified.ResourceHolds.Any(item => Conflicts(claims, item.ResourceKey, item.Mode))) return null;
+            if (_phase != HostLifecyclePhase.Running || RecoveryBlocks(claims)) return null;
             return TrackWrite(operationId ?? Guid.NewGuid(), claims);
         }
     }
@@ -203,7 +200,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         lock (_gate)
         {
             if (_phase != HostLifecyclePhase.Running || _completionDrain is not null ||
-                onlyWhenIdle && !(drainReferences ? CompletionIdle() : CompletionReady())) return null;
+                onlyWhenIdle && !CompletionReady(drainReferences)) return null;
             var verified = recovery.Current;
             FreezeDrain(verified);
             _phase = HostLifecyclePhase.Draining;
@@ -246,7 +243,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
                 _phase != HostLifecyclePhase.ClosePermitted || !claims.SequenceEqual(PayloadCompletionClaims.All) || !CompletionReady()) return null;
             _completionHostPayloadTaken = true;
             var id = Guid.NewGuid();
-            _activeWork.Add(id, new(drain.OperationId, Array.AsReadOnly(claims.ToArray())));
+            _activeWork.Add(id, new(drain.OperationId, claims));
             _completionHostPayloadWrite = id;
             return new WriteLease(this, id);
         }
@@ -282,18 +279,14 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         }
     }
 
-    private bool CompletionReady()
+    private bool CompletionReady(bool drainReferences = false)
     {
         var verified = recovery.Current;
-        return _activeWork.Count == 0 && _acceptedRuns.Count == 0 && _notificationQueues.Count == 0 && verified.IsReady && verified.Isolations.Count == 0 && verified.ResourceHolds.Count == 0;
-    }
-
-    private bool CompletionIdle()
-    {
-        var verified = recovery.Current;
-        return _activeWork.Values.All(work => work.Claims.All(claim => claim.Mode == ResourceClaimMode.Reference)) &&
-            _acceptedRuns.Count == 0 && _notificationQueues.Count == 0 && verified.IsReady &&
-            verified.Isolations.Count == 0 && verified.ResourceHolds.Count == 0;
+        return _acceptedRuns.Count == 0 && _notificationQueues.Count == 0 && verified.IsReady &&
+            verified.Isolations.Count == 0 && verified.ResourceHolds.Count == 0 &&
+            (drainReferences
+                ? _activeWork.Values.All(work => work.Claims.All(claim => claim.Mode == ResourceClaimMode.Reference))
+                : _activeWork.Count == 0);
     }
 
     internal AcceptedExecutionRun AcceptRun(ResourceLeaseManager owner, Guid runId, IReadOnlyList<ResourceClaim> claims, Guid operationId)
@@ -306,9 +299,9 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
             {
                 if (!ReferenceEquals(existing.ResourceOwner, owner) || !existing.IsQueued || existing.QueuedSource is not { } queued ||
                     queued.Operation.OperationId != operationId) throw new InvalidOperationException("execution_run_activity_unbound");
-                existing.Promote(Array.AsReadOnly(claims.ToArray())); return existing;
+                existing.Promote(claims); return existing;
             }
-            var run = new AcceptedExecutionRun(this, owner, runId, Array.AsReadOnly(claims.ToArray()));
+            var run = new AcceptedExecutionRun(this, owner, runId, claims);
             _acceptedRuns.Add(runId, run); return run;
         }
     }
@@ -322,12 +315,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
                 run.IsQueued && run.QueuedSource!.Operation.OperationId != operationId ||
                 !run.IsQueued && claims.Any(request => !run.Claims.Any(held => held.ResourceKey == request.ResourceKey &&
                     (request.Mode == ResourceClaimMode.Reference || held.Mode == ResourceClaimMode.Mutation)))) return null;
-            var verified = recovery.Current;
-            if (!verified.IsReady || verified.Isolations.Any(item => Conflicts(claims, item.ResourceKey, item.Mode)) ||
-                verified.ResourceHolds.Any(item => Conflicts(claims, item.ResourceKey, item.Mode))) return null;
-            if (_phase == HostLifecyclePhase.Draining)
-                _drainingOperations![operationId] = claims.ToDictionary(item => item.ResourceKey, item => item.Mode, StringComparer.Ordinal);
-            return TrackWrite(operationId, claims);
+            return TrackContinuation(operationId, claims);
         }
     }
 
@@ -444,12 +432,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         {
             if (!ReferenceEquals(queue.ResourceOwner, owner) || !IsQueueActive(queue) ||
                 _phase == HostLifecyclePhase.ClosePermitted || !claims.SequenceEqual(NotificationQueueResources.SenderClaims)) return null;
-            var verified = recovery.Current;
-            if (!verified.IsReady || verified.Isolations.Any(item => Conflicts(claims, item.ResourceKey, item.Mode)) ||
-                verified.ResourceHolds.Any(item => Conflicts(claims, item.ResourceKey, item.Mode))) return null;
-            if (_phase == HostLifecyclePhase.Draining)
-                _drainingOperations![operationId] = claims.ToDictionary(item => item.ResourceKey, item => item.Mode, StringComparer.Ordinal);
-            return TrackWrite(operationId, claims);
+            return TrackContinuation(operationId, claims);
         }
     }
 
@@ -483,10 +466,25 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
             _drainingOperations!.TryGetValue(operationId, out var active) && Covered(active);
     }
 
+    private IDisposable? TrackContinuation(Guid operationId, IReadOnlyList<ResourceClaim> claims)
+    {
+        if (RecoveryBlocks(claims)) return null;
+        if (_phase == HostLifecyclePhase.Draining)
+            _drainingOperations![operationId] = claims.ToDictionary(item => item.ResourceKey, item => item.Mode, StringComparer.Ordinal);
+        return TrackWrite(operationId, claims);
+    }
+
+    private bool RecoveryBlocks(IReadOnlyList<ResourceClaim> claims)
+    {
+        var verified = recovery.Current;
+        return !verified.IsReady || verified.Isolations.Any(item => Conflicts(claims, item.ResourceKey, item.Mode)) ||
+            verified.ResourceHolds.Any(item => Conflicts(claims, item.ResourceKey, item.Mode));
+    }
+
     private IDisposable TrackWrite(Guid operationId, IReadOnlyList<ResourceClaim> claims)
     {
         var id = Guid.NewGuid();
-        _activeWork.Add(id, new(operationId, Array.AsReadOnly(claims.ToArray())));
+        _activeWork.Add(id, new(operationId, claims));
         return new WriteLease(this, id);
     }
 

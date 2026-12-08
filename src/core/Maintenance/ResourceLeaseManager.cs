@@ -29,7 +29,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public Task ObserveHostActivityChange() => lifecycle.ObserveWorkRelease();
 
     public ResourceLeaseAdmission TryAcquire(Guid operationId, IReadOnlyList<ResourceClaim> claims)
-        => Acquire(operationId, claims, null, null, null, null, null);
+        => Acquire(operationId, FreezeClaims(claims));
 
     public async ValueTask<ResourceLeaseAdmission> AcquireAsync(Guid operationId, IReadOnlyList<ResourceClaim> claims,
         CancellationToken cancellationToken, Func<Func<ResourceLeaseAdmission>, ResourceLeaseAdmission>? orderAdmission)
@@ -39,7 +39,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
         ResourceLeaseAdmission Admit()
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var result = TryAcquire(operationId, frozen);
+            var result = Acquire(operationId, frozen);
             if (result.Denial != ResourceLeaseDenial.HostUnavailable) return result;
             // A live lease can also have a published isolation. Recheck admission after that lease releases.
             lock (_gate) return frozen.Any(Conflicts) ? new(null, ResourceLeaseDenial.Conflict) : result;
@@ -69,7 +69,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public ResourceLeaseAdmission TryCompletePayload(HostCompletionDrain drain)
     {
         ArgumentNullException.ThrowIfNull(drain);
-        return Acquire(drain.OperationId, PayloadCompletionClaims.All, null, hostPayloadCompletion: drain, snapshotCompletion: null, acceptedRun: null, notificationQueue: null);
+        return Acquire(drain.OperationId, PayloadCompletionClaims.All, claims => lifecycle.EnterPayloadCompletion(drain, claims));
     }
 
     public PreparedDesktopExit PrepareDesktopExit(HostCompletionDrain drain, ResourceOperationLease root)
@@ -83,19 +83,19 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public ResourceLeaseAdmission TryContinue(RecoveryContinuation continuation, IReadOnlyList<ResourceClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(continuation);
-        return Acquire(continuation.OperationId, claims, continuation, null, null, null, null);
+        return Acquire(continuation.OperationId, FreezeClaims(claims), frozen => lifecycle.TryEnterContinuation(continuation, frozen));
     }
 
     public ResourceLeaseAdmission TryCompleteSnapshots(SnapshotCompletionPermit permit, IReadOnlyList<ResourceClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(permit);
-        return Acquire(permit.Completion.ParentOperationId, claims, null, permit, null, null, null);
+        return Acquire(permit.Completion.ParentOperationId, FreezeClaims(claims), frozen => lifecycle.EnterSnapshotCompletion(permit, frozen));
     }
 
     public ResourceLeaseAdmission TryContinueRun(AcceptedExecutionRun run, Guid operationId, IReadOnlyList<ResourceClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(run);
-        return Acquire(operationId, claims, null, acceptedRun: run, snapshotCompletion: null, notificationQueue: null, hostPayloadCompletion: null);
+        return Acquire(operationId, FreezeClaims(claims), frozen => lifecycle.TryEnterRun(run, this, operationId, frozen));
     }
 
     public AcceptedNotificationQueue RegisterNotificationQueue(ResourceOperationLease metadataRoot)
@@ -115,7 +115,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public ResourceLeaseAdmission TryContinueQueue(AcceptedNotificationQueue queue, Guid deliveryOperationId)
     {
         ArgumentNullException.ThrowIfNull(queue);
-        return Acquire(deliveryOperationId, NotificationQueueResources.SenderClaims, null, notificationQueue: queue, snapshotCompletion: null, acceptedRun: null, hostPayloadCompletion: null);
+        return Acquire(deliveryOperationId, NotificationQueueResources.SenderClaims, claims => lifecycle.TryEnterQueue(queue, this, deliveryOperationId, claims));
     }
 
     internal AcceptedExecutionRun AcceptRun(ResourceOperationLease root, Guid operationId, Guid runId)
@@ -150,19 +150,11 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
         held.Use(() => { lifecycle.ReportUncertainOwnership(reason); return true; });
     }
 
-    private ResourceLeaseAdmission Acquire(Guid operationId, IReadOnlyList<ResourceClaim> claims, RecoveryContinuation? continuation,
-        SnapshotCompletionPermit? snapshotCompletion, AcceptedExecutionRun? acceptedRun,
-        AcceptedNotificationQueue? notificationQueue, HostCompletionDrain? hostPayloadCompletion)
+    private ResourceLeaseAdmission Acquire(Guid operationId, IReadOnlyList<ResourceClaim> frozen,
+        Func<IReadOnlyList<ResourceClaim>, IDisposable?>? enter = null)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("resource_operation_identity_required");
-        var frozen = FreezeClaims(claims);
-        IDisposable? write;
-        if (hostPayloadCompletion is not null) write = lifecycle.EnterPayloadCompletion(hostPayloadCompletion, frozen);
-        else if (notificationQueue is not null) write = lifecycle.TryEnterQueue(notificationQueue, this, operationId, frozen);
-        else if (acceptedRun is not null) write = lifecycle.TryEnterRun(acceptedRun, this, operationId, frozen);
-        else if (snapshotCompletion is not null) write = lifecycle.EnterSnapshotCompletion(snapshotCompletion, frozen);
-        else if (continuation is not null) write = lifecycle.TryEnterContinuation(continuation, frozen);
-        else write = lifecycle.TryEnterWrite(frozen, operationId);
+        var write = enter is null ? lifecycle.TryEnterWrite(frozen, operationId) : enter(frozen);
         if (write is null) return new(null, ResourceLeaseDenial.HostUnavailable);
         try
         {
@@ -179,8 +171,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
                 foreach (var claim in frozen)
                 {
                     if (!_entries.TryGetValue(claim.ResourceKey, out var entry)) _entries.Add(claim.ResourceKey, entry = new());
-                    if (claim.Mode == ResourceClaimMode.Mutation) entry.Mutator = leaseId;
-                    else entry.References = checked(entry.References + 1);
+                    entry.Holds = claim.Mode == ResourceClaimMode.Mutation ? -1 : checked(entry.Holds + 1);
                 }
                 var lease = new ResourceOperationLease(this, lifecycleWrite: write, leaseId, operationId, frozen);
                 write = null;
@@ -202,44 +193,35 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     }
 
     private bool Conflicts(ResourceClaim claim) => _entries.TryGetValue(claim.ResourceKey, out var entry) &&
-        (entry.Mutator.HasValue || claim.Mode == ResourceClaimMode.Mutation && entry.References != 0);
+        (entry.Holds < 0 || claim.Mode == ResourceClaimMode.Mutation);
 
     internal RetainedResourceReferences RetainReferences(Guid operationId, IReadOnlyList<ResourceClaim> claims)
     {
         lock (_gate)
         {
             if (claims.Any(claim => claim.Mode != ResourceClaimMode.Reference || !_entries.TryGetValue(claim.ResourceKey, out var entry) ||
-                entry.Mutator.HasValue || entry.References <= 0 || entry.References == int.MaxValue))
+                entry.Holds is <= 0 or int.MaxValue))
                 throw new InvalidOperationException("resource_retained_reference_unbound");
-            foreach (var claim in claims) _entries[claim.ResourceKey].References++;
+            foreach (var claim in claims) _entries[claim.ResourceKey].Holds++;
             return new(this, operationId, claims);
         }
     }
 
-    internal void Release(ResourceOperationLease lease) => ReleaseClaims(lease.LeaseId, lease.Claims);
-    internal void ReleaseReferences(IReadOnlyList<ResourceClaim> claims) => ReleaseClaims(Guid.Empty, claims);
+    internal void Release(ResourceOperationLease lease) => ReleaseClaims(lease.Claims);
+    internal void ReleaseReferences(IReadOnlyList<ResourceClaim> claims) => ReleaseClaims(claims);
 
-    private void ReleaseClaims(Guid leaseId, IReadOnlyList<ResourceClaim> claims)
+    private void ReleaseClaims(IReadOnlyList<ResourceClaim> claims)
     {
         TaskCompletionSource? changed;
         lock (_gate)
         {
             foreach (var claim in claims)
             {
-                if (!_entries.TryGetValue(claim.ResourceKey, out var entry)) throw new InvalidOperationException("resource_lease_accounting_invalid");
-                if (claim.Mode == ResourceClaimMode.Mutation)
-                {
-                    if (entry.Mutator != leaseId) throw new InvalidOperationException("resource_mutation_lease_unbound");
-                    entry.Mutator = null;
-                }
-                else
-                {
-                    if (entry.References <= 0) throw new InvalidOperationException("resource_reference_lease_unbound");
-                    entry.References--;
-                }
+                var entry = _entries[claim.ResourceKey];
+                entry.Holds += claim.Mode == ResourceClaimMode.Mutation ? 1 : -1;
                 entry.Released?.TrySetResult();
                 entry.Released = null;
-                if (!entry.Mutator.HasValue && entry.References == 0) _entries.Remove(claim.ResourceKey);
+                if (entry.Holds == 0) _entries.Remove(claim.ResourceKey);
             }
             changed = _changed;
             _changed = null;
@@ -249,8 +231,8 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
 
     private sealed class Entry
     {
-        internal Guid? Mutator;
-        internal int References;
+        // One exclusive holder is -1. Shared holders use a positive count.
+        internal int Holds;
         internal TaskCompletionSource? Released;
     }
 }
