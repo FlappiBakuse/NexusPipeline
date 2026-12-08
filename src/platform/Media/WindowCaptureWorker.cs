@@ -100,7 +100,7 @@ public static class WindowCaptureWorker
         (int Width, int Height) dimensions)
     {
         var count = request.FrameCount ?? throw Invalid();
-        using var frame = new BoundedFrameBuffer();
+        using var frame = new MemoryStream();
         long total = 0;
         for (var index = 0; index < count; index++)
         {
@@ -131,25 +131,6 @@ public static class WindowCaptureWorker
     {
         if (dimensions != Dimensions(window, request.Target.ProcessId) || JobNative.WaitForSingleObject(process, 0) != 258 ||
             ProcessIdentityReader.ReadKernel(process, request.Target.ProcessId) != request.Target) throw Invalid();
-    }
-
-    internal sealed class BoundedFrameBuffer : MemoryStream
-    {
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            if (Length + buffer.Length > 8_388_608) throw new IOException("capture_frame_byte_limit");
-            base.Write(buffer);
-        }
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            if (count > 8_388_608 - Length) throw new IOException("capture_frame_byte_limit");
-            base.Write(buffer, offset, count);
-        }
-        public override void WriteByte(byte value)
-        {
-            if (Length >= 8_388_608) throw new IOException("capture_frame_byte_limit");
-            base.WriteByte(value);
-        }
     }
 
     internal static (int Width, int Height) Dimensions(IntPtr window, int processId)

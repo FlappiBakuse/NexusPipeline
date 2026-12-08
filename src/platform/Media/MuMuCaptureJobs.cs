@@ -98,27 +98,11 @@ internal sealed class CaptureChildLease : IDisposable
             completion == "natural-root-exit-and-eof-before-stop" && exitCode is null) throw Invalid();
     }
 
-    private JobNative.Accounting Accounting()
-    {
-        var size = Marshal.SizeOf<JobNative.Accounting>(); var buffer = Marshal.AllocHGlobal(size);
-        try
-        {
-            if (!JobNative.QueryInformationJobObject(_job, 1, buffer, (uint)size, IntPtr.Zero)) throw Invalid();
-            return Marshal.PtrToStructure<JobNative.Accounting>(buffer);
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
-    }
+    private JobNative.Accounting Accounting() =>
+        JobStateReader.TryQuery<JobNative.Accounting>(_job, 1) ?? throw Invalid();
 
-    private uint Flags()
-    {
-        var size = Marshal.SizeOf<JobNative.ExtendedLimits>(); var buffer = Marshal.AllocHGlobal(size);
-        try
-        {
-            if (!JobNative.QueryInformationJobObject(_job, 9, buffer, (uint)size, IntPtr.Zero)) throw Invalid();
-            return Marshal.PtrToStructure<JobNative.ExtendedLimits>(buffer).Basic.Flags;
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
-    }
+    private uint Flags() =>
+        JobStateReader.TryQuery<JobNative.ExtendedLimits>(_job, 9)?.Basic.Flags ?? throw Invalid();
 
     public void Dispose()
     {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
@@ -111,4 +112,17 @@ internal static class MuMuCaptureProtocol
     }
 
     internal static IOException Invalid() => new("execution_capture_mumu_protocol_invalid");
+
+    internal static bool HasMapping(byte[] output, byte[] error, MuMuCaptureRequest request)
+    {
+        try
+        {
+            var utf8 = new UTF8Encoding(false, true);
+            if (!string.IsNullOrWhiteSpace(utf8.GetString(error))) return false;
+            MuMuInfoParser.RequireCaptureMapping(utf8.GetString(output), request.Index, request.Endpoint);
+            return true;
+        }
+        catch (Exception failure) when (failure is IOException or JsonException or DecoderFallbackException)
+        { return false; }
+    }
 }

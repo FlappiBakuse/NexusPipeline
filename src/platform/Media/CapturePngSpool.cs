@@ -48,27 +48,30 @@ internal sealed class CapturePngSpool : IDisposable
                 BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(24)) != _width ||
                 BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(28)) != _height) throw new IOException("capture_worker_frame_unbound");
         }
-        var buffer = new byte[16384];
-        while (true)
-        {
-            var count = await output.ReadAsync(buffer, cancellation).ConfigureAwait(false);
-            if (count == 0) break;
-            await WriteAsync(buffer.AsMemory(0, count), cancellation).ConfigureAwait(false);
-        }
-        await _stream.FlushAsync(cancellation).ConfigureAwait(false); _complete = true;
+        await ReadPngAsync(output, length: null, cancellation).ConfigureAwait(false);
     }
 
-    internal async Task ReadLengthAsync(Stream output, int length, CancellationToken cancellation)
+    internal Task ReadLengthAsync(Stream output, int length, CancellationToken cancellation)
     {
         if (_readStarted || length < 57 || length > MaximumBytes) throw new IOException("capture_frame_length_invalid");
         _readStarted = true;
         if (_stream is MemoryStream memory) memory.Capacity = length;
-        var buffer = new byte[16384]; var remaining = length;
-        while (remaining > 0)
+        return ReadPngAsync(output, length, cancellation);
+    }
+
+    private async Task ReadPngAsync(Stream output, int? length, CancellationToken cancellation)
+    {
+        var buffer = new byte[16384];
+        var remaining = length;
+        while (remaining != 0)
         {
-            var count = await output.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining)), cancellation).ConfigureAwait(false);
-            if (count == 0) throw new EndOfStreamException("capture_frame_incomplete");
-            await _stream.WriteAsync(buffer.AsMemory(0, count), cancellation).ConfigureAwait(false);
+            var count = await output.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining ?? buffer.Length)), cancellation).ConfigureAwait(false);
+            if (count == 0)
+            {
+                if (remaining.HasValue) throw new EndOfStreamException("capture_frame_incomplete");
+                break;
+            }
+            await WriteAsync(buffer.AsMemory(0, count), cancellation).ConfigureAwait(false);
             remaining -= count;
         }
         await _stream.FlushAsync(cancellation).ConfigureAwait(false);
@@ -127,12 +130,6 @@ internal sealed class CapturePngSpool : IDisposable
         var bytes = new byte[checked((int)_stream.Length)];
         _stream.ReadExactly(bytes);
         return new(image.Width, image.Height, bytes, default);
-    }
-
-    internal CapturePngInfo ReadVerifiedInfo()
-    {
-        if (_width is not null) throw new IOException("capture_worker_output_incomplete");
-        return VerifyFrame();
     }
 
     public void Dispose() { _verified = null; _stream.Dispose(); _directory?.Dispose(); }

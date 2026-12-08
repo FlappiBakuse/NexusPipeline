@@ -1,9 +1,6 @@
-using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Platform.Media;
@@ -41,7 +38,7 @@ internal sealed class MuMuCaptureClient : IDisposable
                 cancellation).ConfigureAwait(false);
             var reply = await MuMuCaptureProtocol.ReadAsync<MuMuCommandReply>(input, cancellation).ConfigureAwait(false);
             MuMuCaptureProtocol.Require(reply, _request, sequence);
-            VerifiedOutput? mapping = null;
+            byte[]? mapping = null;
             if (sequence == 2)
             {
                 using var binary = new MuMuChunkStream(input, reply.StandardOutputBytes);
@@ -50,9 +47,8 @@ internal sealed class MuMuCaptureClient : IDisposable
             }
             else
             {
-                var captured = await ReadVerifiedOutputAsync(input, reply.StandardOutputBytes, MuMuCaptureSequence.MaximumInfoBytes,
+                mapping = await ReadVerifiedOutputAsync(input, reply.StandardOutputBytes, MuMuCaptureSequence.MaximumInfoBytes,
                     reply.StandardOutputSha256, cancellation).ConfigureAwait(false);
-                mapping = captured;
             }
             var error = await ReadVerifiedOutputAsync(input, reply.StandardErrorBytes, MuMuCaptureSequence.MaximumErrorBytes,
                 reply.StandardErrorSha256, cancellation).ConfigureAwait(false);
@@ -60,17 +56,8 @@ internal sealed class MuMuCaptureClient : IDisposable
             count++;
             if (reply.Completion != "natural-root-exit-and-eof-before-stop" || reply.ExitCode != 0)
             { expectedReason = "execution_capture_helper_failed"; break; }
-            if (mapping is { } verifiedMapping)
-            {
-                try
-                {
-                    var utf8 = new UTF8Encoding(false, true);
-                    if (!string.IsNullOrWhiteSpace(utf8.GetString(error.Bytes))) throw MuMuCaptureProtocol.Invalid();
-                    MuMuInfoParser.RequireCaptureMapping(utf8.GetString(verifiedMapping.Bytes), _request.Index, _request.Endpoint);
-                }
-                catch (Exception failure) when (failure is IOException or System.Text.Json.JsonException or DecoderFallbackException)
-                { expectedReason = "execution_capture_mapping_unverified"; break; }
-            }
+            if (mapping is not null && !MuMuCaptureProtocol.HasMapping(mapping, error, _request))
+            { expectedReason = "execution_capture_mapping_unverified"; break; }
         }
         var complete = await MuMuCaptureProtocol.ReadAsync<MuMuCaptureCompleted>(input, cancellation).ConfigureAwait(false);
         if (complete.Format != MuMuCaptureProtocol.CompletedFormat || complete.Version != 1 ||
@@ -81,9 +68,7 @@ internal sealed class MuMuCaptureClient : IDisposable
         return complete;
     }
 
-    private readonly record struct VerifiedOutput(byte[] Bytes, string Sha256);
-
-    private static async Task<VerifiedOutput> ReadVerifiedOutputAsync(Stream input, long size, int maximum, string hash, CancellationToken cancellation)
+    private static async Task<byte[]> ReadVerifiedOutputAsync(Stream input, long size, int maximum, string hash, CancellationToken cancellation)
     {
         using var bytes = new MemoryStream();
         await MuMuCaptureProtocol.ReadBytesAsync(input, size, maximum,
@@ -91,7 +76,7 @@ internal sealed class MuMuCaptureClient : IDisposable
         var result = bytes.ToArray();
         var digest = Convert.ToHexStringLower(SHA256.HashData(result));
         if (digest != hash) throw MuMuCaptureProtocol.Invalid();
-        return new(result, digest);
+        return result;
     }
 
     public void Dispose()

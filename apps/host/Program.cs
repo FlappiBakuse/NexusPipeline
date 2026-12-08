@@ -29,9 +29,6 @@ if (args is ["install-bundle", "--runtime-root", var testRoot, "--bundle", var t
     return await DesktopStartup.RunAsync(testRoot, 0, installationBundle: (testBundle, ExtensionStoreChannel.Develop), nativeClientProcessId: default, startupLease: null, maintenanceRestart: false, launchDesktop: false, resumeWindow: null, showStartupProgress: false);
 #endif
 
-if (args is ["--mumu-live-capture-worker"] && OperatingSystem.IsWindows())
-    return await NexusPipeline.Platform.Media.MuMuLiveWorker.RunAsync();
-
 if (args is ["--mumu-capture-worker"] && OperatingSystem.IsWindows())
     return await NexusPipeline.Platform.Media.MuMuCaptureWorker.RunAsync();
 
