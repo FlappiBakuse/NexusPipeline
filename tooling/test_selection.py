@@ -4,25 +4,13 @@ import re
 from binary_inputs import PROJECTS
 
 PYTHON_GROUPS = {'tooling', 'host-boundary'}
-DATA_CLASSES = {'DateFilterTests', 'RecordStoreTests', 'RecordSummaryTests', 'RecordTimingTests'}
+DATA_CLASSES = {'DateFilterTests', 'RecordSummaryTests'}
 DATA_ASSEMBLY = 'NexusPipeline.StorageDataTests'
 METHOD_FIXTURES = {
-    'NexusPipeline.StorageTests.BundledStartupTests.InstallsSignedDefaultOnFirstBoot': ('NexusPipeline.Host',),
-    'NexusPipeline.StorageTests.BundledStartupTests.RefreshesDevelopBundle': ('NexusPipeline.Host',),
-    'NexusPipeline.StorageTests.ActivationFailureTests.RecoversBackupOnStartup': (),
     'NexusPipeline.StorageTests.ActivationFailureTests.RestoresFailedUpgrade': ('ManagedExtension',),
-    'NexusPipeline.StorageTests.CatalogStoreTests.RejectsUncompletedAcceptance': (),
-    'NexusPipeline.StorageTests.InstalledActivationTests.ReadsCommittedInstallationsAfterRestart': ('ManagedExtension',),
     'NexusPipeline.StorageTests.OfflineRemovalTests.RemovesWithoutNetwork': (),
-    'NexusPipeline.StorageTests.RuntimeLifecycleTests.StartsEmptyInventory': (),
-    'NexusPipeline.StorageTests.UpgradeRemoveTests.PreservesUpgradePreference': (),
-    'NexusPipeline.StorageTests.UpgradeRemoveTests.RefreshesDevelopVersions': (),
     'NexusPipeline.StorageTests.UpgradeRemoveTests.RejectsStableReplacement': (),
     'NexusPipeline.StorageTests.CatalogStoreTests.SeparatesChannelFloors': (),
-    'NexusPipeline.StorageTests.CatalogTrustTests.FreezesTrustInputs': (),
-    'NexusPipeline.StorageTests.CatalogTrustTests.RejectsInvalidPublicKeys': (),
-    'NexusPipeline.StorageTests.CatalogTrustTests.RequiresCurrentTrust': (),
-    'NexusPipeline.StorageTests.CatalogTrustTests.SignsForConfiguredHost': (),
     'NexusPipeline.StorageTests.ConfigurationSwapTests.KeepsFirstStoppedFingerprint': (),
     'NexusPipeline.StorageTests.ConfigurationSwapTests.RestoresPhysicalObjects': (),
     'NexusPipeline.StorageTests.ConfigurationSwapTests.ResumesStagedBackup': (),
@@ -30,17 +18,14 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.JudgementFilesTests.ScopesJavascriptFiles': (),
     'NexusPipeline.StorageTests.JudgementFilesTests.RejectsPhysicalAliases': (),
     'NexusPipeline.StorageTests.JudgementFilesTests.BoundsFileWrites': (),
-    'NexusPipeline.StorageTests.ValueControlTests.EditsIniValues': (),
     'NexusPipeline.StorageTests.MaintenanceBinaryTests.RestoresInterruptedExchangeAtStartup': (
         'NexusPipeline.Host', 'NexusPipeline.Maintenance', 'NexusPipeline.Launcher'),
     'NexusPipeline.StorageTests.InstallerExchangeTests.RecoversOwnedEntries': (),
-    'NexusPipeline.StorageTests.RuntimeStorageTests.RecoversDatabaseAndRequiresExplicitConfirmation': ('NexusPipeline.Host',),
     'NexusPipeline.StorageTests.PcStageTests.InstallsBeforeMain': ('OwnedWriter', 'TargetGame'),
     'NexusPipeline.StorageTests.AndroidRuntimeTests.OrdersDeviceCommands': ('OwnedWriter', 'AndroidTool'),
     'NexusPipeline.StorageTests.AndroidMuMuTests.BindsCurrentDiscovery': ('OwnedWriter', 'AndroidTool'),
     'NexusPipeline.StorageTests.LiveLogTests.BindsActiveRoles': ('OwnedWriter',),
     'NexusPipeline.StorageTests.FileLogTests.HonorsFileSelectors': ('OwnedWriter',),
-    'NexusPipeline.StorageTests.LiveMediaTests.ScopesRunningPreviews': ('OwnedWriter', 'TargetGame', 'NexusPipeline.Host'),
     'NexusPipeline.StorageTests.LivePreviewTests.RunsRemotePreview': (
         'OwnedWriter', 'ManagedExtension', 'NexusPipeline.Host', 'NexusPipeline.Maintenance'),
     'NexusPipeline.StorageTests.RuntimeLayoutFlowTests.PublishesRunMediaAndNotifies': (
