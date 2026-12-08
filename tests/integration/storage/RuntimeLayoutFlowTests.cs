@@ -71,9 +71,9 @@ public sealed class RuntimeLayoutFlowTests
                         name = "settings", revision = 0, ids = new[] { id }, value = new { selected = id },
                         addition = new { type = "image/png", content = Convert.ToBase64String(image) }
                     }), () => { }, default, "application/json", null, default, default);
-                    var data = Path.Combine(layout.Data, "plugins", "fixture-plugin");
-                    Assert.True(File.Exists(Path.Combine(data, "settings.json")));
-                    Assert.Equal(image, File.ReadAllBytes(Path.Combine(data, "images", id + ".png")));
+                    using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: false);
+                    Assert.NotNull(ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "settings"));
+                    Assert.Equal(image, ExtensionImageRows.Read(connection, null, "fixture-plugin", id).Content.ToArray());
                 }
                 finally { await extension.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
                 Directory.Move(extension.ActivationDirectory, extension.ActivationDirectory + "-previous");
@@ -91,10 +91,35 @@ public sealed class RuntimeLayoutFlowTests
             Assert.Equal("wal", source.Database.ReadSettings().JournalMode);
             Assert.Equal(source.Instance.InstanceId, source.Database.BackupTo(Path.Combine(source.Root, "backup", "online.db")).InstanceId);
         });
-        await Rebuild(instance, roots, Assert.IsType<ExtensionReleaseTrust>(trust));
+        using (var lease = InstanceLease.Acquire(instance, new()))
+        {
+            var reopened = NexusStateDatabase.OpenCurrent(instance, lease);
+            var records = new RunRecordStore(reopened).ReadPage(new(50, default, default, default, null, default, default, default,
+                global::NexusPipeline.Core.Records.RecordScope.All)).Items;
+            Assert.Equal(2, records.Count);
+            Assert.All(records, record =>
+            {
+                Assert.NotNull(new RecordDisplayReader(instance, reopened, new()).Read(record.FinalAttempt.RunId));
+                Assert.NotEmpty(new ExecutionRunReport(instance, reopened, new())
+                    .ReadReport(record.FinalAttempt.RunId, record.FinalAttempt.AttemptId).Steps);
+            });
+            var index = RuntimeOperationRecovery.Recover(instance, new(), reopened, lease, roots);
+            var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
+            await using var runtime = new ExtensionRuntimeLifecycle(instance, reopened, lease, new(), roots, resources, index, new(),
+                Assert.IsType<ExtensionReleaseTrust>(trust));
+            runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
+            await runtime.StartAsync(default);
+            var restored = Assert.Single(runtime.ReadStates());
+            Assert.Equal("fixture-plugin", restored.ExtensionId);
+            Assert.True(restored.IsInstalled);
+            using var connection = DatabaseConnections.Open(reopened.DatabasePath, readOnly: true, allowPooling: false);
+            Assert.NotNull(ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "settings"));
+            Assert.Single(ExtensionImageRows.List(connection, null, "fixture-plugin", "settings"));
+        }
+        await Rebuild(instance);
     }
 
-    private static async Task Rebuild(RuntimeInstance instance, PayloadApplyRoots roots, ExtensionReleaseTrust trust)
+    private static async Task Rebuild(RuntimeInstance instance)
     {
         var summaries = RunSummaryArchive.ReadForRebuild(instance, default).Select(pair => pair.Summary.Record).ToArray();
         Assert.Equal(2, summaries.Length);
@@ -106,17 +131,6 @@ public sealed class RuntimeLayoutFlowTests
         Assert.False(database.HistoryRebuildPending);
         Assert.Equal(summaries.OrderBy(item => item.FinalAttempt.RunId),
             new RunRecordStore(database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items.OrderBy(item => item.FinalAttempt.RunId));
-        var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, roots);
-        var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources, index, new(), trust);
-        runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
-        await runtime.StartAsync(default);
-        var restored = Assert.Single(runtime.ReadStates());
-        Assert.Equal("fixture-plugin", restored.ExtensionId);
-        Assert.True(restored.IsInstalled);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        Assert.NotNull(ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "settings"));
-        Assert.Single(ExtensionImageRows.List(connection, null, "fixture-plugin", "settings"));
         foreach (var legacy in new[] { "journals", "blobs", "domain-state" })
             Assert.False(Path.Exists(Path.Combine(instance.RuntimeRoot, legacy)), legacy);
     }
@@ -152,6 +166,7 @@ public sealed class RuntimeLayoutFlowTests
         AutomationJudgementLanguage language, string script)
     {
         var source = fixture.Source;
+        var priorRequests = sink.Requests.Count;
         var catalog = source.Definitions.Read();
         var definition = catalog.Scripts.Single(item => item.Id == source.ScriptId) with { Judgement = new(language, [], [], script) };
         var binding = catalog.Bindings.Single(item => item.Id == source.BindingA) with { NotifyEnabled = true, NotificationTaskIds = [task] };
@@ -178,6 +193,6 @@ public sealed class RuntimeLayoutFlowTests
         Assert.EndsWith(".png", image.RelativePath);
         Assert.True(File.Exists(RunImageIndex.PathFor(source.Instance, image.RelativePath!)));
         Assert.True((await runtime.RunPassAsync(default)).Progress);
-        Assert.Single(sink.Requests);
+        Assert.Equal(priorRequests + 1, sink.Requests.Count);
     }
 }
