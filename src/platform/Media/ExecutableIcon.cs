@@ -20,36 +20,26 @@ internal static class ExecutableIcon
             var root = Path.GetFullPath(declaredRoot);
             var path = PathGuard.Resolve(root, relative);
             if (!File.Exists(path)) return null;
-            return ReadHeld(root, path, relative);
+            return ReadIcon(root, path);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
             BadImageFormatException or EntryPointNotFoundException)
         { return null; }
     }
 
-    private static byte[]? ReadHeld(string root, string path, string relative)
+    private static byte[]? ReadIcon(string root, string path)
     {
-        var directories = new List<PhysicalDirectoryHandle> { PhysicalDirectoryHandle.Open(root, null) };
+        using var input = File.OpenRead(path);
+        using var pe = new PEReader(input, PEStreamOptions.LeaveOpen);
+        if (pe.PEHeaders.PEHeader is not { ResourceTableDirectory.Size: > 0 }) return null;
+        var count = PrivateExtractIcons(PhysicalPathPolicy.NativePath(PathGuard.Resolve(root, path)),
+            0, Size, Size, out var icon, IntPtr.Zero, 1, 0);
+        if (icon == IntPtr.Zero) return null;
         try
         {
-            var components = relative.Split('/');
-            foreach (var component in components[..^1]) directories.Add(directories[^1].AcquireDirectory(component));
-            using var input = PhysicalObjectIdentity.OpenContentRead(path);
-            using var selected = directories[^1].OpenReadFile(components[^1]);
-            var identity = PhysicalObjectIdentity.Read(input.SafeFileHandle);
-            if (PhysicalObjectIdentity.Read(selected) != identity) return null;
-            using var pe = new PEReader(input, PEStreamOptions.LeaveOpen);
-            if (pe.PEHeaders.PEHeader is not { ResourceTableDirectory.Size: > 0 }) return null;
-            var count = PrivateExtractIcons(PhysicalPathPolicy.NativePath(path), 0, Size, Size, out var icon, IntPtr.Zero, 1, 0);
-            if (icon == IntPtr.Zero) return null;
-            try
-            {
-                if (count != 1 || PhysicalObjectIdentity.Read(path) != identity) return null;
-                return Encode(icon);
-            }
-            finally { _ = DestroyIcon(icon); }
+            return count == 1 ? Encode(icon) : null;
         }
-        finally { for (var index = directories.Count - 1; index >= 0; index--) directories[index].Dispose(); }
+        finally { _ = DestroyIcon(icon); }
     }
 
     private static byte[]? Encode(IntPtr icon)
