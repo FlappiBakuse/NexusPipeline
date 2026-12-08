@@ -89,22 +89,6 @@ internal sealed class CleanupFailures
     internal static IReadOnlyList<Exception> Read(Exception error) => error.Data[Key] as Exception[] ?? [];
 }
 
-internal sealed class HeldStorageResources : IDisposable
-{
-    private readonly List<IDisposable> _resources = [];
-
-    internal void Add(IDisposable resource) => _resources.Add(resource);
-    public void Dispose() => Release(null);
-
-    internal void Release(Exception? primary)
-    {
-        var failures = new CleanupFailures();
-        for (var index = _resources.Count - 1; index >= 0; index--) failures.Attempt(_resources[index].Dispose);
-        _resources.Clear();
-        failures.Preserve(primary);
-    }
-}
-
 internal static class OwnedDirectoryTree
 {
     internal static FileAttributes? Attributes(string path)
