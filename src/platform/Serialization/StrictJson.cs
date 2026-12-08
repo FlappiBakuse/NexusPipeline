@@ -17,7 +17,19 @@ public static class StrictJson
         RespectNullableAnnotations = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
+    private static readonly JsonSerializerOptions ContractOptions = new(FrozenOptions)
+    {
+        MaxDepth = MaximumDepth,
+        AllowDuplicateProperties = false,
+        Converters = { new ContractStringConverter(), new ContractElementConverter() }
+    };
     private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> ExactOptions = new();
+
+    internal static T ReadContract<T>(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length is < 1 or > MaximumBytes) throw new JsonException("invalid_json_size");
+        return JsonSerializer.Deserialize<T>(bytes, ContractOptions) ?? throw new JsonException("null_contract");
+    }
 
     internal static T ReadFrozen<T>(ReadOnlyMemory<byte> bytes)
     {
@@ -166,6 +178,36 @@ public static class StrictJson
     {
         if (Encoding.UTF8.GetByteCount(value) > maximumBytes)
             throw new JsonException("json_string_limit");
+    }
+
+    private sealed class ContractStringConverter : JsonConverter<string>
+    {
+        public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String ? ReadString(ref reader) : throw new JsonException("invalid_json_string");
+
+        public override string ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            ReadString(ref reader);
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(value);
+
+        private static string ReadString(ref Utf8JsonReader reader)
+        {
+            var value = reader.GetString()!;
+            CheckString(value, MaximumStringBytes);
+            return value;
+        }
+    }
+
+    private sealed class ContractElementConverter : JsonConverter<JsonElement>
+    {
+        public override JsonElement Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            using var document = JsonDocument.ParseValue(ref reader);
+            Inspect(document.RootElement, MaximumStringBytes);
+            return document.RootElement.Clone();
+        }
+
+        public override void Write(Utf8JsonWriter writer, JsonElement value, JsonSerializerOptions options) => value.WriteTo(writer);
     }
 }
 

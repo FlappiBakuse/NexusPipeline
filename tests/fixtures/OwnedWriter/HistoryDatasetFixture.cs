@@ -141,7 +141,7 @@ internal static class HistoryDatasetFixture
         var identity = JsonNode.Parse(File.ReadAllBytes(Path.Combine(source.RuntimeRoot, "instance.json")))!.AsObject();
         identity["runtimeRoot"] = destination;
         var identityBytes = JsonSerializer.SerializeToUtf8Bytes(identity);
-        using (contracts.Read(identityBytes, "instance.schema.json")) { }
+        using (StrictJson.Parse(identityBytes)) { }
         File.WriteAllBytes(Path.Combine(destination, "instance.json"), identityBytes);
         var restored = new InstanceRoot(contracts).OpenExisting(destination);
         var verifiedDatabase = NexusStateDatabase.OpenExisting(restored, Path.Combine(root, "restore-diagnostics"), null, null);

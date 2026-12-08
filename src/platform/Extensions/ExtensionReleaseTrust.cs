@@ -1,12 +1,12 @@
 using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
+using static NexusPipeline.Platform.Serialization.ControlRequestJson;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -33,17 +33,17 @@ public sealed class ExtensionReleaseTrust
 internal sealed class ExtensionCatalogVerifier(ContractReader contracts, StoreTrustPolicy trust)
 {
     internal VerifiedExtensionCatalog Verify(ReadOnlyMemory<byte> pointer, ReadOnlyMemory<byte> catalog,
-        ReadOnlyMemory<byte> signature, ExtensionStoreChannel expectedChannel)
+        ReadOnlyMemory<byte> signature, ExtensionStoreChannel expectedChannel, StorePointer? parsedPointer = null)
     {
-        try { return VerifiedExtensionCatalog.Verify(this, pointer, catalog, signature, expectedChannel); }
+        try { return VerifiedExtensionCatalog.Verify(this, pointer, catalog, signature, expectedChannel, parsedPointer); }
         catch (Exception error) when (error is JsonException or CryptographicException or FormatException)
         { throw new IOException("extension_catalog_signature_invalid", error); }
     }
 
     internal T VerifyCore<T>(ReadOnlyMemory<byte> pointer, ReadOnlyMemory<byte> catalog, ReadOnlyMemory<byte> signature,
         ExtensionStoreChannel expectedChannel, Func<ExtensionCatalogIdentity, string, DateTimeOffset,
-            ImmutableArray<ExtensionCatalogEntry>, byte[], byte[], byte[], T> accept)
-        => DecodeCore(pointer, catalog, signature, expectedChannel, trust.Floor(expectedChannel), accept);
+            ImmutableArray<ExtensionCatalogEntry>, byte[], byte[], byte[], T> accept, StorePointer? parsedPointer)
+        => DecodeCore(pointer, catalog, signature, expectedChannel, trust.Floor(expectedChannel), accept, parsedPointer);
 
     internal void RequireRecorded(ReadOnlyMemory<byte> pointer, ReadOnlyMemory<byte> catalog,
         ReadOnlyMemory<byte> signature, ExtensionCatalogIdentity expected, string keyId, ExtensionCatalogEntry? entry)
@@ -61,14 +61,11 @@ internal sealed class ExtensionCatalogVerifier(ContractReader contracts, StoreTr
 
     private T DecodeCore<T>(ReadOnlyMemory<byte> pointer, ReadOnlyMemory<byte> catalog, ReadOnlyMemory<byte> signature,
         ExtensionStoreChannel expectedChannel, long minimumSequence, Func<ExtensionCatalogIdentity, string, DateTimeOffset,
-            ImmutableArray<ExtensionCatalogEntry>, byte[], byte[], byte[], T> accept)
+            ImmutableArray<ExtensionCatalogEntry>, byte[], byte[], byte[], T> accept, StorePointer? parsedPointer = null)
     {
         var p = Own(pointer); var c = Own(catalog); var s = Own(signature);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the external store pointer before binding trusted catalog bytes.
-        var hint = contracts.Read<StorePointer>(p, "store-pointer.schema.json");
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the detached signature envelope received from the extension store.
-        var signed = contracts.Read<DetachedSignature>(s, "detached-signature.schema.json");
-        if (signed.Algorithm != "ecdsa-p256-sha256" || signed.Encoding != "base64-p1363") throw Invalid();
+        var hint = parsedPointer ?? ReadPointer(contracts, p);
+        var signed = ReadSignature(contracts, s);
         byte[] detached;
         try { detached = Convert.FromBase64String(signed.Signature); }
         catch (FormatException error) { throw new IOException("extension_catalog_signature_invalid", error); }
@@ -76,8 +73,7 @@ internal sealed class ExtensionCatalogVerifier(ContractReader contracts, StoreTr
         var sha = Convert.ToHexStringLower(SHA256.HashData(c));
         if (sha != hint.CatalogSha256) throw Invalid();
         trust.Verify(signed.KeyId, c, detached);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the external store catalog after verifying its signature.
-        var saved = contracts.Read<StoreCatalog>(c, "store-catalog.schema.json");
+        var saved = ValidateCatalog(contracts.Read<StoreCatalog>(c), out var published);
         var channel = saved.Channel switch
         { "stable" => ExtensionStoreChannel.Stable, "develop" => ExtensionStoreChannel.Develop, _ => throw Invalid() };
         if (channel != expectedChannel || hint.Channel != saved.Channel || hint.GenerationId != saved.GenerationId ||
@@ -92,7 +88,6 @@ internal sealed class ExtensionCatalogVerifier(ContractReader contracts, StoreTr
         foreach (var item in saved.Entries)
         {
             if (!ids.Add(item.ExtensionId) || !artifacts.Add(item.ArtifactName) || item.SdkVersion != trust.SdkVersion ||
-                !AutomaticUpdatePolicy.IsValidVersion(item.MinHostVersion) ||
                 AutomaticUpdatePolicy.CompareVersions(item.MinHostVersion, trust.HostVersion) > 0 ||
                 item.Artifact.SizeBytes > 268435456) throw Invalid();
             trust.RequireArtifactUrl(item.Artifact.Url);
@@ -100,10 +95,46 @@ internal sealed class ExtensionCatalogVerifier(ContractReader contracts, StoreTr
                 item.SdkVersion, item.Artifact.Url, item.Artifact.SizeBytes, item.Artifact.Sha256, item.ManifestSha256)
                 { Metadata = ExtensionMetadataReader.Read(item.Metadata) });
         }
-        var published = DateTimeOffset.Parse(saved.PublishedAt, CultureInfo.InvariantCulture, DateTimeStyles.None);
-        if (published.Offset != TimeSpan.Zero) throw Invalid();
         return accept(identity, signed.KeyId, published, entries.ToImmutable(), p, c, s);
     }
+
+    internal static StorePointer ReadPointer(ContractReader reader, ReadOnlyMemory<byte> bytes)
+    {
+        var hint = reader.Read<StorePointer>(bytes);
+        Require(hint.Format == "nexus.store.pointer" && hint.Version == 1 &&
+            IsUuid(hint.GenerationId) && Revision(hint.Sequence, 1) && hint.Channel is "stable" or "develop" &&
+            Digest(hint.CatalogSha256) && HttpsUrl(hint.CatalogUrl) && HttpsUrl(hint.SignatureUrl));
+        return hint;
+    }
+
+    internal static DetachedSignature ReadSignature(ContractReader reader, ReadOnlyMemory<byte> bytes)
+    {
+        var signature = reader.Read<DetachedSignature>(bytes);
+        Require(signature.Format == "nexus.detached.signature" && signature.Version == 1 &&
+            signature.Algorithm == "ecdsa-p256-sha256" && signature.Encoding == "base64-p1363" &&
+            ExtensionManifestAdmission.Matches(signature.KeyId, 80, @"\A[a-z][a-z0-9-]+\z") &&
+            ExtensionManifestAdmission.Matches(signature.Signature, 88, @"\A[A-Za-z0-9+/]{86}==\z"));
+        return signature;
+    }
+
+    internal static StoreCatalog ValidateCatalog(StoreCatalog catalog, out DateTimeOffset published)
+    {
+        var validDate = StrictJson.ReadUtc(catalog.PublishedAt, out published);
+        Require(catalog.Format == "nexus.store.catalog" && catalog.Version == 1 &&
+            IsUuid(catalog.GenerationId) && Revision(catalog.Sequence, 1) && catalog.Channel is "stable" or "develop" &&
+            validDate && catalog.Entries.Count <= 1000);
+        foreach (var entry in catalog.Entries)
+            Require(entry is not null && ExtensionId(entry.ExtensionId) && ExtensionManifestAdmission.ArtifactName(entry.ArtifactName) &&
+                AutomaticUpdatePolicy.IsValidVersion(entry.PackageVersion) && AutomaticUpdatePolicy.IsValidVersion(entry.MinHostVersion) &&
+                entry.Kind is "managed-code" or "data-specialized" && entry.SdkVersion == "0.1.0" &&
+                Digest(entry.ManifestSha256) && entry.Artifact.SizeBytes > 0 &&
+                Digest(entry.Artifact.Sha256) && HttpsUrl(entry.Artifact.Url));
+        return catalog;
+    }
+
+    private static bool HttpsUrl(string value) => value.Length <= 2048 &&
+        value.StartsWith("https://", StringComparison.Ordinal) &&
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.IsWellFormedOriginalString();
 
     internal long Floor(ExtensionStoreChannel channel) => trust.Floor(channel);
     private static byte[] Own(ReadOnlyMemory<byte> value)
@@ -131,9 +162,9 @@ internal sealed class VerifiedExtensionCatalog
     }
 
     internal static VerifiedExtensionCatalog Verify(ExtensionCatalogVerifier verifier, ReadOnlyMemory<byte> pointer,
-        ReadOnlyMemory<byte> catalog, ReadOnlyMemory<byte> signature, ExtensionStoreChannel expectedChannel) =>
+        ReadOnlyMemory<byte> catalog, ReadOnlyMemory<byte> signature, ExtensionStoreChannel expectedChannel, StorePointer? parsedPointer) =>
         verifier.VerifyCore<VerifiedExtensionCatalog>(pointer, catalog, signature, expectedChannel,
-            (identity, key, date, entries, p, c, s) => new(identity, key, date, entries, p, c, s));
+            (identity, key, date, entries, p, c, s) => new(identity, key, date, entries, p, c, s), parsedPointer);
 
     internal byte[] PointerBytes() => _pointer.ToArray();
     internal byte[] CatalogBytes() => _catalog.ToArray();

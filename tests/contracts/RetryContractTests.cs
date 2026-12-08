@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Extensibility.Protocol;
 using Xunit;
 
 namespace NexusPipeline.ContractTests;
@@ -12,10 +14,9 @@ public sealed class RetryContractTests
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(Declaration());
         var before = bytes.ToArray();
-        using var document = new ContractReader().Read(bytes, "execution-provider-retry.schema.json");
-        Assert.Equal("workerAndUpstream", document.RootElement.GetProperty("scope").GetString());
-        Assert.Equal(new[] { "failed", "interrupted" }, document.RootElement.GetProperty("outcomes")
-            .EnumerateArray().Select(value => value.GetString()));
+        var retry = Read(bytes);
+        Assert.Equal("workerAndUpstream", retry.Scope);
+        Assert.Equal(new[] { "failed", "interrupted" }, retry.Outcomes);
         Assert.Equal(before, bytes);
     }
 
@@ -42,8 +43,15 @@ public sealed class RetryContractTests
             default: throw new ArgumentOutOfRangeException(nameof(damage));
         }
         var bytes = JsonSerializer.SerializeToUtf8Bytes(declaration); var original = bytes.ToArray();
-        Assert.Throws<JsonException>(() => new ContractReader().Read(bytes, "execution-provider-retry.schema.json"));
+        Assert.Throws<JsonException>(() => Read(bytes));
         Assert.Equal(original, bytes);
+    }
+
+    private static ExecutionProviderRetry Read(byte[] bytes)
+    {
+        var retry = new ContractReader().Read<ExecutionProviderRetry>(bytes);
+        ExtensionManifestAdmission.ValidateRetry(retry);
+        return retry;
     }
 
     private static JsonObject Declaration() => new()

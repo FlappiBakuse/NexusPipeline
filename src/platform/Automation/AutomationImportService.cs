@@ -38,7 +38,7 @@ public sealed partial class AutomationImportService(RuntimeInstance instance, Co
         if (Lookup(operation, false) is { } accepted) return accepted;
         using var tools = new ImportToolLeases();
         var preview = new AutomationImportPreviewer(instance, contracts, database).Preview(operationId, ownedInput, roots, expectedRevision,
-            tools.Held);
+            tools.Held, parsed);
         AutomationImportPreviewer.RequireSamePreview(preview, digest, previewDigest);
         cancellationToken.ThrowIfCancellationRequested();
         using var listings = SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, parsed.Definitions.Scripts);

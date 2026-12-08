@@ -80,30 +80,12 @@
     "automation-binding-source.schema.json"
   ],
   "internalRoots": [
-    "configuration-edit-output-reference.schema.json",
-    "configuration-edit-output.schema.json",
-    "configuration-exchange-plan.schema.json",
-    "configuration-run-state.schema.json",
-    "configuration-workspace.schema.json",
-    "execution-adapter.schema.json",
-    "execution-journal.schema.json",
-    "execution-outcomes.schema.json",
-    "execution-plan.schema.json",
-    "execution-provider.schema.json",
-    "execution-target.schema.json",
-    "file-tree.schema.json",
-    "instance.schema.json",
-    "payload-apply-plan.schema.json",
-    "run-attempt-plan.schema.json",
     "update-payload-manifest.schema.json",
-    "update-recipe.schema.json",
-    "update-receipt.schema.json",
-    "writer-job-closure.schema.json"
+    "update-recipe.schema.json"
   ],
   "sharedDocuments": [
     "execution-values.schema.json",
     "emulator-provider.schema.json",
-    "emulator-target.schema.json",
     "common.schema.json",
     "source-compiler.schema.json",
     "task-definitions.schema.json",
@@ -113,9 +95,6 @@
   ],
   "sharedFragments": [
     "emulator-provider.schema.json#/$defs/manifest",
-    "emulator-target.schema.json#/$defs/selection",
-    "emulator-target.schema.json#/$defs/command",
-    "emulator-target.schema.json#/$defs/frozen",
     "source-compiler.schema.json#/$defs/id",
     "source-compiler.schema.json#/$defs/ids",
     "source-compiler.schema.json#/$defs/use",

@@ -1,8 +1,13 @@
 using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Extensibility;
 using NexusPipeline.Extensibility.Protocol;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Serialization.Protocol;
 using Xunit;
 
 namespace NexusPipeline.ContractTests;
@@ -64,45 +69,34 @@ public sealed class ContractBoundaryTests
         Assert.Throws<JsonException>(() => StrictJson.ReadSource("{\"a\":1e999}"u8.ToArray()));
     }
 
-    public static IEnumerable<object[]> SeedCases()
+    [Theory]
+    [InlineData("managed-manifest.json", true)]
+    [InlineData("specialized-manifest.json", true)]
+    [InlineData("negative-legacy-manifest.json", false)]
+    [InlineData("negative-specialized-frontend.json", false)]
+    [InlineData("negative-sdk-version.json", false)]
+    public void AdmitsCurrentExtensionManifests(string file, bool accepted)
     {
-        using var document = JsonDocument.Parse(ReadExample("cases.json"));
-        foreach (var test in document.RootElement.GetProperty("cases").EnumerateArray())
-        {
-            yield return [test.GetProperty("file").GetString()!,
-                Path.GetFileName(test.GetProperty("schema").GetString()!),
-                test.GetProperty("expected").GetString() == "accept"];
-        }
-    }
-
-    [Theory(DisplayName = "Schemas Accept New Inputs And Reject Negative Inputs Without Changing Bytes")]
-    [MemberData(nameof(SeedCases))]
-    public void ValidatesStrictSchemas(string file, string schema, bool accepted)
-    {
-        var bytes = ReadExample(file);
+        var bytes = ReadManifestExample(file);
         var before = bytes.ToArray();
-        if (accepted)
-        {
-            using var parsed = Reader.Read(bytes, schema);
-            Assert.Equal(JsonValueKind.Object, parsed.RootElement.ValueKind);
-        }
-        else
-            Assert.Throws<JsonException>(() => Reader.Read(bytes, schema));
+        ExtensionManifest Read() => new ExtensionManifestAdmission(Reader).ReadLocal(bytes);
+        if (accepted) Assert.Equal(1, Read().Version);
+        else Assert.Throws<JsonException>(Read);
         Assert.Equal(before, bytes);
     }
 
-    [Fact(DisplayName = "The Actual Schema Reader Preserves The Declared Managed Extension Identity And Entry")]
+    [Fact(DisplayName = "The Manifest Reader Preserves The Declared Managed Extension Identity And Entry")]
     public void ReadsManagedManifest()
     {
-        var input = ReadExample("managed-manifest.json");
-        var message = Reader.Read<ExtensionManifest>(input, "extension-manifest.schema.json");
+        var input = ReadManifestExample("managed-manifest.json");
+        var message = new ExtensionManifestAdmission(Reader).ReadCurrent(input, "example-managed");
         Assert.Equal("0.1.0", message.SdkVersion);
         Assert.Equal(1, message.Version);
         Assert.Equal("example-managed", message.ExtensionId);
         Assert.Equal("lib/NexusPipeline.Extensions.ExampleManaged.dll", message.Managed!.EntryAssembly);
     }
 
-    [Theory(DisplayName = "Ambiguous Or Non Finite Json Fails Before Schema Evaluation")]
+    [Theory(DisplayName = "Ambiguous Or Non Finite Json Fails At The Input Boundary")]
     [InlineData("{\"outer\":{\"value\":1,\"value\":2}}")]
     [InlineData("{\"value\":1e999}")]
     [InlineData("{\"value\":NaN}")]
@@ -131,15 +125,73 @@ public sealed class ContractBoundaryTests
         Assert.Equal(before, deep);
     }
 
-    [Theory(DisplayName = "Uuid Date And Uri Formats Are Assertions")]
-    [InlineData("event-state.json", "event.schema.json", "streamId", "not-a-uuid")]
-    [InlineData("event-state.json", "event.schema.json", "occurredAt", "2026-02-30T00:00:00Z")]
-    [InlineData("store-pointer.json", "store-pointer.schema.json", "catalogUrl", "https://")]
-    public void ChecksWireFormats(string file, string schema, string field, string value)
+    [Fact]
+    public void ReadsStoreEvidence()
+    {
+        var pointer = ExtensionCatalogVerifier.ReadPointer(Reader, ReadExample("store-pointer.json"));
+        var catalog = ExtensionCatalogVerifier.ValidateCatalog(Reader.Read<StoreCatalog>(ReadExample("store-catalog.json")), out _);
+        var signature = ExtensionCatalogVerifier.ReadSignature(Reader, ReadExample("detached-signature.json"));
+        Assert.Equal(pointer.GenerationId, catalog.GenerationId);
+        Assert.Equal("example-managed", Assert.Single(catalog.Entries).ExtensionId);
+        Assert.Equal("fixture-never-production", signature.KeyId);
+    }
+
+    [Theory]
+    [InlineData("store-pointer.json", "generationId", "not-a-uuid")]
+    [InlineData("store-pointer.json", "catalogUrl", "https://")]
+    [InlineData("store-catalog.json", "publishedAt", "2026-02-30T00:00:00Z")]
+    [InlineData("detached-signature.json", "format", "legacy.signature")]
+    public void RejectsMalformedStoreEvidence(string file, string field, string value)
     {
         var node = System.Text.Json.Nodes.JsonNode.Parse(ReadExample(file))!;
         node[field] = value;
-        Assert.Throws<JsonException>(() => Reader.Read(JsonSerializer.SerializeToUtf8Bytes(node), schema));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(node);
+        Assert.Throws<JsonException>(() =>
+        {
+            _ = file switch
+            {
+                "store-pointer.json" => (object)ExtensionCatalogVerifier.ReadPointer(Reader, bytes),
+                "store-catalog.json" => ExtensionCatalogVerifier.ValidateCatalog(Reader.Read<StoreCatalog>(bytes), out _),
+                _ => ExtensionCatalogVerifier.ReadSignature(Reader, bytes)
+            };
+        });
+    }
+
+    [Fact]
+    public void RejectsUnknownUpdateFeedMembers()
+    {
+        var original = ReadExample("update-feed.json");
+        var reader = new UpdateFeedCodec();
+        _ = reader.Read(original, HostUpdateChannel.Stable);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(original)!;
+        node["legacy"] = true;
+        Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(node), HostUpdateChannel.Stable));
+    }
+
+    [Theory]
+    [InlineData("discover", true)]
+    [InlineData("observe", false)]
+    [InlineData("version", false)]
+    [InlineData("missing-tasks", false)]
+    [InlineData("unknown-member", false)]
+    [InlineData("duplicate", false)]
+    public void ValidatesAdapterDiscoveryResponses(string caseName, bool valid)
+    {
+        var operation = Guid.NewGuid();
+        var node = new System.Text.Json.Nodes.JsonObject
+        {
+            ["format"] = "nexus.task.adapter", ["version"] = caseName == "version" ? 2 : 1,
+            ["direction"] = "response", ["phase"] = caseName == "observe" ? "observe" : "discover",
+            ["operationId"] = operation.ToString("D"), ["extensionId"] = "fixture"
+        };
+        if (caseName != "missing-tasks") node["tasks"] = new System.Text.Json.Nodes.JsonArray();
+        if (caseName == "unknown-member") node["unexpected"] = true;
+        var json = node.ToJsonString();
+        if (caseName == "duplicate") json = json[..^1] + ",\"version\":1}";
+        TaskAdapter Read() => new TaskMessageReader(Reader).ReadResponse(Encoding.UTF8.GetBytes(json),
+            new("fixture", operation, "discover", null, null, null));
+        if (valid) Assert.Empty(Read().Tasks!);
+        else Assert.Throws<JsonException>(Read);
     }
 
     private static byte[] ReadExample(string name)
@@ -148,5 +200,13 @@ public sealed class ContractBoundaryTests
         using var memory = new MemoryStream();
         stream.CopyTo(memory);
         return memory.ToArray();
+    }
+
+    private static byte[] ReadManifestExample(string name)
+    {
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(ReadExample(name))!.AsObject();
+        if (manifest.ContainsKey("contractFingerprint"))
+            manifest["contractFingerprint"] = SdkIdentity.ContractFingerprint;
+        return JsonSerializer.SerializeToUtf8Bytes(manifest);
     }
 }

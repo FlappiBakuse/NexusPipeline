@@ -13,12 +13,10 @@
     <InternalsVisibleTo Include="NexusPipeline.Host" />
     <InternalsVisibleTo Include="NexusPipeline.Installer" />
     <PackageReference Include="Jint" Version="4.17.0" />
-    <PackageReference Include="JsonSchema.Net" Version="9.4.1" />
     <PackageReference Include="MailKit" Version="4.18.1" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
-    <EmbeddedResource Include="../../contracts/schemas/*.schema.json" LogicalName="Contracts.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Storage/Sqlite/NexusStateSchema.sql" LogicalName="Storage.nexus.sql" />
     <EmbeddedResource Include="Security/release-trust.json" LogicalName="Security.ReleaseTrust.json" />
     <ProjectReference Include="../core/NexusPipeline.Core.csproj" />

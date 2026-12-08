@@ -60,8 +60,7 @@ public sealed class TaskAdapterExecutor
         var request = new ScriptSource { Format = "nexus.script.source", Version = 1, Direction = "request",
             OperationId = operationId.ToString("D"), ExtensionId = extensionId, Purpose = edit ? "edit" : null };
         var bytes = _script.Discover(JsonSerializer.SerializeToUtf8Bytes(request), linked.Token, list, read);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate source-discovery output returned by the external adapter.
-        var response = _reader.Read<ScriptSource>(bytes, "script-source.schema.json");
+        var response = AdapterMessageValidation.Validate(_reader.Read<ScriptSource>(bytes));
         AssertActive(identity, cancellation);
         if (response.Direction != "response" || response.OperationId != request.OperationId ||
             response.ExtensionId != extensionId || response.Purpose != request.Purpose)
@@ -245,8 +244,7 @@ public sealed class TaskMessageReader(ContractReader reader)
 
     private TaskAdapter ReadBound(ReadOnlyMemory<byte> bytes, TaskMessageIdentity expected, string direction)
     {
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate adapter protocol messages before checking their execution binding.
-        var message = reader.Read<TaskAdapter>(bytes, "task-adapter.schema.json");
+        var message = AdapterMessageValidation.Validate(reader.Read<TaskAdapter>(bytes));
         if (message.Direction != direction || message.ExtensionId != expected.ExtensionId || message.Phase != expected.Phase ||
             !Matches(message.OperationId, expected.OperationId) || !Matches(message.RunId, expected.RunId) ||
             !Matches(message.AttemptId, expected.AttemptId) || (expected.PlanDigest is not null && message.PlanDigest != expected.PlanDigest))
@@ -262,6 +260,6 @@ public sealed class TaskMessageReader(ContractReader reader)
 
     private static bool Matches(string? actual, Guid? expected)
     {
-        return expected is null ? actual is null : Guid.TryParse(actual, out var value) && value == expected;
+        return expected is null ? actual is null : Guid.TryParseExact(actual, "D", out var value) && value == expected;
     }
 }

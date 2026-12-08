@@ -101,7 +101,7 @@ internal static class ControlRequestValidation
         return body;
     }
 
-    private static void ValidatePatch(ConfigPatch patch)
+    internal static void ValidatePatch(ConfigPatch patch)
     {
         Require(patch.Format == "nexus.config.patch" && patch.Version == 1 && IsUuid(patch.OperationId) &&
             Text(patch.ResourceId, 1, 120) && patch.ExpectedRevision >= 1 && Digest(patch.SourceSha256));
@@ -110,7 +110,7 @@ internal static class ControlRequestValidation
             edit.Selector.Count is >= 1 and <= 64 && edit.Selector.All(ValidSelector)));
     }
 
-    private static bool ValidSelector(JsonElement step)
+    internal static bool ValidSelector(JsonElement step)
     {
         if (step.ValueKind == JsonValueKind.String) return Text(step.GetString(), 1, 256);
         if (step.ValueKind == JsonValueKind.Number) return step.TryGetInt32(out var index) && index >= 0;

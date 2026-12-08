@@ -105,13 +105,8 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
         catch { LocalArchiveDraft.RemoveOwned(name, owned); throw; }
     }
 
-    private static ExtensionManifest ReadManifest(ContractReader contracts, byte[] bytes)
-    {
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the untrusted local extension manifest before using its declared extension ID.
-        var manifest = contracts.Read<ExtensionManifest>(bytes, "extension-manifest.schema.json");
-        ExtensionIdentifiers.Require(manifest.ExtensionId);
-        return new ExtensionManifestAdmission(contracts).ReadCurrent(bytes, manifest.ExtensionId);
-    }
+    private static ExtensionManifest ReadManifest(ContractReader contracts, byte[] bytes) =>
+        new ExtensionManifestAdmission(contracts).ReadLocal(bytes);
 
     private static ExtensionCatalogEntry Describe(ExtensionManifest manifest, long bytes, string sha, string manifestSha) =>
         new(manifest.ExtensionId, manifest.ArtifactName, manifest.PackageVersion, manifest.Kind, manifest.MinHostVersion,

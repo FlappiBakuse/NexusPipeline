@@ -22,8 +22,7 @@ public sealed class AutomationBundleCodec(ContractReader contracts)
     {
         if (input.Length is 0 or > StrictJson.MaximumBytes) throw new JsonException("invalid_json_size");
         var ownedInput = input.ToArray();
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate an untrusted import bundle before interpreting definitions and freezing input.
-        var wire = contracts.Read<AutomationBundle>(ownedInput, "automation-bundle.schema.json");
+        var wire = new AutomationBundleReader(contracts).Read(ownedInput);
         var bundleId = Id(wire.BundleId);
         var roots = wire.Roots.Select(value => new AutomationRoot(Id(value.Id), 0, value.Name,
             Enum.Parse<AutomationRootKind>(value.Kind, true), selectedRoots.TryGetValue(Id(value.Id), out var path)
@@ -108,14 +107,7 @@ public sealed class AutomationBundleCodec(ContractReader contracts)
             wire.Bindings.Count > 4096 || wire.Queues.Count > 4096 || wire.Schedules.Count > 4096 ||
             wire.EmulatorGroups.Count > 4096 || wire.EmulatorInstances.Count > 4096 || wire.Attachments.Count > 256)
             throw ControlRequestJson.Invalid();
-        foreach (var attachment in wire.Attachments)
-        {
-            if (!ControlRequestJson.Digest(attachment.Sha256) || attachment.SizeBytes is < 0 or > 8388608 ||
-                !ControlRequestJson.Text(attachment.Path, 1, 240) || attachment.Path.Any(character =>
-                    character is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '.' or '@' or '/' or '-')))
-                throw ControlRequestJson.Invalid();
-            PhysicalPathPolicy.ValidateRelativePath(attachment.Path);
-        }
+        AutomationBundleReader.ValidateAttachments(wire.Attachments);
         return BoundedJson.Serialize(wire, null);
     }
 

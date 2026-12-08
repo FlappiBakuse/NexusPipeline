@@ -16,6 +16,8 @@
     <EmbeddedResource Include="$(NexusWebRoot)/**/*" Condition="'$(NexusWebRoot)' != '' and ('$(NexusFastBuild)' != 'true' or '$(NexusTestHost)' != 'true')">
       <LogicalName>nexus.web/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="../../contracts/schemas/common.schema.json;../../contracts/schemas/control-configuration-import.schema.json;../../contracts/schemas/control-emulator-discover.schema.json;../../contracts/schemas/control-execution-cancellation.schema.json;../../contracts/schemas/control-execution-selection.schema.json;../../contracts/schemas/control-notification-command.schema.json;../../contracts/schemas/control-project-command.schema.json;../../contracts/schemas/control-script-source.schema.json"
+        LogicalName="Contracts.%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="NexusPipeline.StorageTests" />
     <ProjectReference Include="../../src/core/NexusPipeline.Core.csproj" />
     <ProjectReference Include="../../src/platform/NexusPipeline.Platform.csproj" />

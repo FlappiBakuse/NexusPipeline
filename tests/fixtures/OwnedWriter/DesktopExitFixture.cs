@@ -15,7 +15,7 @@ internal static class DesktopExitFixture
         var challenge = Guid.NewGuid();
         using var connected = await http.GetAsync("control/v1/desktop/session?correlationId=" + challenge);
         connected.EnsureSuccessStatusCode();
-        using var session = proofs.Read(await connected.Content.ReadAsByteArrayAsync(), key, "desktop-session.schema.json");
+        using var session = proofs.Read(await connected.Content.ReadAsByteArrayAsync(), key);
         if (session.RootElement.GetProperty("correlationId").GetGuid() != challenge) throw new IOException("Unexpected handshake challenge");
         var correlation = Guid.NewGuid();
         var identity = session.RootElement;
@@ -26,7 +26,7 @@ internal static class DesktopExitFixture
             sessionId = identity.GetProperty("sessionId").GetGuid()
         });
         response.EnsureSuccessStatusCode();
-        using var permit = proofs.Read(await response.Content.ReadAsByteArrayAsync(), key, "desktop-channel.schema.json");
+        using var permit = proofs.Read(await response.Content.ReadAsByteArrayAsync(), key);
         var approved = permit.RootElement;
         if (approved.GetProperty("type").GetString() != "close.permit" || !approved.GetProperty("isApproved").GetBoolean() ||
             approved.GetProperty("correlationId").GetGuid() != correlation || approved.GetProperty("expiresAt").GetDateTimeOffset() <= DateTimeOffset.UtcNow ||

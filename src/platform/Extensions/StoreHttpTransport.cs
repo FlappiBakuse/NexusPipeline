@@ -1,6 +1,5 @@
 using System.Net;
 using NexusPipeline.Core.Extensions;
-using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Extensions;
@@ -32,8 +31,7 @@ internal sealed class StoreHttpTransport : IDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         using var client = CreateClient();
         var pointer = await Metadata(client, _trust.PointerUrl(channel), timeout.Token);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the remote store pointer before using its URLs to fetch catalog evidence.
-        var hint = _contracts.Read<StorePointer>(pointer, "store-pointer.schema.json");
+        var hint = ExtensionCatalogVerifier.ReadPointer(_contracts, pointer);
         var expected = channel switch
         { ExtensionStoreChannel.Stable => "stable", ExtensionStoreChannel.Develop => "develop", _ => throw Invalid() };
         if (hint.Channel != expected || !Guid.TryParseExact(hint.GenerationId, "D", out var generation) || generation == Guid.Empty)
@@ -41,7 +39,7 @@ internal sealed class StoreHttpTransport : IDisposable
         _trust.RequireCatalogUrls(channel, generation, hint.CatalogUrl, hint.SignatureUrl);
         var catalog = await Metadata(client, new(hint.CatalogUrl), timeout.Token);
         var signature = await Metadata(client, new(hint.SignatureUrl), timeout.Token);
-        return _verifier.Verify(pointer, catalog, signature, channel);
+        return _verifier.Verify(pointer, catalog, signature, channel, hint);
     }
 
     internal async Task Artifact(VerifiedExtensionCatalog catalog, string extensionId, Stream destination,

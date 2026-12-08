@@ -32,7 +32,7 @@ public sealed class DesktopControlTests
         using (var wrong = await http.PostAsJsonAsync("control/v1/desktop/frontend/bind", wrongSession)) Assert.Equal(HttpStatusCode.Forbidden, wrong.StatusCode);
         using var accepted = await http.PostAsJsonAsync("control/v1/desktop/frontend/bind", request); Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
         var bytes = await accepted.Content.ReadAsByteArrayAsync();
-        using var proof = new DesktopProofReader(new ContractReader()).Read(bytes, host.VerificationKey!, "desktop-frontend.schema.json");
+        using var proof = new DesktopProofReader(new ContractReader()).Read(bytes, host.VerificationKey!);
         Assert.Equal(client, proof.RootElement.GetProperty("frontendClientId").GetGuid());
         Assert.Equal((string)request["correlationId"], proof.RootElement.GetProperty("correlationId").GetString());
         File.WriteAllBytes(Path.Combine(root, "signed-frontend.json"), bytes);
@@ -59,7 +59,7 @@ public sealed class DesktopControlTests
         File.WriteAllText(Path.Combine(root, "close-verification-key.txt"), host.VerificationKey!);
         File.WriteAllBytes(Path.Combine(root, "close-request.json"), JsonSerializer.SerializeToUtf8Bytes(request));
         using var proof = new DesktopProofReader(new ContractReader()).Read(responseBytes,
-            host.VerificationKey!, "desktop-channel.schema.json");
+            host.VerificationKey!);
         Assert.Equal("close.permit", proof.RootElement.GetProperty("type").GetString());
         Assert.Equal((string)request["correlationId"], proof.RootElement.GetProperty("correlationId").GetString());
         Assert.NotEqual(Guid.Empty, proof.RootElement.GetProperty("permitId").GetGuid());
@@ -139,7 +139,7 @@ public sealed class DesktopControlTests
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
         var bytes = await response.Content.ReadAsByteArrayAsync();
         using var document = new DesktopProofReader(new ContractReader()).Read(bytes,
-            verificationKey, "desktop-session.schema.json");
+            verificationKey);
         Assert.Equal(challenge, document.RootElement.GetProperty("correlationId").GetString());
         if (corpusRoot is not null)
         {

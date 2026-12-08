@@ -37,7 +37,7 @@ public sealed class AutomationProfileTests
         var contracts = new ContractReader();
         var codec = new AutomationBundleCodec(contracts);
         var export = codec.Encode(catalog, DateTimeOffset.UtcNow, default, null);
-        using var exported = contracts.Read(export, "automation-bundle.schema.json");
+        using var exported = StrictJson.Parse(export);
         var wire = exported.RootElement;
         Assert.Equal("nexus.automation.bundle", wire.GetProperty("format").GetString());
         Assert.Equal(1, wire.GetProperty("version").GetInt32());

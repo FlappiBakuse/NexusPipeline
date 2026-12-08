@@ -14,7 +14,6 @@
     "NexusPipeline.ContractTests.ScheduledWorkTests",
     "NexusPipeline.ContractTests.SecretPortTests",
     "NexusPipeline.ContractTests.SourceAdapterTests",
-    "NexusPipeline.ContractTests.TaskScriptTests",
-    "NexusPipeline.ContractTests.UpdateContractsTests"
+    "NexusPipeline.ContractTests.TaskScriptTests"
   ]
 }

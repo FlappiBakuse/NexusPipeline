@@ -25,14 +25,14 @@ public sealed class AutomationImportPreviewer(RuntimeInstance instance, Contract
 
     internal AutomationImportPreview Preview(Guid operationId, ReadOnlyMemory<byte> input,
         IReadOnlyDictionary<Guid, string> selectedRoots, long expectedRevision,
-        List<IDisposable>? held)
+        List<IDisposable>? held, ParsedAutomationBundle? parsedBundle = null)
     {
         if (operationId == Guid.Empty || database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new AutomationDefinitionException("automation_import_instance_unbound");
         var current = new AutomationDefinitionStore(database).Read();
         if (current.Revision != expectedRevision) throw new AutomationConflictException();
         if (input.Length is 0 or > StrictJson.MaximumBytes) throw new System.Text.Json.JsonException("invalid_json_size");
-        var parsed = new AutomationBundleCodec(contracts).Decode(input.ToArray(), selectedRoots, expectedRevision);
+        var parsed = parsedBundle ?? new AutomationBundleCodec(contracts).Decode(input, selectedRoots, expectedRevision);
         parsed = AutomationTemplateIdentity.Remap(parsed, operationId);
         parsed = parsed with { Definitions = BindCurrentRevisions(current, parsed.Definitions, parsed.IsScriptTemplate) };
         _ = AutomationEdits.Apply(current, parsed.Definitions);
