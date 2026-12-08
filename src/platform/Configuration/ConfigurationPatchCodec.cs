@@ -6,17 +6,21 @@ using System.Text.Json;
 
 namespace NexusPipeline.Platform.Configuration;
 
-public sealed class ConfigurationPatchReader(ContractReader contracts)
+internal static class ConfigurationPatchReader
 {
-    // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the caller-supplied patch document before applying configuration edits.
-    public ConfigurationPatchRequest Read(ReadOnlyMemory<byte> bytes) => Decode(contracts.Read<ConfigPatch>(bytes, "config-patch.schema.json"));
-
     internal static ConfigurationPatchRequest DecodeValidated(JsonElement value) =>
-        Decode(value.Deserialize<ConfigPatch>() ?? throw new JsonException("null_contract"));
+        Decode(StrictJson.ReadFrozen<ConfigPatch>(value));
 
     internal static ConfigurationPatchRequest Decode(ConfigPatch wire)
     {
-        var binding = new ConfigurationPatchBinding(Guid.Parse(wire.OperationId), wire.ResourceId, wire.ExpectedRevision, wire.SourceSha256);
+        if (wire.Format != "nexus.config.patch" || wire.Version != 1 ||
+            !Guid.TryParseExact(wire.OperationId, "D", out var operation) ||
+            wire.ExpectedRevision < 1 || !ControlRequestJson.Digest(wire.SourceSha256) ||
+            !ControlRequestJson.Text(wire.ResourceId, 1, 120) || wire.Edits is not { Count: >= 1 and <= 256 } ||
+            wire.Edits.Any(edit => edit is null || edit.Selector is not { Count: >= 1 and <= 64 } ||
+                edit.ExpectedExists == false && edit.Expected.ValueKind != JsonValueKind.Null))
+            throw ControlRequestJson.Invalid();
+        var binding = new ConfigurationPatchBinding(operation, wire.ResourceId, wire.ExpectedRevision, wire.SourceSha256);
         return ConfigurationPatchPolicy.Freeze(new ConfigurationPatchRequest(binding, wire.Edits.Select(edit => new ConfigurationValueEdit(
             ConfigurationSelectorProtocol.Read(edit.Selector, false), edit.Expected, edit.Value, edit.ExpectedExists ?? true)).ToImmutableArray()));
     }
@@ -70,10 +74,20 @@ internal static class ConfigurationSelectorProtocol
         {
             JsonValueKind.String => (ConfigurationSelectorStep)new ConfigurationProperty(step.GetString()!),
             JsonValueKind.Number when step.TryGetInt32(out var index) => new ConfigurationIndex(index),
-            JsonValueKind.Object => new ConfigurationMatch(step.GetProperty("match").GetProperty("property").GetString()!,
-                step.GetProperty("match").GetProperty("value").GetString()!),
+            JsonValueKind.Object => ReadMatch(step),
             _ => throw new ConfigurationException("configuration_selector_invalid")
         }).ToImmutableArray()), allowRoot);
+
+    private static ConfigurationMatch ReadMatch(JsonElement step)
+    {
+        if (step.EnumerateObject().Count() != 1 || !step.TryGetProperty("match", out var match) ||
+            match.ValueKind != JsonValueKind.Object || match.EnumerateObject().Count() != 2 ||
+            !match.TryGetProperty("property", out var property) || property.ValueKind != JsonValueKind.String ||
+            !match.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String ||
+            !ControlRequestJson.Text(property.GetString(), 1, 256) || !ControlRequestJson.Text(value.GetString(), 1, 256))
+            throw ControlRequestJson.Invalid();
+        return new(property.GetString()!, value.GetString()!);
+    }
 
     internal static IReadOnlyList<JsonElement> Write(ConfigurationSelector selector, bool allowRoot) =>
         ConfigurationPatchPolicy.Freeze(selector, allowRoot).Steps.Select(Step).ToArray();

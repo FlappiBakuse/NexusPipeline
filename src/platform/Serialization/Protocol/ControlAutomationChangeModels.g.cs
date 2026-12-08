@@ -6,177 +6,130 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChange
 {
-    /// <summary>Schema field <c>format</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("format")]
     public required string Format { get; init; }
-    /// <summary>Schema field <c>version</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>operationId</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("operationId")]
     public required string OperationId { get; init; }
-    /// <summary>Schema field <c>expectedCatalogRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedCatalogRevision")]
     public required long ExpectedCatalogRevision { get; init; }
-    /// <summary>Schema field <c>roots</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("roots")]
     public required IReadOnlyList<ControlAutomationChangeRootsItem> Roots { get; init; }
-    /// <summary>Schema field <c>scripts</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("scripts")]
     public required IReadOnlyList<ControlAutomationChangeScriptsItem> Scripts { get; init; }
-    /// <summary>Schema field <c>users</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("users")]
     public required IReadOnlyList<ControlAutomationChangeUsersItem> Users { get; init; }
-    /// <summary>Schema field <c>bindings</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("bindings")]
     public required IReadOnlyList<ControlAutomationChangeBindingsItem> Bindings { get; init; }
-    /// <summary>Schema field <c>queues</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("queues")]
     public required IReadOnlyList<ControlAutomationChangeQueuesItem> Queues { get; init; }
-    /// <summary>Schema field <c>schedules</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("schedules")]
     public required IReadOnlyList<ControlAutomationChangeSchedulesItem> Schedules { get; init; }
-    /// <summary>Schema field <c>removed</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("removed")]
     public required IReadOnlyList<ControlAutomationChangeRemovedItem> Removed { get; init; }
-    /// <summary>Schema field <c>emulatorGroups</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("emulatorGroups")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ControlAutomationChangeEmulatorGroupsItem>? EmulatorGroups { get; init; }
-    /// <summary>Schema field <c>emulatorInstances</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("emulatorInstances")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ControlAutomationChangeEmulatorInstancesItem>? EmulatorInstances { get; init; }
-    /// <summary>Schema field <c>mergeEmulators</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("mergeEmulators")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<EmulatorCatalogCandidate>? MergeEmulators { get; init; }
-    /// <summary>Schema field <c>restoreRemovedEmulators</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("restoreRemovedEmulators")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? RestoreRemovedEmulators { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeBindingsItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required AutomationRelationsBinding Value { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeEmulatorGroupsItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required EmulatorCatalogGroup Value { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeEmulatorInstancesItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required EmulatorCatalogInstance Value { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeQueuesItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required AutomationRelationsQueue Value { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeRemovedItem
 {
-    /// <summary>Schema field <c>kind</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
-    /// <summary>Schema field <c>id</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeRootsItem
 {
-    /// <summary>Schema field <c>id</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>name</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("name")]
     public required string Name { get; init; }
-    /// <summary>Schema field <c>kind</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
-    /// <summary>Schema field <c>path</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("path")]
     public required string Path { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeSchedulesItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required AutomationRelationsSchedule Value { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeScriptsItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required AutomationScriptScript Value { get; init; }
 }
 
-/// <summary>Wire shape from control-automation-change.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationChangeUsersItem
 {
-    /// <summary>Schema field <c>expectedRevision</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("expectedRevision")]
     public required long ExpectedRevision { get; init; }
-    /// <summary>Schema field <c>value</c>; constraints are owned by control-automation-change.schema.json.</summary>
     [JsonPropertyName("value")]
     public required AutomationRelationsUser Value { get; init; }
 }

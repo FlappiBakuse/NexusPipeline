@@ -6,29 +6,21 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from control-script-source.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlScriptSource
 {
-    /// <summary>Schema field <c>format</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("format")]
     public required string Format { get; init; }
-    /// <summary>Schema field <c>version</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>operationId</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("operationId")]
     public required string OperationId { get; init; }
-    /// <summary>Schema field <c>extensionId</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("extensionId")]
     public required string ExtensionId { get; init; }
-    /// <summary>Schema field <c>expectedInstalledRevision</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("expectedInstalledRevision")]
     public required long ExpectedInstalledRevision { get; init; }
-    /// <summary>Schema field <c>rootPath</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("rootPath")]
     public required string RootPath { get; init; }
-    /// <summary>Schema field <c>purpose</c>; constraints are owned by control-script-source.schema.json.</summary>
     [JsonPropertyName("purpose")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Purpose { get; init; }

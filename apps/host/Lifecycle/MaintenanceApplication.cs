@@ -61,7 +61,7 @@ internal static class MaintenanceApplication
             {
                 failure = 15;
                 var trust = UpdateReleaseTrust.Configured() ?? throw MaintenanceEntry.Invalid();
-                var verifier = new UpdateFeedVerifier(contracts, trust.Policy);
+                var verifier = new UpdateFeedVerifier(trust.Policy);
                 HostPayloadExchange.Apply(instance, entry.InstalledRoot, contracts, database, verifier, update);
                 failure = 16;
                 await StartSuccessorAsync(entry, lease, () =>

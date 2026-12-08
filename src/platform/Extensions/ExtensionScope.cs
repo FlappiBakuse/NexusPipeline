@@ -144,14 +144,13 @@ public sealed class NotificationSubmissionPort : INotificationSubmissionPort
     private readonly ExtensionScope _scope;
     private readonly INotificationSubmissionAuthorization _authorization;
     private readonly INotificationSubmissionQueue _queue;
-    private readonly ContractReader _reader;
     private readonly bool _declared;
 
     public NotificationSubmissionPort(ExtensionManifest manifest, ExtensionScope scope, INotificationSubmissionAuthorization authorization,
         INotificationSubmissionQueue queue, ContractReader reader)
     {
         var admitted = new ExtensionManifestAdmission(reader).ReadCurrent(JsonSerializer.SerializeToUtf8Bytes(manifest), scope.Activation.ExtensionId);
-        _scope = scope; _authorization = authorization; _queue = queue; _reader = reader;
+        _scope = scope; _authorization = authorization; _queue = queue;
         _declared = admitted.Capabilities.Contains("notification.submit", StringComparer.Ordinal);
     }
 
@@ -161,10 +160,14 @@ public sealed class NotificationSubmissionPort : INotificationSubmissionPort
         _scope.Cancellation.ThrowIfCancellationRequested();
         if (!_scope.IsPublished) throw new UnauthorizedAccessException("extension_activation_not_published");
         if (!_declared) throw new UnauthorizedAccessException("notification_submit_capability_required");
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate a managed plugin's notification submission before accepting it.
-        var validated = _reader.Read<WireSubmission>(JsonSerializer.SerializeToUtf8Bytes(submission), "notification-submission.schema.json");
-        var intent = new CoreSubmission(_scope.Activation.ExtensionId, ScheduledInvocationWire.FromWire(validated.Invocation),
-            Guid.Parse(validated.OperationId), validated.NotificationTaskIds.Select(Guid.Parse).ToArray(), validated.Title, validated.Body);
+        if (submission is null || submission.Format != "nexus.notification.submission" || submission.Version != 1 ||
+            !Guid.TryParseExact(submission.OperationId, "D", out var operation) ||
+            !ControlRequestJson.Text(submission.Title, 1, 200) || !ControlRequestJson.Text(submission.Body, 1, 4000))
+            throw ControlRequestJson.Invalid();
+        var notificationIds = ScheduledInvocationWire.ReadIds(submission.NotificationTaskIds, 99);
+        if (notificationIds.IsEmpty) throw ControlRequestJson.Invalid();
+        var intent = new CoreSubmission(_scope.Activation.ExtensionId, ScheduledInvocationWire.FromWire(submission.Invocation),
+            operation, notificationIds, submission.Title, submission.Body);
         _authorization.AssertAllowed(intent);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _scope.Cancellation);
         var acceptance = await _queue.AcceptAsync(intent, linked.Token).ConfigureAwait(false);

@@ -15,7 +15,7 @@ internal sealed class UpdateFeedFixture : IDisposable
     internal static readonly Uri StoreRoot = new("https://store.example.test/metadata/store/1/");
     internal static readonly Uri Artifacts = new("https://assets.example.test/releases/download/");
 
-    internal UpdateFeedVerifier Verifier(byte[]? publicKey = null, long floor = 1) => new(Contracts,
+    internal UpdateFeedVerifier Verifier(byte[]? publicKey = null, long floor = 1) => new(
         new UpdateTrustPolicy(new Dictionary<string, byte[]> { ["fixture-only"] = publicKey ?? Signer.ExportSubjectPublicKeyInfo() },
             FeedRoot, StoreRoot, [Artifacts], floor, floor, "0.18.0", "production"));
 

@@ -6,29 +6,21 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from desktop-session.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DesktopSession
 {
-    /// <summary>Schema field <c>format</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("format")]
     public required string Format { get; init; }
-    /// <summary>Schema field <c>version</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>instanceId</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("instanceId")]
     public required string InstanceId { get; init; }
-    /// <summary>Schema field <c>clientId</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("clientId")]
     public required string ClientId { get; init; }
-    /// <summary>Schema field <c>sessionId</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("sessionId")]
     public required string SessionId { get; init; }
-    /// <summary>Schema field <c>correlationId</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("correlationId")]
     public required string CorrelationId { get; init; }
-    /// <summary>Schema field <c>capabilities</c>; constraints are owned by desktop-session.schema.json.</summary>
     [JsonPropertyName("capabilities")]
     public required IReadOnlyList<string> Capabilities { get; init; }
 }

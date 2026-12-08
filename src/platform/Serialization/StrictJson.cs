@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -53,6 +54,10 @@ public static class StrictJson
     public const int MaximumBytes = 2 * 1024 * 1024;
     public const int MaximumDepth = 64;
     public const int MaximumStringBytes = 256 * 1024;
+
+    internal static bool ReadUtc(string? value, out DateTimeOffset timestamp) =>
+        DateTimeOffset.TryParseExact(value, "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out timestamp);
 
     internal static byte[] CanonicalBytes(JsonElement value)
     {

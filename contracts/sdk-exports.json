@@ -80,10 +80,6 @@
     "automation-binding-source.schema.json"
   ],
   "internalRoots": [
-    "asset-preparation-defs.schema.json",
-    "asset-preparation-plan.schema.json",
-    "asset-preparation-receipt.schema.json",
-    "asset-preparation-workspace.schema.json",
     "configuration-edit-output-reference.schema.json",
     "configuration-edit-output.schema.json",
     "configuration-exchange-plan.schema.json",
@@ -95,7 +91,6 @@
     "execution-plan.schema.json",
     "execution-provider.schema.json",
     "execution-target.schema.json",
-    "file-cleanup-plan.schema.json",
     "file-tree.schema.json",
     "instance.schema.json",
     "payload-apply-plan.schema.json",

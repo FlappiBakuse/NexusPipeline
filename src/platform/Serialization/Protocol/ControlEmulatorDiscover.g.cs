@@ -6,21 +6,16 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from control-emulator-discover.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlEmulatorDiscover
 {
-    /// <summary>Schema field <c>format</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("format")]
     public required string Format { get; init; }
-    /// <summary>Schema field <c>version</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>expectedCatalogRevision</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("expectedCatalogRevision")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? ExpectedCatalogRevision { get; init; }
-    /// <summary>Schema field <c>rootIds</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("rootIds")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? RootIds { get; init; }

@@ -6,17 +6,13 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from control-extension-reconcile.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlExtensionReconcile
 {
-    /// <summary>Schema field <c>extensionId</c>; constraints are owned by control-extension-reconcile.schema.json.</summary>
     [JsonPropertyName("extensionId")]
     public required string ExtensionId { get; init; }
-    /// <summary>Schema field <c>expectedInstalledRevision</c>; constraints are owned by control-extension-reconcile.schema.json.</summary>
     [JsonPropertyName("expectedInstalledRevision")]
     public required long ExpectedInstalledRevision { get; init; }
-    /// <summary>Schema field <c>expectedSettingsRevision</c>; constraints are owned by control-extension-reconcile.schema.json.</summary>
     [JsonPropertyName("expectedSettingsRevision")]
     public required long ExpectedSettingsRevision { get; init; }
 }

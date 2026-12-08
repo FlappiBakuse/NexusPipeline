@@ -6,12 +6,7 @@ namespace NexusPipeline.Platform.Storage;
 
 public sealed class InstanceRoot
 {
-    private readonly ContractReader _contracts;
-
-    public InstanceRoot(ContractReader contracts)
-    {
-        _contracts = contracts;
-    }
+    public InstanceRoot(ContractReader contracts) => ArgumentNullException.ThrowIfNull(contracts);
 
     public RuntimeInstance OpenOrCreate(string requestedRoot)
     {
@@ -67,8 +62,11 @@ public sealed class InstanceRoot
             throw new IOException("invalid_runtime_identity");
         var identityBytes = new byte[checked((int)input.Length)];
         input.ReadExactly(identityBytes);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the on-disk instance identity anchoring DPAPI entropy before opening the runtime.
-        var identity = _contracts.Read<Instance>(identityBytes, "instance.schema.json");
+        var identity = StrictJson.ReadFrozen<Instance>(identityBytes);
+        if (identity.Format != "nexus.instance" || identity.Version != 1 || identity.DataFormatVersion != RuntimeLayout.DataFormatVersion ||
+            !ControlRequestJson.Text(identity.RuntimeRoot, 1, 1024) || !ControlRequestJson.IsUuid(identity.InstanceId) ||
+            !StrictJson.ReadUtc(identity.CreatedAt, out _))
+            throw ControlRequestJson.Invalid();
         if (!string.Equals(root, identity.RuntimeRoot, StringComparison.OrdinalIgnoreCase))
             throw new IOException("runtime_identity_path_mismatch");
         return ConvertIdentity(identity);

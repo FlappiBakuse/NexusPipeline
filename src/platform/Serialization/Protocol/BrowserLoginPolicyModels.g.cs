@@ -6,161 +6,116 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicy
 {
-    /// <summary>Schema field <c>id</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>startUrl</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("startUrl")]
     public required string StartUrl { get; init; }
-    /// <summary>Schema field <c>origins</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("origins")]
     public required IReadOnlyList<string> Origins { get; init; }
-    /// <summary>Schema field <c>popupOrigins</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("popupOrigins")]
     public required IReadOnlyList<string> PopupOrigins { get; init; }
-    /// <summary>Schema field <c>cookies</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("cookies")]
     public required IReadOnlyList<BrowserLoginPolicyCookie> Cookies { get; init; }
-    /// <summary>Schema field <c>storage</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("storage")]
     public required IReadOnlyList<BrowserLoginPolicyStorage> Storage { get; init; }
-    /// <summary>Schema field <c>jsonRequests</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("jsonRequests")]
     public required IReadOnlyList<BrowserLoginPolicyJsonRequest> JsonRequests { get; init; }
-    /// <summary>Schema field <c>readySets</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("readySets")]
     public required IReadOnlyList<IReadOnlyList<string>> ReadySets { get; init; }
-    /// <summary>Schema field <c>checks</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("checks")]
     public required IReadOnlyList<BrowserLoginPolicyCheck> Checks { get; init; }
-    /// <summary>Schema field <c>equalSets</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("equalSets")]
     public required IReadOnlyList<IReadOnlyList<string>> EqualSets { get; init; }
-    /// <summary>Schema field <c>pageActions</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("pageActions")]
     public required BrowserLoginPolicyPageActions PageActions { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyCheck
 {
-    /// <summary>Schema field <c>id</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>kind</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
-    /// <summary>Schema field <c>path</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("path")]
     public required IReadOnlyList<string> Path { get; init; }
-    /// <summary>Schema field <c>maximumLength</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("maximumLength")]
     public required long MaximumLength { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyCookie
 {
-    /// <summary>Schema field <c>id</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>domain</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("domain")]
     public required string Domain { get; init; }
-    /// <summary>Schema field <c>path</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("path")]
     public required string Path { get; init; }
-    /// <summary>Schema field <c>name</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("name")]
     public required string Name { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyJsonRequest
 {
-    /// <summary>Schema field <c>id</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>origin</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("origin")]
     public required string Origin { get; init; }
-    /// <summary>Schema field <c>endpoint</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("endpoint")]
     public required string Endpoint { get; init; }
-    /// <summary>Schema field <c>method</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("method")]
     public required string Method { get; init; }
-    /// <summary>Schema field <c>selector</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("selector")]
     public required IReadOnlyList<string> Selector { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyPageActions
 {
-    /// <summary>Schema field <c>stopWhen</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("stopWhen")]
     public required IReadOnlyList<BrowserLoginPolicyPageMatch> StopWhen { get; init; }
-    /// <summary>Schema field <c>clicks</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("clicks")]
     public required IReadOnlyList<BrowserLoginPolicyPageClick> Clicks { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyPageClick
 {
-    /// <summary>Schema field <c>target</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("target")]
     public required BrowserLoginPolicyPageMatch Target { get; init; }
-    /// <summary>Schema field <c>unique</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("unique")]
     public required bool Unique { get; init; }
-    /// <summary>Schema field <c>requiresSelector</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("requiresSelector")]
     public required string RequiresSelector { get; init; }
-    /// <summary>Schema field <c>unlessSelector</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("unlessSelector")]
     public required string UnlessSelector { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyPageMatch
 {
-    /// <summary>Schema field <c>selector</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("selector")]
     public required string Selector { get; init; }
-    /// <summary>Schema field <c>kind</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
-    /// <summary>Schema field <c>labels</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("labels")]
     public required IReadOnlyList<string> Labels { get; init; }
 }
 
-/// <summary>Wire shape from browser-login-policy.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BrowserLoginPolicyStorage
 {
-    /// <summary>Schema field <c>id</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("id")]
     public required string Id { get; init; }
-    /// <summary>Schema field <c>origin</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("origin")]
     public required string Origin { get; init; }
-    /// <summary>Schema field <c>storage</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("storage")]
     public required string Storage { get; init; }
-    /// <summary>Schema field <c>key</c>; constraints are owned by browser-login-policy.schema.json.</summary>
     [JsonPropertyName("key")]
     public required string Key { get; init; }
 }

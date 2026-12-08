@@ -112,8 +112,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         RequireSubject(serverSubject);
         using var source = new ResolvedAdapterSelection(_instance, _database, _lease, _resources, _contracts, _roots, selection, requireCaller: requireCaller, actualRoot: null, draft: null);
         var response = await PrepareConfigurationAsync(source, cancellationToken).ConfigureAwait(false);
-        var reader = new ConfigurationPatchReader(_contracts);
-        var patches = (response.ConfigPatches ?? []).Select(patch => reader.Read(JsonSerializer.SerializeToUtf8Bytes(patch))).ToImmutableArray();
+        var patches = (response.ConfigPatches ?? []).Select(ConfigurationPatchReader.Decode).ToImmutableArray();
         var diagnostics = Diagnostics(response);
         return new(source.Stamp, patches, diagnostics, ProposalDigest(source.Stamp, patches, diagnostics));
     }
@@ -319,8 +318,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         int index, string expected, CancellationToken cancellationToken)
     {
         var response = await PrepareConfigurationAsync(source, cancellationToken).ConfigureAwait(false);
-        var patches = (response.ConfigPatches ?? []).Select(patch => new ConfigurationPatchReader(_contracts)
-            .Read(JsonSerializer.SerializeToUtf8Bytes(patch))).ToImmutableArray();
+        var patches = (response.ConfigPatches ?? []).Select(ConfigurationPatchReader.Decode).ToImmutableArray();
         var diagnostics = Diagnostics(response);
         if (ProposalDigest(source.Stamp, patches, diagnostics) != expected || index >= patches.Length)
             throw new IOException("adapter_repair_proposal_changed");

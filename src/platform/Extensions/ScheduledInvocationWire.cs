@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Collections.Immutable;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Core.Secrets;
@@ -18,10 +20,33 @@ internal static class ScheduledInvocationWire
         NotificationTaskIds = Array.AsReadOnly(invocation.NotificationTaskIds.Select(id => id.ToString("D")).ToArray())
     };
 
-    internal static FrozenScheduledInvocation FromWire(ScheduledInvocation invocation) => new(Guid.Parse(invocation.InstanceId),
-        Guid.Parse(invocation.OccurrenceId), Guid.Parse(invocation.RunId), Guid.Parse(invocation.AttemptId), Guid.Parse(invocation.SubjectId),
-        Guid.Parse(invocation.NotificationOperationId), DateTimeOffset.Parse(invocation.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-        invocation.NotificationTaskIds.Select(Guid.Parse).ToArray());
+    internal static FrozenScheduledInvocation FromWire(ScheduledInvocation invocation)
+    {
+        if (invocation is null || invocation.Format != "nexus.schedule.invocation" || invocation.Version != 1 ||
+            !Guid.TryParseExact(invocation.InstanceId, "D", out var instance) ||
+            !Guid.TryParseExact(invocation.OccurrenceId, "D", out var occurrence) ||
+            !Guid.TryParseExact(invocation.RunId, "D", out var run) || !Guid.TryParseExact(invocation.AttemptId, "D", out var attempt) ||
+            !Guid.TryParseExact(invocation.SubjectId, "D", out var subject) ||
+            !Guid.TryParseExact(invocation.NotificationOperationId, "D", out var operation) ||
+            !DateTimeOffset.TryParseExact(invocation.DeadlineUtc, "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var deadline) || invocation.DeadlineUtc is not { Length: >= 20 })
+            throw ControlRequestJson.Invalid();
+        return new(instance, occurrence, run, attempt, subject, operation, deadline, ReadIds(invocation.NotificationTaskIds, 99));
+    }
+
+    internal static ImmutableArray<Guid> ReadIds(IReadOnlyList<string> values, int maximum)
+    {
+        if (values is null || values.Count > maximum) throw ControlRequestJson.Invalid();
+        var ids = ImmutableArray.CreateBuilder<Guid>(values.Count);
+        var seen = new HashSet<Guid>();
+        foreach (var value in values)
+        {
+            if (!Guid.TryParseExact(value, "D", out var id) || !seen.Add(id))
+                throw ControlRequestJson.Invalid();
+            ids.Add(id);
+        }
+        return ids.MoveToImmutable();
+    }
 }
 
 internal sealed class WorkIdentityProjector(IManualWorkHandler handler)

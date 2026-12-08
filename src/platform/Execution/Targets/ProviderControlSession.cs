@@ -98,11 +98,11 @@ internal sealed class ProviderControlSession : IDisposable
                 var selectedIds = TaskRetryEvidence.InvocationIds(step, retry);
                 var selected = selectedIds.Select(id => step.Tasks.Single(task => task.TaskId == id)).ToArray();
                 var executionIds = selected.Any(task => task.ExecutionTaskId is not null) ? selected.Select(task => task.ExecutionTaskId ?? task.TaskId).ToArray() : null;
-                _project = new(_blobs, snapshot, project.PipeName, contracts, RequireProjectPeer, _readDeadline.Token, selectedIds, executionIds,
+                _project = new(_blobs, snapshot, project.PipeName, RequireProjectPeer, _readDeadline.Token, selectedIds, executionIds,
                     database, RequireProtectedPeer, TaskRetryEvidence.RepetitionOffsets(_blobs, step, retry));
             }
             if (bootstrap.Device is { } device)
-                _device = new(device.PipeName, contracts, RequireProjectPeer,
+                _device = new(device.PipeName, RequireProjectPeer,
                     (request, token) => (_deviceSession ?? throw new IOException("execution_device_target_unbound")).InvokeAsync(request, token), _readDeadline.Token);
             _receive = ReceiveAsync();
         }
@@ -180,12 +180,11 @@ internal sealed class ProviderControlSession : IDisposable
             {
                 var bytes = await ExecutionProviderFrames.ReadAsync(_pipe, ExecutionProviderFrames.MaximumEventBytes,
                     _readDeadline.Token).ConfigureAwait(false);
-                // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate events from the external provider process.
-                var frame = _contracts.Read<ExecutionProviderEvent>(bytes, "execution-provider-event.schema.json");
+                var signal = ProviderControlInputs.ReadSignal(bytes);
                 ExecutionProviderDecision? terminal;
                 lock (_gate)
                 {
-                    if (_disposed || !_protocol.Observe(ProviderControlInputs.Signal(frame), checked(bytes.Length + 4)))
+                    if (_disposed || !_protocol.Observe(signal, checked(bytes.Length + 4)))
                         throw new IOException("execution_provider_admission_closed");
                     terminal = _protocol.Decision;
                 }

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -22,7 +21,7 @@ public sealed class ContractReader
         var document = StrictJson.Parse(ownedBytes);
         try
         {
-            RequireValid(document.RootElement, schemaName, ownedBytes, null);
+            RequireValid(document.RootElement, schemaName, ownedBytes);
             return document;
         }
         catch
@@ -32,33 +31,9 @@ public sealed class ContractReader
         }
     }
 
-    internal void RequireSchema(JsonDocument document, ReadOnlyMemory<byte> ownedBytes, string schemaName, string? sha256)
+    private static void RequireValid(JsonElement value, string schemaName, ReadOnlySpan<byte> bytes)
     {
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - The shared contract reader enforces strict validation for untrusted documents and protocol inputs.
-        ContractSchemas.RequireName(schemaName);
-        if (ownedBytes.Length is < 1 or > StrictJson.MaximumBytes) throw new JsonException("invalid_json_size");
-        RequireValid(document.RootElement, schemaName, ownedBytes.Span, sha256);
-    }
-
-    // Callers hold the document for the full use of this value. Untrusted input must already have passed StrictJson.
-    internal void RequireParsedSchema(JsonElement value, string schemaName)
-    {
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - The shared contract reader enforces strict validation for untrusted documents and protocol inputs.
-        ContractSchemas.RequireName(schemaName);
-        var bytes = JsonMarshal.GetRawUtf8Value(value);
-        if (bytes.Length is < 1 or > StrictJson.MaximumBytes) throw new JsonException("invalid_json_size");
-        RequireValid(value, schemaName, bytes, null);
-    }
-
-    internal T ReadParsed<T>(JsonElement value, string schemaName)
-    {
-        RequireParsedSchema(value, schemaName);
-        return value.Deserialize<T>() ?? throw new JsonException("null_contract");
-    }
-
-    private static void RequireValid(JsonElement value, string schemaName, ReadOnlySpan<byte> bytes, string? sha256)
-    {
-        var key = new ValidatedDocument(schemaName, bytes.Length, sha256 ?? Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        var key = new ValidatedDocument(schemaName, bytes.Length, Convert.ToHexStringLower(SHA256.HashData(bytes)));
         // Only fixed-schema validity is reusable; callers still verify fresh domain, file and ownership evidence.
         lock (CacheGate)
         {

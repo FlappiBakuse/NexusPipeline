@@ -6,20 +6,15 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from control-execution-cancellation.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlExecutionCancellation
 {
-    /// <summary>Schema field <c>format</c>; constraints are owned by control-execution-cancellation.schema.json.</summary>
     [JsonPropertyName("format")]
     public required string Format { get; init; }
-    /// <summary>Schema field <c>version</c>; constraints are owned by control-execution-cancellation.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>runId</c>; constraints are owned by control-execution-cancellation.schema.json.</summary>
     [JsonPropertyName("runId")]
     public required string RunId { get; init; }
-    /// <summary>Schema field <c>attemptId</c>; constraints are owned by control-execution-cancellation.schema.json.</summary>
     [JsonPropertyName("attemptId")]
     public required string AttemptId { get; init; }
 }

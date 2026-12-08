@@ -6,17 +6,13 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from execution-values.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ExecutionValuesPlanReference
 {
-    /// <summary>Schema field <c>relativePath</c>; constraints are owned by execution-values.schema.json.</summary>
     [JsonPropertyName("relativePath")]
     public required string RelativePath { get; init; }
-    /// <summary>Schema field <c>sizeBytes</c>; constraints are owned by execution-values.schema.json.</summary>
     [JsonPropertyName("sizeBytes")]
     public required long SizeBytes { get; init; }
-    /// <summary>Schema field <c>sha256</c>; constraints are owned by execution-values.schema.json.</summary>
     [JsonPropertyName("sha256")]
     public required string Sha256 { get; init; }
 }

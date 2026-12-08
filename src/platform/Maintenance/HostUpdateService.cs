@@ -42,7 +42,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
         _instance = instance; _database = database; _lease = lease; _resources = resources; _contracts = contracts; _roots = roots;
         if (ProductUpdatesAvailable && trust is not null)
         {
-            _verifier = new(contracts, trust.Policy);
+            _verifier = new(trust.Policy);
             _feeds = new(instance, database, lease, resources, contracts, _verifier);
 #if NEXUS_TEST_HOST
             createClient = HostUpdateTrust.FixtureTransport(createClient);

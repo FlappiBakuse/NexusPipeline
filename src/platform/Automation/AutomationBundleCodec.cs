@@ -104,11 +104,19 @@ public sealed class AutomationBundleCodec(ContractReader contracts)
             Attachments = (selectedAttachments ?? []).Select(value => new AutomationPathsAttachment
                 { Id = value.Id.ToString("D"), Path = value.PackagePath, SizeBytes = value.SizeBytes, Sha256 = value.Sha256 }).ToArray()
         };
-        var bytes = BoundedJson.Serialize(wire, null);
-        using var document = StrictJson.Parse(bytes);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate caller-supplied attachment descriptors before exporting the public automation bundle.
-        contracts.RequireSchema(document, bytes, "automation-bundle.schema.json", null);
-        return bytes;
+        if (wire.Roots.Count > 128 || wire.Scripts.Count > 4096 || wire.Users.Count > 4096 ||
+            wire.Bindings.Count > 4096 || wire.Queues.Count > 4096 || wire.Schedules.Count > 4096 ||
+            wire.EmulatorGroups.Count > 4096 || wire.EmulatorInstances.Count > 4096 || wire.Attachments.Count > 256)
+            throw ControlRequestJson.Invalid();
+        foreach (var attachment in wire.Attachments)
+        {
+            if (!ControlRequestJson.Digest(attachment.Sha256) || attachment.SizeBytes is < 0 or > 8388608 ||
+                !ControlRequestJson.Text(attachment.Path, 1, 240) || attachment.Path.Any(character =>
+                    character is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '.' or '@' or '/' or '-')))
+                throw ControlRequestJson.Invalid();
+            PhysicalPathPolicy.ValidateRelativePath(attachment.Path);
+        }
+        return BoundedJson.Serialize(wire, null);
     }
 
     internal static (ImmutableArray<EmulatorGroup> Groups, ImmutableArray<ManagedEmulatorInstance> Instances) EmulatorClosure(

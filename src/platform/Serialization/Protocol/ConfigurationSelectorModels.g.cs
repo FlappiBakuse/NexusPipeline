@@ -6,29 +6,22 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from configuration-selector.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ConfigurationSelectorAccess
 {
-    /// <summary>Schema field <c>read</c>; constraints are owned by configuration-selector.schema.json.</summary>
     [JsonPropertyName("read")]
     public required IReadOnlyList<ConfigurationSelectorGrant> Read { get; init; }
-    /// <summary>Schema field <c>write</c>; constraints are owned by configuration-selector.schema.json.</summary>
     [JsonPropertyName("write")]
     public required IReadOnlyList<ConfigurationSelectorGrant> Write { get; init; }
-    /// <summary>Schema field <c>protected</c>; constraints are owned by configuration-selector.schema.json.</summary>
     [JsonPropertyName("protected")]
     public required IReadOnlyList<IReadOnlyList<JsonElement>> Protected { get; init; }
 }
 
-/// <summary>Wire shape from configuration-selector.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ConfigurationSelectorGrant
 {
-    /// <summary>Schema field <c>selector</c>; constraints are owned by configuration-selector.schema.json.</summary>
     [JsonPropertyName("selector")]
     public required IReadOnlyList<JsonElement> Selector { get; init; }
-    /// <summary>Schema field <c>descendants</c>; constraints are owned by configuration-selector.schema.json.</summary>
     [JsonPropertyName("descendants")]
     public required bool Descendants { get; init; }
 }

@@ -272,7 +272,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
                 var pending = Operations.Read(operationId, subject) ?? throw Invalid();
                 if (pending.State != HostUpdateState.Pending) throw Invalid();
                 var trust = UpdateReleaseTrust.Configured() ?? throw Invalid();
-                var release = UpdateFeedStore.RequireCurrent(_instance, _database, _contracts, new(_contracts, trust.Policy),
+                var release = UpdateFeedStore.RequireCurrent(_instance, _database, _contracts, new(trust.Policy),
                     pending.Feed, pending.Version);
                 if (release.PayloadManifestSha256 != pending.Manifest) throw Invalid();
                 var starting = pending with { HandoffId = Guid.NewGuid(), State = HostUpdateState.Starting };

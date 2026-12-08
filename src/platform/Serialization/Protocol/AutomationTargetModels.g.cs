@@ -6,63 +6,47 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from automation-target.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AutomationTarget
 {
-    /// <summary>Schema field <c>kind</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
-    /// <summary>Schema field <c>launchByHost</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("launchByHost")]
     public required bool LaunchByHost { get; init; }
-    /// <summary>Schema field <c>waitSeconds</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("waitSeconds")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? WaitSeconds { get; init; }
-    /// <summary>Schema field <c>forceCloseAtEnd</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("forceCloseAtEnd")]
     public required bool ForceCloseAtEnd { get; init; }
-    /// <summary>Schema field <c>pc</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("pc")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTargetPc? Pc { get; init; }
-    /// <summary>Schema field <c>android</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("android")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTargetAndroid? Android { get; init; }
 }
 
-/// <summary>Wire shape from automation-target.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AutomationTargetAndroid
 {
-    /// <summary>Schema field <c>emulatorInstanceId</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("emulatorInstanceId")]
     public required string EmulatorInstanceId { get; init; }
-    /// <summary>Schema field <c>waitSeconds</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("waitSeconds")]
     public required long WaitSeconds { get; init; }
-    /// <summary>Schema field <c>package</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("package")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Package { get; init; }
 }
 
-/// <summary>Wire shape from automation-target.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AutomationTargetPc
 {
-    /// <summary>Schema field <c>launchExecutable</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("launchExecutable")]
     public required AutomationPathsPortablePath LaunchExecutable { get; init; }
-    /// <summary>Schema field <c>arguments</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("arguments")]
     public required IReadOnlyList<string> Arguments { get; init; }
-    /// <summary>Schema field <c>readyExecutable</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("readyExecutable")]
     public required AutomationPathsPortablePath ReadyExecutable { get; init; }
-    /// <summary>Schema field <c>readinessMode</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("readinessMode")]
     public required string ReadinessMode { get; init; }
 }

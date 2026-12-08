@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
 
@@ -20,7 +21,6 @@ internal sealed class ProviderProjectServer : IDisposable
 {
     private readonly NamedPipeServerStream _pipe;
     private readonly ProviderProjectInput _input;
-    private readonly ContractReader _contracts;
     private readonly Action<uint> _requirePeer;
     private readonly CancellationTokenSource _lifetime;
     private readonly Task _receive;
@@ -32,14 +32,14 @@ internal sealed class ProviderProjectServer : IDisposable
     private readonly Action<uint>? _requireProtectedPeer;
 
     internal ProviderProjectServer(RuntimePayloadStore blobs, CompiledProjectSnapshot snapshot, string pipeName,
-        ContractReader contracts, Action<uint> requirePeer, CancellationToken lifetime, IReadOnlyList<string> selectedTaskIds,
+        Action<uint> requirePeer, CancellationToken lifetime, IReadOnlyList<string> selectedTaskIds,
         IReadOnlyList<string>? executionTaskIds, NexusStateDatabase? database, Action<uint>? requireProtectedPeer,
         IReadOnlyList<TaskDefinitionsRepetitionOffset>? repetitionOffsets)
     {
         _snapshot = snapshot; _database = database; _blobs = blobs;
         _requireProtectedPeer = requireProtectedPeer;
         _selected = (executionTaskIds ?? selectedTaskIds).ToHashSet(StringComparer.Ordinal);
-        _contracts = contracts; _requirePeer = requirePeer; _input = new(blobs, snapshot, selectedTaskIds, executionTaskIds, repetitionOffsets);
+        _requirePeer = requirePeer; _input = new(blobs, snapshot, selectedTaskIds, executionTaskIds, repetitionOffsets);
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         try
         {
@@ -61,8 +61,7 @@ internal sealed class ProviderProjectServer : IDisposable
             {
                 var bytes = await ExecutionProviderFrames.ReadAsync(_pipe, 65536, _lifetime.Token).ConfigureAwait(false);
                 RequirePeer(false);
-                // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Project requests cross the plugin process boundary and may grant access to files or protected values.
-                var request = _contracts.Read<ExecutionProjectRequest>(bytes, "execution-project-request.schema.json");
+                var request = ReadRequest(bytes);
                 if (request.Sequence != ++sequence) throw new IOException("execution_project_sequence_invalid");
                 if (request.Kind == "secret")
                 {
@@ -83,6 +82,22 @@ internal sealed class ProviderProjectServer : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or ObjectDisposedException or
             System.Text.Json.JsonException or ArgumentException or InvalidOperationException or OverflowException)
         { _pipe.Dispose(); }
+    }
+
+    private static ExecutionProjectRequest ReadRequest(ReadOnlyMemory<byte> bytes)
+    {
+        using var document = StrictJson.Parse(bytes);
+        var value = document.RootElement;
+        var request = StrictJson.ReadFrozen<ExecutionProjectRequest>(value);
+        if (request.Kind is not ("manifest" or "assets" or "tree" or "asset" or "file" or "secret") ||
+            !ControlRequestJson.Digest(request.Fingerprint) || request.Sequence is < 1 or > 100000 ||
+            request.Name is { } name && !ControlRequestJson.Text(name, 1, 120) ||
+            request.Path is { } path && !ControlRequestJson.Text(path, 0, 32767) ||
+            request.Index is < 0 or > 32768 || request.Offset is < 0 or > 1073741824 ||
+            request.MaximumBytes is < 1 or > 131072 ||
+            value.EnumerateObject().Any(property => property.Value.ValueKind == JsonValueKind.Null))
+            throw ControlRequestJson.Invalid();
+        return request;
     }
 
     private async Task WriteSecretAsync(ExecutionProjectRequest request)

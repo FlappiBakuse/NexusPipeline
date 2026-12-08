@@ -12,7 +12,6 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
 {
     private readonly ExtensionScope _scope;
     private readonly MediaPreviewRegistry _registry;
-    private readonly ContractReader _reader;
     private readonly bool _declared;
 
     public MediaRegistrationPort(ExtensionManifest manifest, ExtensionScope scope, MediaPreviewRegistry registry, ContractReader reader)
@@ -20,7 +19,6 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
         var admitted = new ExtensionManifestAdmission(reader).ReadCurrent(JsonSerializer.SerializeToUtf8Bytes(manifest), scope.Activation.ExtensionId);
         _scope = scope;
         _registry = registry;
-        _reader = reader;
         _declared = admitted.Capabilities.Contains("media.capture", StringComparer.Ordinal);
     }
 
@@ -30,7 +28,7 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
         cancellationToken.ThrowIfCancellationRequested();
         _scope.Cancellation.ThrowIfCancellationRequested();
         if (!_declared) throw new UnauthorizedAccessException("media_capture_capability_required");
-        var registration = _registry.Register(_scope.Activation, providerId, new Source(provider, _reader));
+        var registration = _registry.Register(_scope.Activation, providerId, new Source(provider));
         await _scope.OwnAsync(new Lifetime(registration)).ConfigureAwait(false);
         _scope.Cancellation.ThrowIfCancellationRequested();
     }
@@ -40,7 +38,7 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
         public ValueTask DisposeAsync() { registration.Dispose(); return ValueTask.CompletedTask; }
     }
 
-    private sealed class Source(IMediaFrameProvider provider, ContractReader reader) : IMediaFrameSource
+    private sealed class Source(IMediaFrameProvider provider) : IMediaFrameSource
     {
         public async ValueTask<PreviewImage> CaptureAsync(MediaCaptureRequest request, CancellationToken cancellationToken)
         {
@@ -53,8 +51,12 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
             await using var result = await provider.CaptureAsync(capture, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("media_frame_missing");
             cancellationToken.ThrowIfCancellationRequested();
-            // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the plugin's media descriptor before allocating and reading its frame.
-            var descriptor = reader.Read<MediaFrame>(JsonSerializer.SerializeToUtf8Bytes(result.Descriptor), "media-frame.schema.json");
+            var descriptor = result.Descriptor;
+            if (descriptor is null || descriptor.Format != "nexus.media.frame" || descriptor.Version != 1 ||
+                descriptor.MimeType != "image/png" || descriptor.Width is < 1 or > 8192 ||
+                descriptor.Height is < 1 or > 8192 || descriptor.SizeBytes is < 33 or > 8388608 ||
+                !ControlRequestJson.Digest(descriptor.Sha256) || !StrictJson.ReadUtc(descriptor.CapturedAt, out var capturedAt))
+                throw ControlRequestJson.Invalid();
             if (descriptor.Capture != capture) throw new JsonException("media_frame_identity_mismatch");
             var bytes = new byte[checked((int)descriptor.SizeBytes)];
             await result.Content.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
@@ -65,8 +67,7 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
             if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != descriptor.Sha256)
                 throw new InvalidDataException("media_frame_digest_mismatch");
             VerifyPngHeader(bytes, descriptor);
-            return new PreviewImage(checked((int)descriptor.Width), checked((int)descriptor.Height), bytes,
-                DateTimeOffset.Parse(descriptor.CapturedAt, System.Globalization.CultureInfo.InvariantCulture));
+            return new PreviewImage((int)descriptor.Width, (int)descriptor.Height, bytes, capturedAt);
         }
 
         private static void VerifyPngHeader(ReadOnlySpan<byte> bytes, MediaFrame descriptor)

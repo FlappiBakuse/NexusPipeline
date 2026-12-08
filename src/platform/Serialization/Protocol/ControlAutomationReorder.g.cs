@@ -6,30 +6,22 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from control-automation-reorder.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ControlAutomationReorder
 {
-    /// <summary>Schema field <c>format</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("format")]
     public required string Format { get; init; }
-    /// <summary>Schema field <c>version</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>operationId</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("operationId")]
     public required string OperationId { get; init; }
-    /// <summary>Schema field <c>expectedCatalogRevision</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("expectedCatalogRevision")]
     public required long ExpectedCatalogRevision { get; init; }
-    /// <summary>Schema field <c>kind</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
-    /// <summary>Schema field <c>groupId</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("groupId")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? GroupId { get; init; }
-    /// <summary>Schema field <c>ids</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("ids")]
     public required IReadOnlyList<string> Ids { get; init; }
 }

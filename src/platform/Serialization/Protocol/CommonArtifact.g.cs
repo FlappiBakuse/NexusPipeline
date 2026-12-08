@@ -6,17 +6,13 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from common.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CommonArtifact
 {
-    /// <summary>Schema field <c>url</c>; constraints are owned by common.schema.json.</summary>
     [JsonPropertyName("url")]
     public required string Url { get; init; }
-    /// <summary>Schema field <c>sizeBytes</c>; constraints are owned by common.schema.json.</summary>
     [JsonPropertyName("sizeBytes")]
     public required long SizeBytes { get; init; }
-    /// <summary>Schema field <c>sha256</c>; constraints are owned by common.schema.json.</summary>
     [JsonPropertyName("sha256")]
     public required string Sha256 { get; init; }
 }

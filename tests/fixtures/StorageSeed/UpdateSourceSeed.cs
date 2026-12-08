@@ -62,7 +62,7 @@ internal static class UpdateSourceSeed
     internal static UpdateFeedVerifier Verifier(ContractReader contracts, string profile = "production")
     {
         using var signer = CreateSigner();
-        return new(contracts, new(new Dictionary<string, byte[]> { ["fixture-only"] = signer.ExportSubjectPublicKeyInfo() },
+        return new(new(new Dictionary<string, byte[]> { ["fixture-only"] = signer.ExportSubjectPublicKeyInfo() },
             new("https://updates.example.test/metadata/update/1/"), new("https://store.example.test/metadata/store/1/"),
             [new("https://assets.example.test/releases/download/")], 1, 1, "0.18.0", profile));
     }

@@ -3,12 +3,13 @@ using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using System.Collections.Immutable;
-using System.Globalization;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Extensibility.Protocol;
+using WireFeed = NexusPipeline.Platform.Serialization.Protocol.UpdateFeed;
 
 namespace NexusPipeline.Platform.Maintenance;
 
-internal sealed class UpdateFeedVerifier(ContractReader contracts, UpdateTrustPolicy trust)
+internal sealed class UpdateFeedVerifier(UpdateTrustPolicy trust)
 {
     internal VerifiedUpdateFeed Verify(ReadOnlyMemory<byte> original, ReadOnlyMemory<byte> signature, HostUpdateChannel channel)
     {
@@ -21,17 +22,15 @@ internal sealed class UpdateFeedVerifier(ContractReader contracts, UpdateTrustPo
         Func<HostUpdateFeed, string, byte[], byte[], T> accept)
     {
         var bytes = Own(original); var detachedBytes = Own(signature);
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the untrusted detached update signature envelope before verification.
-        using var detached = contracts.Read(detachedBytes, "detached-signature.schema.json");
-        var signed = detached.RootElement;
-        if (signed.GetProperty("algorithm").GetString() != "ecdsa-p256-sha256" ||
-            signed.GetProperty("encoding").GetString() != "base64-p1363") throw Invalid();
-        var encoded = signed.GetProperty("signature").GetString()!;
-        var proof = Convert.FromBase64String(encoded);
-        if (proof.Length != 64 || Convert.ToBase64String(proof) != encoded) throw Invalid();
-        var key = signed.GetProperty("keyId").GetString()!;
+        var signed = StrictJson.ReadFrozen<DetachedSignature>(detachedBytes);
+        if (signed.Format != "nexus.detached.signature" || signed.Version != 1 ||
+            signed.Algorithm != "ecdsa-p256-sha256" || signed.Encoding != "base64-p1363" || signed.Signature.Length != 88)
+            throw Invalid();
+        var proof = Convert.FromBase64String(signed.Signature);
+        if (proof.Length != 64 || Convert.ToBase64String(proof) != signed.Signature) throw Invalid();
+        var key = signed.KeyId;
         trust.Verify(key, bytes, proof);
-        var feed = new UpdateFeedCodec(contracts).Read(bytes, channel);
+        var feed = new UpdateFeedCodec().Read(bytes, channel);
         UpdateFeedPolicy.Require(feed.Identity, trust.Floor(channel), null);
         foreach (var release in feed.Releases)
         {
@@ -70,45 +69,52 @@ internal sealed class VerifiedUpdateFeed
     internal byte[] SignatureBytes() => _signature.ToArray();
 }
 
-internal sealed class UpdateFeedCodec(ContractReader contracts)
+internal sealed class UpdateFeedCodec
 {
     internal HostUpdateFeed Read(ReadOnlyMemory<byte> original, HostUpdateChannel channel)
     {
         if (original.Length is < 1 or > StrictJson.MaximumBytes || original.Span.StartsWith(new byte[] { 0xef, 0xbb, 0xbf })) throw Invalid();
         var bytes = original.ToArray();
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate untrusted update feed bytes before interpreting release metadata.
-        using var document = contracts.Read(bytes, "update-feed.schema.json");
-        var root = document.RootElement;
-        if (root.GetProperty("channel").GetString() != Wire(channel)) throw Invalid();
-        var identity = new UpdateFeedIdentity(channel, root.GetProperty("sequence").GetInt64(),
-            Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        var wire = StrictJson.ReadFrozen<WireFeed>(bytes);
+        if (wire.Format != "nexus.update.feed" || wire.Version != 1 || wire.Channel != Wire(channel) ||
+            !ControlRequestJson.Revision(wire.Sequence, 1) || wire.Releases is not { Count: >= 1 and <= 200 }) throw Invalid();
+        var identity = new UpdateFeedIdentity(channel, wire.Sequence, Convert.ToHexStringLower(SHA256.HashData(bytes)));
         UpdateFeedPolicy.Require(identity, 1, null);
         var versions = new HashSet<string>(StringComparer.Ordinal);
         var artifacts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var releaseIds = new HashSet<long>(); var assetIds = new HashSet<long>();
         var releases = ImmutableArray.CreateBuilder<HostUpdateRelease>();
-        foreach (var item in root.GetProperty("releases").EnumerateArray())
+        foreach (var item in wire.Releases)
         {
-            var version = item.GetProperty("hostVersion").GetString()!;
-            var minimum = item.GetProperty("minReaderVersion").GetString()!;
-            var artifact = item.GetProperty("artifact"); var url = artifact.GetProperty("url").GetString()!;
-            var releaseId = item.GetProperty("releaseId").GetInt64(); var assetId = item.GetProperty("assetId").GetInt64();
-            if (!versions.Add(version) || !artifacts.Add(url) || !Version.TryParse(minimum.Split('-')[0], out _) ||
-                !releaseIds.Add(releaseId) || !assetIds.Add(assetId) ||
-                channel == HostUpdateChannel.Stable && version.Contains('-')) throw Invalid();
-            var store = item.GetProperty("storeBinding");
-            var binding = new UpdateStoreBinding(store.GetProperty("channel").GetString() switch
+            if (item is null) throw Invalid();
+            var version = item.HostVersion;
+            var minimum = item.MinReaderVersion;
+            var artifact = item.Artifact;
+            var store = item.StoreBinding;
+            if (!AutomaticUpdatePolicy.IsValidVersion(version) || !AutomaticUpdatePolicy.IsValidVersion(minimum) ||
+                channel == HostUpdateChannel.Stable && version.Contains('-') || !versions.Add(version) ||
+                !ValidHttps(artifact.Url) || !artifacts.Add(artifact.Url) || artifact.SizeBytes is < 1 or > 1073741824 ||
+                !ControlRequestJson.Digest(artifact.Sha256) || !ControlRequestJson.Digest(item.PayloadManifestSha256) ||
+                !ControlRequestJson.Revision(item.ReleaseId, 1) || !releaseIds.Add(item.ReleaseId) ||
+                !ControlRequestJson.Revision(item.AssetId, 1) || !assetIds.Add(item.AssetId) ||
+                !Guid.TryParseExact(store.GenerationId, "D", out var generation) ||
+                !ControlRequestJson.Revision(store.Sequence, 1) || !ValidHttps(store.CatalogUrl) ||
+                !ValidHttps(store.SignatureUrl) || !ControlRequestJson.Digest(store.CatalogSha256) ||
+                !StrictJson.ReadUtc(item.PublishedAt, out var published)) throw Invalid();
+            var binding = new UpdateStoreBinding(store.Channel switch
                 { "stable" => ExtensionStoreChannel.Stable, "develop" => ExtensionStoreChannel.Develop, _ => throw Invalid() },
-                store.GetProperty("generationId").GetGuid(), store.GetProperty("sequence").GetInt64(),
-                store.GetProperty("catalogUrl").GetString()!, store.GetProperty("catalogSha256").GetString()!,
-                store.GetProperty("signatureUrl").GetString()!);
-            var published = DateTimeOffset.Parse(item.GetProperty("publishedAt").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.None);
-            if (published.Offset != TimeSpan.Zero) throw Invalid();
-            releases.Add(new(version, minimum, new(url, artifact.GetProperty("sizeBytes").GetInt64(),
-                artifact.GetProperty("sha256").GetString()!), item.GetProperty("payloadManifestSha256").GetString()!, published, binding, releaseId, assetId));
+                generation, store.Sequence, store.CatalogUrl, store.CatalogSha256, store.SignatureUrl);
+            releases.Add(new(version, minimum, new(artifact.Url, artifact.SizeBytes, artifact.Sha256),
+                item.PayloadManifestSha256, published, binding, item.ReleaseId, item.AssetId));
         }
         return new(identity, releases.ToImmutable());
     }
+
+    private static bool ValidHttps(string value) =>
+        value.StartsWith("https://", StringComparison.Ordinal) && value.Length <= 2048 &&
+        value.All(character => character is > ' ' and < '\u007f') &&
+        Uri.IsWellFormedUriString(value, UriKind.Absolute) &&
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host);
 
     private static string Wire(HostUpdateChannel value) => value switch
     { HostUpdateChannel.Stable => "stable", HostUpdateChannel.Prerelease => "prerelease", _ => throw Invalid() };

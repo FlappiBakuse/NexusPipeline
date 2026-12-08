@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Serialization.Protocol;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Core.Maintenance;
 
@@ -15,15 +16,18 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
     {
         if (original.Length is < 1 or > StrictJson.MaximumBytes || original.Span.StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ||
             profile is not (null or "production" or "test")) throw Invalid();
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the supplied installation or update package manifest at admission.
-        using var document = contracts.Read(original, "update-payload-manifest.schema.json");
-        var root = document.RootElement;
-        var source = root.GetProperty("sourceSha").GetString(); var tree = root.GetProperty("sourceTreeSha").GetString();
-        if ((source is null) != (tree is null) || profile == "production" && source is null) throw Invalid();
-        var files = root.GetProperty("files").EnumerateArray().Select(item => new UpdatePayloadFile(
-            item.GetProperty("path").GetString()!, item.GetProperty("sizeBytes").GetInt64(),
-            item.GetProperty("sha256").GetString()!, item.GetProperty("kind").GetString()!)).ToImmutableArray();
-        if (files.IsEmpty || files.Length > 4095 || files.Sum(file => file.SizeBytes) > 536870912 ||
+        var wire = StrictJson.ReadFrozen<UpdatePayloadManifest>(original);
+        var source = wire.SourceSha; var tree = wire.SourceTreeSha;
+        if (wire.SchemaVersion != 1 || wire.Product != "NexusPipeline" || wire.Rid != "win-x64" ||
+            wire.InstallationGeneration != "v1" || !AutomaticUpdatePolicy.IsValidVersion(wire.ProductVersion) ||
+            !FileTreePolicy.Digest(wire.BuildId) || !FileTreePolicy.Digest(wire.FrontendHash) ||
+            (source is null) != (tree is null) || profile == "production" && source is null ||
+            source is not null && (!GitSha(source) || !GitSha(tree!)) ||
+            wire.Files is not { Count: >= 1 and <= 4095 } ||
+            wire.Files.Any(file => file is null || file.SizeBytes is < 0 or > 268435456 || !FileTreePolicy.Digest(file.Sha256)))
+            throw Invalid();
+        var files = wire.Files.Select(item => new UpdatePayloadFile(item.Path, item.SizeBytes, item.Sha256, item.Kind)).ToImmutableArray();
+        if (files.Sum(file => file.SizeBytes) > 536870912 ||
             files.Select(file => file.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length)
             throw Invalid();
         foreach (var file in files)
@@ -36,9 +40,8 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
             if (!files.Any(file => file.RelativePath == required && file.SizeBytes > 0)) throw Invalid();
         if (files.Single(file => file.RelativePath == ApplicationTree.HostEntry).Sha256 ==
             files.Single(file => file.RelativePath == ApplicationTree.MaintenanceEntry).Sha256) throw Invalid();
-        RequireRuntime(root.GetProperty("desktop"), files);
-        return new(root.GetProperty("productVersion").GetString()!, source, tree,
-            root.GetProperty("buildId").GetString()!, root.GetProperty("frontendHash").GetString()!, files);
+        RequireRuntime(wire.Desktop, files);
+        return new(wire.ProductVersion, source, tree, wire.BuildId, wire.FrontendHash, files);
     }
 
     internal static string Kind(string path) => path switch
@@ -54,8 +57,16 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
         _ => throw Invalid()
     };
 
-    private static void RequireRuntime(JsonElement desktop, ImmutableArray<UpdatePayloadFile> files)
+    private static bool GitSha(string value) =>
+        value.Length == 40 && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static void RequireRuntime(UpdatePayloadManifestDesktop desktop, ImmutableArray<UpdatePayloadFile> files)
     {
+        if (desktop.EntryPoint != ApplicationTree.DesktopEntry || desktop.AppArchive != ApplicationTree.DesktopArchive ||
+            desktop.BootstrapProtocolVersion != 1 || desktop.RuntimeProfileId != "win-x64-en-zh-v1" ||
+            !AutomaticUpdatePolicy.IsValidVersion(desktop.ElectronVersion) || !FileTreePolicy.Digest(desktop.PackageLockSha256) ||
+            !FileTreePolicy.Digest(desktop.ElectronArchiveSha256) || !FileTreePolicy.Digest(desktop.RuntimeProfileSha256))
+            throw Invalid();
         var locales = files.Where(file => file.RelativePath.StartsWith("resources/desktop/locales/", StringComparison.Ordinal))
             .Select(file => file.RelativePath).Order(StringComparer.Ordinal).ToArray();
         if (!locales.SequenceEqual(new[] { "resources/desktop/locales/en-US.pak", "resources/desktop/locales/zh-CN.pak" })) throw Invalid();
@@ -63,8 +74,8 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
         using (var writer = new Utf8JsonWriter(bytes))
         {
             writer.WriteStartObject();
-            writer.WriteString("electronArchiveSha256", desktop.GetProperty("electronArchiveSha256").GetString());
-            writer.WriteString("electronVersion", desktop.GetProperty("electronVersion").GetString());
+            writer.WriteString("electronArchiveSha256", desktop.ElectronArchiveSha256);
+            writer.WriteString("electronVersion", desktop.ElectronVersion);
             writer.WritePropertyName("files"); writer.WriteStartArray();
             foreach (var file in files.Where(file => file.RelativePath.StartsWith("resources/desktop/", StringComparison.Ordinal) &&
                 file.Kind != "desktop-app").OrderBy(file => file.RelativePath, StringComparer.Ordinal))
@@ -73,11 +84,11 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
                 writer.WriteString("sha256", file.Sha256); writer.WriteNumber("sizeBytes", file.SizeBytes); writer.WriteEndObject();
             }
             writer.WriteEndArray();
-            writer.WriteString("runtimeProfileId", desktop.GetProperty("runtimeProfileId").GetString());
-            writer.WriteString("runtimeProfileSha256", desktop.GetProperty("runtimeProfileSha256").GetString());
+            writer.WriteString("runtimeProfileId", desktop.RuntimeProfileId);
+            writer.WriteString("runtimeProfileSha256", desktop.RuntimeProfileSha256);
             writer.WriteNumber("schemaVersion", 1); writer.WriteEndObject();
         }
-        if (Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray())) != desktop.GetProperty("runtimeInventorySha256").GetString())
+        if (Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray())) != desktop.RuntimeInventorySha256)
             throw Invalid();
     }
 

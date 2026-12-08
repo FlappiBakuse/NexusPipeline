@@ -6,20 +6,15 @@ using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Serialization.Protocol;
 
-/// <summary>Wire shape from execution-outcomes.schema.json; validate the schema before use.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ExecutionOutcomes
 {
-    /// <summary>Schema field <c>engineOutcome</c>; constraints are owned by execution-outcomes.schema.json.</summary>
     [JsonPropertyName("engineOutcome")]
     public required string EngineOutcome { get; init; }
-    /// <summary>Schema field <c>businessOutcome</c>; constraints are owned by execution-outcomes.schema.json.</summary>
     [JsonPropertyName("businessOutcome")]
     public required string BusinessOutcome { get; init; }
-    /// <summary>Schema field <c>lifecycleOutcome</c>; constraints are owned by execution-outcomes.schema.json.</summary>
     [JsonPropertyName("lifecycleOutcome")]
     public required string LifecycleOutcome { get; init; }
-    /// <summary>Schema field <c>recoveryOutcome</c>; constraints are owned by execution-outcomes.schema.json.</summary>
     [JsonPropertyName("recoveryOutcome")]
     public required string RecoveryOutcome { get; init; }
 }

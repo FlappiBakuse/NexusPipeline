@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Serialization.Protocol;
 
 namespace NexusPipeline.Platform.Storage.Recovery;
 
@@ -80,8 +81,7 @@ public sealed class JournalDocument
         var document = StrictJson.Parse(ownedBytes);
         try
         {
-            // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate incoming recovery journal bytes before admitting them; SQLite rows use the persisted reader.
-            contracts?.RequireSchema(document, ownedBytes, "execution-journal.schema.json", key.Sha256);
+            if (contracts is not null) ValidateInput(document.RootElement);
             // Root owns the parse metadata for as long as any derived element is in use.
             // The original bytes are private and also serve as the document's UTF-8 backing.
             var result = new JournalDocument(ownedBytes, document.RootElement, key);
@@ -95,6 +95,46 @@ public sealed class JournalDocument
             throw;
         }
     }
+
+    private static void ValidateInput(JsonElement root)
+    {
+        var value = StrictJson.ReadFrozen<ExecutionJournal>(root);
+        if (value.Format != "nexus.execution.journal" || value.Version != 1 || value.Revision < 1 ||
+            value.OperationKind is not ("configExchange" or "configEdit" or "fileCleanup" or "runAttempt" or "updateApply" or "extensionApply") ||
+            value.Phase is not ("prepared" or "applying" or "applied" or "reverting" or "reverted" or "committed" or "quarantined") ||
+            !ControlRequestJson.IsUuid(value.InstanceId) || !ControlRequestJson.IsUuid(value.JournalId) ||
+            !ControlRequestJson.IsUuid(value.OperationId) || !ControlRequestJson.Digest(value.PlanDigest) ||
+            !StrictJson.ReadUtc(value.UpdatedAt, out _) || root.TryGetProperty("runId", out _) != root.TryGetProperty("attemptId", out _) ||
+            (value.OperationKind == "runAttempt" || root.TryGetProperty("runId", out _)) &&
+                (!ControlRequestJson.IsUuid(value.RunId) || !ControlRequestJson.IsUuid(value.AttemptId)) ||
+            value.ResourceKeys.Count is < 1 or > 4096 || value.ResourceKeys.Any(key => !ControlRequestJson.Text(key, 1, 512)) ||
+            value.ResourceKeys.Distinct(StringComparer.Ordinal).Count() != value.ResourceKeys.Count ||
+            value.Participants.Count > JournalCapacityLimits.MaximumParticipants || value.Receipts.Count > JournalCapacityLimits.MaximumReceipts)
+            throw ControlRequestJson.Invalid();
+        foreach (var item in value.Participants)
+        {
+            if (item is null || !ControlRequestJson.IsUuid(item.ParticipantId) ||
+                item.Kind is not ("process" or "file" or "directory" or "database") ||
+                !ControlRequestJson.Text(item.ResourceKey, 1, 512) || item.Identity.Count is < 1 or > 32)
+                throw ControlRequestJson.Invalid();
+        }
+        for (var index = 0; index < value.Receipts.Count; index++)
+        {
+            var item = value.Receipts[index];
+            if (item is null || !ControlRequestJson.IsUuid(item.ReceiptId) || !StrictJson.ReadUtc(item.RecordedAt, out _) ||
+                item.Effect is not ("started" or "completed" or "reverted" or "unknown" or "notExecuted") ||
+                !ControlRequestJson.Text(item.StepId, 1, 80) || !ControlRequestJson.Text(item.DetailCode, 0, 120) ||
+                item.Outcomes is null && root.GetProperty("receipts")[index].TryGetProperty("outcomes", out _) ||
+                item.Outcomes is { } outcomes && !ValidOutcomes(outcomes))
+                throw ControlRequestJson.Invalid();
+        }
+    }
+
+    private static bool ValidOutcomes(ExecutionOutcomes value) =>
+        value.EngineOutcome is "notStarted" or "running" or "succeeded" or "failed" or "cancelled" or "unknown" &&
+        value.BusinessOutcome is "unverified" or "succeeded" or "partial" or "failed" or "notApplicable" or "cancelled" &&
+        value.LifecycleOutcome is "notStarted" or "running" or "completed" or "cancelled" or "interrupted" or "blocked" or "skipped" &&
+        value.RecoveryOutcome is "notRequired" or "pending" or "restored" or "quarantined";
 
     private void RequireBinding()
     {

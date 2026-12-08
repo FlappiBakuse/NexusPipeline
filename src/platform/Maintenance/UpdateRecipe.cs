@@ -3,6 +3,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
+using WireFile = NexusPipeline.Platform.Serialization.Protocol.UpdateRecipeFile;
+using WireRecipe = NexusPipeline.Platform.Serialization.Protocol.UpdateRecipe;
 
 namespace NexusPipeline.Platform.Maintenance;
 
@@ -18,25 +20,21 @@ internal sealed record UpdateRecipe(UpdateRecipeBase? Base, ImmutableArray<Updat
     internal static UpdateRecipe Read(PayloadArchive archive, ApplicationManifest manifest, ContractReader contracts)
     {
         var bytes = archive.ReadDocument(Path, StrictJson.MaximumBytes, default) ?? throw Invalid();
-        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the external update recipe before reading its requested operations.
-        using var document = contracts.Read(bytes, "update-recipe.schema.json");
-        var root = document.RootElement; var target = root.GetProperty("target");
+        var wire = StrictJson.ReadFrozen<WireRecipe>(bytes);
+        var target = wire.Target;
         var actualManifest = archive.Files.Single(file => file.RelativePath == ApplicationTree.ManifestPath);
-        if (root.GetProperty("packageKind").GetString() != "update" || root.GetProperty("bundledFiles").GetArrayLength() != 0 ||
-            target.GetProperty("version").GetString() != manifest.HostVersion ||
-            target.GetProperty("buildId").GetString() != manifest.BuildId ||
-            target.GetProperty("frontendHash").GetString() != manifest.FrontendHash ||
-            target.GetProperty("payloadManifestSha256").GetString() != actualManifest.Sha256) throw Invalid();
-        var capabilities = root.GetProperty("requirements").GetProperty("requiredCapabilities").EnumerateArray().Select(item => item.GetString());
-        if (!capabilities.SequenceEqual(new[] { "payload-manifest-v1", "single-delta-v1", "transaction-recovery-v1" })) throw Invalid();
-        var baseValue = root.GetProperty("base");
-        var basis = baseValue.ValueKind == JsonValueKind.Null ? null : new UpdateRecipeBase(
-            baseValue.GetProperty("releaseTag").GetString()!, baseValue.GetProperty("releaseId").GetInt64(),
-            baseValue.GetProperty("assetId").GetInt64(), baseValue.GetProperty("assetSha256").GetString()!,
-            baseValue.GetProperty("payloadManifestSha256").GetString()!);
-        var included = ReadFiles(root.GetProperty("includedFiles"));
-        var reused = ReadFiles(root.GetProperty("reusedFiles"));
-        var removed = ReadFiles(root.GetProperty("removedFiles"));
+        if (wire.SchemaVersion != 1 || wire.Product != "NexusPipeline" || wire.Rid != "win-x64" ||
+            wire.InstallationGeneration != "v1" || wire.PackageKind != "update" || wire.BundledFiles.Count != 0 ||
+            target.Version != manifest.HostVersion || target.BuildId != manifest.BuildId ||
+            target.FrontendHash != manifest.FrontendHash || target.PayloadManifestSha256 != actualManifest.Sha256) throw Invalid();
+        var requirements = wire.Requirements;
+        if (requirements.ReaderProtocol != 1 || requirements.RouteId != "no-store-change-v1" ||
+            !requirements.RequiredCapabilities.SequenceEqual(["payload-manifest-v1", "single-delta-v1", "transaction-recovery-v1"]))
+            throw Invalid();
+        var basis = wire.Base.ValueKind == JsonValueKind.Null ? null : ReadBase(wire.Base);
+        var included = ReadFiles(wire.IncludedFiles);
+        var reused = ReadFiles(wire.ReusedFiles);
+        var removed = ReadFiles(wire.RemovedFiles);
         var all = included.Concat(reused).Concat(removed).ToArray();
         if (all.Length > 4096 || all.Select(file => file.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != all.Length ||
             basis is null && (!reused.IsEmpty || !removed.IsEmpty)) throw Invalid();
@@ -44,19 +42,42 @@ internal sealed record UpdateRecipe(UpdateRecipeBase? Base, ImmutableArray<Updat
             .Append(new(ApplicationTree.ManifestPath, actualManifest.SizeBytes, actualManifest.Sha256)).OrderBy(file => file.RelativePath, StringComparer.Ordinal);
         if (!included.Concat(reused).OrderBy(file => file.RelativePath, StringComparer.Ordinal).SequenceEqual(expected) ||
             !included.Any(file => file.RelativePath == ApplicationTree.ManifestPath)) throw Invalid();
-        var manual = root.GetProperty("manualCover");
-        if (manual.GetProperty("allowed").GetBoolean() && (basis is null || !removed.IsEmpty ||
-            !manual.GetProperty("exactBaseRequired").GetBoolean() || !manual.GetProperty("requiresPostStartReconciliation").GetBoolean())) throw Invalid();
+        var manual = wire.ManualCover;
+        if (!AutomaticUpdatePolicy.IsValidVersion(manual.MinimumSourceVersion) ||
+            !ControlRequestJson.Text(manual.Reason, 1, 256) || manual.Allowed && (basis is null || !removed.IsEmpty ||
+                !manual.ExactBaseRequired || !manual.RequiresPostStartReconciliation)) throw Invalid();
         var result = new UpdateRecipe(basis, included, reused, removed,
             new(ApplicationTree.ManifestPath, actualManifest.SizeBytes, actualManifest.Sha256));
         result.RequireArchive(archive);
         return result;
     }
 
-    private static ImmutableArray<UpdateRecipeFile> ReadFiles(JsonElement entries)
+    private sealed record BaseFields(string ReleaseTag, long ReleaseId, long AssetId,
+        string AssetSha256, string PayloadManifestSha256);
+
+    private static UpdateRecipeBase ReadBase(JsonElement value)
     {
-        var files = entries.EnumerateArray().Select(item => new UpdateRecipeFile(item.GetProperty("path").GetString()!,
-            item.GetProperty("sizeBytes").GetInt64(), item.GetProperty("sha256").GetString()!)).ToImmutableArray();
+        var wire = value.Deserialize<BaseFields>(BaseJson) ?? throw Invalid();
+        if (!ControlRequestJson.Text(wire.ReleaseTag, 1, 100) ||
+            !ControlRequestJson.Revision(wire.ReleaseId, 1) || !ControlRequestJson.Revision(wire.AssetId, 1) ||
+            !ControlRequestJson.Digest(wire.AssetSha256) || !ControlRequestJson.Digest(wire.PayloadManifestSha256))
+            throw Invalid();
+        return new(wire.ReleaseTag, wire.ReleaseId, wire.AssetId, wire.AssetSha256, wire.PayloadManifestSha256);
+    }
+
+    private static readonly JsonSerializerOptions BaseJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        RespectNullableAnnotations = true,
+        RespectRequiredConstructorParameters = true,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    };
+
+    private static ImmutableArray<UpdateRecipeFile> ReadFiles(IReadOnlyList<WireFile> entries)
+    {
+        if (entries.Count > 4096 || entries.Any(item => item is null || item.SizeBytes is < 0 or > 268435456 ||
+            !ControlRequestJson.Digest(item.Sha256))) throw Invalid();
+        var files = entries.Select(item => new UpdateRecipeFile(item.Path, item.SizeBytes, item.Sha256)).ToImmutableArray();
         if (files.Sum(file => file.SizeBytes) > 536870912) throw Invalid();
         foreach (var file in files)
         {

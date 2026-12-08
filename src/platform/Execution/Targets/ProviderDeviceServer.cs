@@ -13,16 +13,15 @@ namespace NexusPipeline.Platform.Execution;
 internal sealed class ProviderDeviceServer : IDisposable
 {
     private readonly NamedPipeServerStream _pipe;
-    private readonly ContractReader _contracts;
     private readonly Action<uint> _requirePeer;
     private readonly Func<ExecutionDeviceRequest, CancellationToken, ValueTask<ExecutionDeviceResponse>> _invoke;
     private readonly CancellationTokenSource _lifetime;
     private readonly Task _receive;
 
-    internal ProviderDeviceServer(string pipeName, ContractReader contracts, Action<uint> requirePeer,
+    internal ProviderDeviceServer(string pipeName, Action<uint> requirePeer,
         Func<ExecutionDeviceRequest, CancellationToken, ValueTask<ExecutionDeviceResponse>> invoke, CancellationToken lifetime)
     {
-        _contracts = contracts; _requirePeer = requirePeer; _invoke = invoke;
+        _requirePeer = requirePeer; _invoke = invoke;
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         _pipe = new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         _receive = ReceiveAsync();
@@ -38,10 +37,8 @@ internal sealed class ProviderDeviceServer : IDisposable
             {
                 var bytes = await ExecutionProviderFrames.ReadAsync(_pipe, 65536, _lifetime.Token).ConfigureAwait(false);
                 RequirePeer();
-                // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Device requests cross the plugin process boundary and may trigger native input.
-                var request = _contracts.Read<ExecutionDeviceRequest>(bytes, "execution-device-request.schema.json");
+                var request = ProviderDevicePolicy.Read(bytes);
                 if (request.Sequence != ++sequence) throw new IOException("execution_device_sequence_invalid");
-                ProviderDevicePolicy.Require(request);
                 var response = await _invoke(request, _lifetime.Token).ConfigureAwait(false);
                 if (response.Sequence != sequence || response.Kind != request.Kind) throw new IOException("execution_device_response_unbound");
                 RequirePeer();
@@ -81,7 +78,21 @@ internal sealed class ProviderDeviceServer : IDisposable
 
 internal static class ProviderDevicePolicy
 {
-    internal static void Require(ExecutionDeviceRequest request)
+    internal static ExecutionDeviceRequest Read(ReadOnlyMemory<byte> bytes)
+    {
+        using var document = StrictJson.Parse(bytes);
+        var value = document.RootElement;
+        var request = StrictJson.ReadFrozen<ExecutionDeviceRequest>(value);
+        if (value.EnumerateObject().Any(property => property.Value.ValueKind == JsonValueKind.Null))
+            throw ControlRequestJson.Invalid();
+        Require(request, value);
+        return request;
+    }
+
+    internal static void Require(ExecutionDeviceRequest request) =>
+        Require(request, JsonSerializer.SerializeToElement(request));
+
+    private static void Require(ExecutionDeviceRequest request, JsonElement value)
     {
         if (request.Kind == "configure" && (request.CaptureMethod == "adb"
             ? request.MouseMethod != "adb" || request.KeyboardMethod != "adb"
@@ -98,9 +109,17 @@ internal static class ProviderDevicePolicy
             "key" => ["phase", "keyCode"], "text" => ["text"], "scroll" or "move" => ["dx", "dy"],
             "startApp" or "stopApp" => ["intent"], "shell" => ["command", "timeoutMilliseconds"],
             _ => throw new IOException("execution_device_action_invalid") };
-        var fields = JsonSerializer.SerializeToElement(request).EnumerateObject().Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        var fields = value.EnumerateObject().Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
         if (!fields.SetEquals(arguments.Prepend("kind").Prepend("sequence")) || request.Sequence is < 1 or > 100000 ||
-            request.Text?.Contains('\0') == true || request.Intent?.Any(char.IsControl) == true || request.Command?.Contains('\0') == true)
+            request.X is < 0 or > 8191 || request.Y is < 0 or > 8191 || request.X2 is < 0 or > 8191 || request.Y2 is < 0 or > 8191 ||
+            request.DurationMilliseconds is < 0 or > 60000 || request.Phase is < 0 or > 2 || request.Contact is < 0 or > 9 ||
+            request.Pressure is < 0 or > 65535 || request.KeyCode is < 0 or > 65535 ||
+            request.Dx is < -32767 or > 32767 || request.Dy is < -32767 or > 32767 ||
+            request.TimeoutMilliseconds is < 1 or > 60000 || request.Offset is < 0 or > 8388608 ||
+            request.FrameId is { } frame && (frame.Length != 32 || frame.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))) ||
+            request.Text is { } text && (!ControlRequestJson.Text(text, 0, 4096) || text.Contains('\0')) ||
+            request.Intent is { } intent && (!ControlRequestJson.Text(intent, 1, 2048) || intent.Any(char.IsControl)) ||
+            request.Command is { } command && (!ControlRequestJson.Text(command, 1, 4096) || command.Contains('\0')))
             throw new IOException("execution_device_arguments_invalid");
     }
 }
