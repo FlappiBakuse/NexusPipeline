@@ -132,28 +132,14 @@ internal sealed class OwnedPreviewJob : IDisposable
         return Accounting(job).ActiveProcesses == 0 && Accounting(job).ActiveProcesses == 0;
     }
 
-    private static JobNative.Accounting Accounting(SafeKernelHandle job)
-    {
-        var size = Marshal.SizeOf<JobNative.Accounting>(); var buffer = Marshal.AllocHGlobal(size);
-        try
-        {
-            if (!JobNative.QueryInformationJobObject(job, 1, buffer, (uint)size, 0)) throw Invalid();
-            return Marshal.PtrToStructure<JobNative.Accounting>(buffer);
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
-    }
+    private static JobNative.Accounting Accounting(SafeKernelHandle job) =>
+        JobStateReader.TryQuery<JobNative.Accounting>(job, 1) ?? throw Invalid();
 
     private static void RequireLimits(SafeKernelHandle job)
     {
-        var size = Marshal.SizeOf<JobNative.ExtendedLimits>(); var buffer = Marshal.AllocHGlobal(size);
-        try
-        {
-            if (!JobNative.QueryInformationJobObject(job, 9, buffer, (uint)size, 0)) throw Invalid();
-            var value = Marshal.PtrToStructure<JobNative.ExtendedLimits>(buffer);
-            if (value.Basic.Flags != LimitFlags || value.Basic.ActiveProcessLimit != MaximumActiveProcesses ||
-                value.JobMemoryLimit.ToUInt64() != MaximumMemoryBytes) throw Invalid();
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
+        var value = JobStateReader.TryQuery<JobNative.ExtendedLimits>(job, 9) ?? throw Invalid();
+        if (value.Basic.Flags != LimitFlags || value.Basic.ActiveProcessLimit != MaximumActiveProcesses ||
+            value.JobMemoryLimit.ToUInt64() != MaximumMemoryBytes) throw Invalid();
     }
 
     public void Dispose()
