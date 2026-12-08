@@ -26,6 +26,10 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.ConfigurationSwapTests.KeepsFirstStoppedFingerprint': (),
     'NexusPipeline.StorageTests.ConfigurationSwapTests.RestoresPhysicalObjects': (),
     'NexusPipeline.StorageTests.ConfigurationSwapTests.ResumesStagedBackup': (),
+    'NexusPipeline.StorageTests.JudgementFilesTests.RejectsIntroducedJunctions': (),
+    'NexusPipeline.StorageTests.JudgementFilesTests.ScopesJavascriptFiles': (),
+    'NexusPipeline.StorageTests.JudgementFilesTests.RejectsPhysicalAliases': (),
+    'NexusPipeline.StorageTests.JudgementFilesTests.BoundsFileWrites': (),
     'NexusPipeline.StorageTests.ValueControlTests.EditsIniValues': (),
     'NexusPipeline.StorageTests.MaintenanceBinaryTests.RestoresInterruptedExchangeAtStartup': (
         'NexusPipeline.Host', 'NexusPipeline.Maintenance', 'NexusPipeline.Launcher'),
