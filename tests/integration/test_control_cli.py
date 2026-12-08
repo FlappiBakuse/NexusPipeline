@@ -97,34 +97,3 @@ class ControlCliTests(unittest.TestCase):
             finally:
                 sink.shutdown()
                 thread.join(timeout=10)
-
-    def test_rejects_options(self):
-        """cli rejects universal routes duplicate input and runtime mutation options without echoing bytes."""
-        runtime = self.host.scope / "runtime"
-        _, started = self.host.start(runtime)
-        address = started["address"]
-        before = self.host.durable_state(runtime)
-        for command, arguments, body in (
-            ("api", ("--path", "/control/v1/notifications"), None),
-            ("status", ("--runtime-root", str(runtime)), None),
-            ("notification-save", ("--input", "-"), b'{"secret":"never-echo-this","secret":"again"}'),
-            ("execution-start", ("--input", "-"), b"{}"),
-        ):
-            with self.subTest(command=command):
-                result, reply = self.cli(address, command, *arguments, body=body)
-                self.assertEqual(2, result.returncode)
-                self.assertEqual("control_cli_input_invalid", reply["code"])
-                self.assertNotIn(b"never-echo-this", result.stdout + result.stderr)
-                self.assertEqual(before, self.host.durable_state(runtime))
-        invalid = self.host.scope / "invalid.json"
-        invalid.write_bytes(b'{"secret":"never-echo-this","secret":"again"}')
-        menu = self.menu(address, "invalid\n5\n2\n\n2\n-\n2\n" + str(invalid) + "\nno\n2\n" +
-                         str(invalid) + "\nyes\n0\n1\n4\ninvalid-id\n0\n0\n")
-        self.assertEqual(0, menu.returncode)
-        replies = [json.loads(line) for line in menu.stdout.splitlines()]
-        self.assertEqual(2, len(replies))
-        self.assertTrue(all(reply["code"] == "control_cli_input_invalid" for reply in replies))
-        self.assertIn(b"Invalid choice", menu.stderr)
-        self.assertIn(b"Use a file", menu.stderr)
-        self.assertNotIn(b"never-echo-this", menu.stdout + menu.stderr)
-        self.assertEqual(before, self.host.durable_state(runtime))

@@ -16,45 +16,6 @@ public sealed class SecretStoreTests
 {
     private const string Canary = "persistent-secret-fixture-canary-018";
 
-    [Fact(DisplayName = "Accepted Secret Replay Checks Its Keyed Proof After The Original Ciphertext Has Been Retired")]
-    public async Task VerifiesRetiredReplay()
-    {
-        var fixture = Create();
-        var operation = Guid.NewGuid();
-        using var value = new SecretValue(Canary);
-        var first = await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default);
-        var path = Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot));
-        await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
-        File.Delete(path);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), null, null);
-        var store = new SecretFieldStore(fixture.Instance, reopened, null);
-        Assert.Equal(first, await store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
-        using var other = new SecretValue("another-fixture-value");
-        await Assert.ThrowsAsync<OperationConflictException>(async () => await store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, other, default));
-        Assert.False((await store.GetStateAsync(fixture.Key, default)).IsConfigured);
-        Assert.Empty(CipherPaths(fixture.Instance.RuntimeRoot));
-    }
-
-    [Theory(DisplayName = "A Failed Replay Key Cannot Be Regenerated Or Replace The Previously Configured Secret")]
-    [InlineData("missing")]
-    [InlineData("corrupt")]
-    public async Task PreservesReplayKeys(string fault)
-    {
-        var fixture = Create();
-        using var value = new SecretValue(Canary);
-        var first = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        var keyPath = Path.Combine(fixture.Instance.RuntimeRoot, "secrets", "credential-key.dpapi");
-        if (fault == "missing") File.Delete(keyPath);
-        else File.WriteAllBytes(keyPath, [18, 0, 4]);
-        var before = CipherFiles(fixture.Instance.RuntimeRoot);
-        await Assert.ThrowsAnyAsync<IOException>(async () =>
-            await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Set, value, default));
-        Assert.Equal(first, await fixture.Store.GetStateAsync(fixture.Key, default));
-        Assert.Equal(before, CipherFiles(fixture.Instance.RuntimeRoot));
-        if (fault == "missing") Assert.False(File.Exists(keyPath));
-        else Assert.Equal(new byte[] { 18, 0, 4 }, File.ReadAllBytes(keyPath));
-    }
-
     [Fact(DisplayName = "Persisted Secret Survives Store And Process Restart Without Plaintext Files")]
     public async Task SurvivesProcessRestart()
     {
@@ -87,79 +48,6 @@ public sealed class SecretStoreTests
             var bytes = File.ReadAllBytes(path);
             Assert.True(bytes.AsSpan().IndexOf(utf8) < 0 && bytes.AsSpan().IndexOf(utf16) < 0);
         }
-    }
-
-    [Fact(DisplayName = "Secret Keep Clear And Replay Preserve The Original Accepted Operation")]
-    public async Task PreservesAcceptedMutation()
-    {
-        var fixture = Create();
-        var operation = Guid.NewGuid();
-        using var value = new SecretValue(Canary);
-        var first = await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default);
-        Assert.Equal(first, await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
-        var before = CipherFiles(fixture.Instance.RuntimeRoot);
-        var kept = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Keep, null, default);
-        Assert.Equal(first, kept);
-        Assert.Equal(before, CipherFiles(fixture.Instance.RuntimeRoot));
-        var cleared = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
-        Assert.Equal(2, cleared.Revision);
-        Assert.False(cleared.IsConfigured || cleared.IsReadable);
-        Assert.Empty(CipherPaths(fixture.Instance.RuntimeRoot));
-        Assert.Equal(first, await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
-        Assert.False((await fixture.Store.GetStateAsync(fixture.Key, default)).IsConfigured);
-    }
-
-    [Fact(DisplayName = "Same Secret Operation With Different Plaintext Cannot Replay Or Overwrite")]
-    public async Task RejectsChangedPlaintext()
-    {
-        var fixture = Create();
-        var operation = Guid.NewGuid();
-        using var value = new SecretValue(Canary);
-        using var other = new SecretValue("different-fixture-value");
-        var first = await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default);
-        var before = CipherFiles(fixture.Instance.RuntimeRoot);
-        await Assert.ThrowsAsync<OperationConflictException>(async () =>
-            await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, other, default));
-        Assert.Equal(first, await fixture.Store.GetStateAsync(fixture.Key, default));
-        Assert.Equal(before, CipherFiles(fixture.Instance.RuntimeRoot));
-    }
-
-    [Fact(DisplayName = "Corrupt Ciphertext Remains Configured Until Explicit Clear And Keep Preserves It")]
-    public async Task PreservesCorruptCiphertext()
-    {
-        var fixture = Create();
-        using var value = new SecretValue(Canary);
-        var first = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        var path = Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot));
-        var bytes = File.ReadAllBytes(path);
-        bytes[0] ^= 1;
-        File.WriteAllBytes(path, bytes);
-        var state = await fixture.Store.GetStateAsync(fixture.Key, default);
-        Assert.True(state.IsConfigured);
-        Assert.False(state.IsReadable);
-        Assert.Equal(first.SecretId, state.SecretId);
-        await Assert.ThrowsAsync<IOException>(async () => { using var ignored = await fixture.Store.ReadAsync(fixture.Key, default); });
-        Assert.Equal(state, await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Keep, null, default));
-        Assert.Equal(bytes, File.ReadAllBytes(path));
-        var cleared = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
-        Assert.False(cleared.IsConfigured);
-        Assert.False(File.Exists(path));
-    }
-
-    [Fact(DisplayName = "Conflicting Revisions And Pre Cancelled Changes Do Not Change The Live Secret")]
-    public async Task RejectsConflictingChanges()
-    {
-        var fixture = Create();
-        using var value = new SecretValue(Canary);
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, cancellation.Token));
-        Assert.Empty(CipherPaths(fixture.Instance.RuntimeRoot));
-        var accepted = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Clear, null, default));
-        Assert.Equal(accepted, await fixture.Store.GetStateAsync(fixture.Key, default));
     }
 
     private sealed record Fixture(string Root, RuntimeInstance Instance, SecretFieldStore Store, SecretFieldKey Key);

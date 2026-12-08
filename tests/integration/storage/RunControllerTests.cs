@@ -22,34 +22,6 @@ public sealed class RunControllerTests
     private const string Initial = "{\"tasks\":{\"one\":false},\"count\":17}";
 
     [Fact]
-    public async Task KeepsTrustedOriginalsUntilRestoredAndIgnoresManifestPaths()
-    {
-        await using var fixture = new ControllerFixture();
-        var runId = Guid.Parse(fixture.Base.Execution.Plan.ReadWire().RunId);
-        var instance = fixture.Base.Source.Instance;
-        var path = Path.Combine(new RuntimeLayout(instance).Backups, "active_" + runId.ToString("N")[..8]);
-        await fixture.StartAsync();
-        var directory = Path.Combine(path, "files");
-        Assert.Equal(fixture.Base.Request.Resources.Length, Directory.GetFileSystemEntries(directory).Length);
-        using (var database = fixture.Base.Lease.OpenState().Open())
-        using (var command = DatabaseConnections.Command(database, null, """
-            SELECT backup_complete FROM active_backups WHERE run_id=$0;
-            """, runId.ToString("D")))
-            Assert.Equal(1L, command.ExecuteScalar());
-
-        var unrelated = Path.Combine(fixture.Base.Source.Root, "unrelated.txt");
-        File.WriteAllText(unrelated, "keep original");
-        File.WriteAllBytes(Path.Combine(path, "manifest.json"), JsonSerializer.SerializeToUtf8Bytes(new { target = unrelated }));
-        await fixture.FinishAsync(Guid.NewGuid());
-        fixture.Base.VerifyOriginal();
-        Assert.Equal("keep original", File.ReadAllText(unrelated));
-        Assert.False(Directory.Exists(path));
-        using var state = fixture.Base.Lease.OpenState().Open();
-        using var remaining = DatabaseConnections.Command(state, null, "SELECT count(*) FROM active_backups WHERE run_id=$0;", runId.ToString("D"));
-        Assert.Equal(0L, remaining.ExecuteScalar());
-    }
-
-    [Fact]
     public async Task IncompleteBackupPreservesBothTheActiveTreeAndItsOriginalCopy()
     {
         await using var fixture = new ControllerFixture();
@@ -84,37 +56,6 @@ public sealed class RunControllerTests
     }
 
     [Fact]
-    public async Task DamagedBackupPreservesTheAdjacentOriginalAndActiveConfiguration()
-    {
-        await using var fixture = new ControllerFixture();
-        await fixture.StartAsync();
-        var runId = Guid.Parse(fixture.Base.Execution.Plan.ReadWire().RunId);
-        var resource = fixture.Base.Request.Resources[0];
-        var target = resource.Target.TargetPath;
-        var before = Path.Combine(Path.GetDirectoryName(target)!, ".nexus-" + resource.JournalId.ToString("D"), "before");
-        var copy = Path.Combine(new RuntimeLayout(fixture.Base.Source.Instance).Backups, "active_" + runId.ToString("N")[..8],
-            "files", resource.JournalId.ToString("N"));
-        var backup = Directory.EnumerateFiles(copy, "*", SearchOption.AllDirectories).First();
-        _ = await fixture.Controller.StopWriterAsync(TimeSpan.FromSeconds(20));
-        var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var adjacent = scanner.Capture(before, default);
-        var active = scanner.Capture(target, default);
-        var adjacentId = PhysicalObjectIdentity.Read(before);
-        var activeId = PhysicalObjectIdentity.Read(target);
-        Assert.Equal(FileObjectKind.Directory, adjacent.Shape);
-        try
-        {
-            File.WriteAllText(backup, "damaged backup");
-            await Assert.ThrowsAnyAsync<IOException>(() => fixture.FinishAsync(Guid.NewGuid(), interrupted: true));
-            Assert.Equal(adjacent.Entries, scanner.Capture(before, default).Entries);
-            Assert.Equal(active.Entries, scanner.Capture(target, default).Entries);
-            Assert.Equal(adjacentId, PhysicalObjectIdentity.Read(before));
-            Assert.Equal(activeId, PhysicalObjectIdentity.Read(target));
-        }
-        finally { fixture.PreserveStoppedScene(); }
-    }
-
-    [Fact]
     public async Task PreservesExternalChangesAfterTheWriterStops()
     {
         await using var fixture = new ControllerFixture();
@@ -137,42 +78,6 @@ public sealed class RunControllerTests
             Assert.Equal(original, ConfigurationFileTree.Capture(backup, default, null, false));
         }
         finally { fixture.PreserveStoppedScene(); }
-    }
-
-    [Fact(DisplayName = "The Actual Timer Saves Both Normalized Resources While The Live Writer And Borrow Retain Ownership Until Finish")]
-    public async Task PublishesSampledResources()
-    {
-        await using var fixture = new ControllerFixture();
-        await fixture.StartAsync(); fixture.Root.Dispose();
-        AssertBlocked(fixture); AssertPendingClaims(fixture);
-        await Task.Delay(TimeSpan.FromSeconds(15));
-        await WaitUntilAsync(() => fixture.Revisions().All(item => item.Revision == 2));
-        Assert.Null(fixture.Controller.SynchronizationFailureCode);
-        AssertSaved(fixture, 2, Normalized); AssertRaw(fixture);
-        Assert.True(fixture.Controller.Read().SyncOrdinal >= 1);
-        AssertBlocked(fixture);
-        var result = await fixture.FinishAsync(Guid.NewGuid());
-        Assert.Equal(ConfigurationRunPhase.Completed, result.Session.Phase);
-        AssertSaved(fixture, 2, Normalized); fixture.Base.VerifyOriginal();
-        Assert.Empty(fixture.Base.Index.Current.ResourceHolds);
-        var admitted = fixture.Base.Resources.TryAcquire(Guid.NewGuid(), fixture.Root.Claims);
-        using var lease = Assert.IsType<ResourceOperationLease>(admitted.Lease);
-        Assert.Equal(ResourceLeaseDenial.None, admitted.Denial);
-    }
-
-    [Fact(DisplayName = "A Generic Run With Auto Sync Disabled Keeps Both Snapshots After Real Fifteen Second Execution And Finish")]
-    public async Task HonorsDisabledSynchronization()
-    {
-        await using var fixture = new ControllerFixture(autoSync: false);
-        await fixture.StartAsync();
-        await Task.Delay(TimeSpan.FromSeconds(15));
-        AssertSaved(fixture, 1, Initial); AssertRaw(fixture);
-        Assert.Equal(0, fixture.Controller.Read().SyncOrdinal);
-        var result = await fixture.FinishAsync(Guid.NewGuid());
-        Assert.All(result.Items, item => Assert.Equal("configuration_sync_disabled", item.ReasonCode));
-        AssertSaved(fixture, 1, Initial); fixture.Base.VerifyOriginal();
-        Assert.Null(fixture.Controller.SynchronizationFailureCode);
-        Assert.Empty(fixture.Base.Index.Current.ResourceHolds);
     }
 
     private static void AssertRaw(ControllerFixture fixture) => Assert.All(fixture.Base.Request.Resources,

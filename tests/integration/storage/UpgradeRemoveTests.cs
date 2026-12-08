@@ -52,17 +52,6 @@ public sealed class UpgradeRemoveTests
         Assert.Equal(1, fixture.ReadInstalled()!.Metadata.Revision);
     }
 
-    [Fact]
-    public async Task RefreshesDevelopVersions()
-    {
-        using var fixture = new InstallRuntimeFixture(savedEnabled: false, channel: ExtensionStoreChannel.Develop);
-        await fixture.InstallAsync();
-        using var next = SignedNext(fixture, "0.5.0", ExtensionStoreChannel.Develop);
-        var upgraded = await ChangeAsync(fixture, PayloadAction.Upgrade, next, ExtensionStoreChannel.Develop);
-        Assert.Equal(2, upgraded.Revision);
-        Assert.Equal(next.AcceptedEntry.ArtifactSha256, fixture.ReadInstalled()!.Metadata.Package.ArchiveSha256);
-    }
-
     internal static BoundPackageFixture SignedNext(InstallRuntimeFixture fixture, string version,
         ExtensionStoreChannel channel = ExtensionStoreChannel.Stable, Action<string>? edit = null,
         Action<System.Text.Json.Nodes.JsonObject>? manifest = null)

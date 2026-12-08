@@ -6,14 +6,10 @@
     <DefineConstants Condition="'$(NexusFastBuild)' == 'true' and '$(NexusTestHost)' == 'true'">$(DefineConstants);NEXUS_FAST_BUILD</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../fixtures/RecordStoreFixture.cs" Link="RecordStoreFixture.cs" />
-    <Compile Include="../../fixtures/UpdateFeedFixture.cs" Link="UpdateFeedFixture.cs" />
     <Compile Include="../../fixtures/SerialNativeTests.cs" Link="SerialNativeTests.cs" />
-    <Compile Include="../../fixtures/NativeHttpFixture.cs" Link="NativeHttpFixture.cs" />
-    <Compile Include="../../fixtures/ControlledStartupRegistration.cs" Link="ControlledStartupRegistration.cs" />
-    <Compile Include="../../fixtures/FixtureInstanceSnapshot.cs" Link="FixtureInstanceSnapshot.cs" />
+    <Compile Include="../../windows/UpdateFeedFixture.cs" Link="UpdateFeedFixture.cs" />
+    <Compile Include="../storage-data/DatabaseFixtureConnection.cs" Link="DatabaseFixtureConnection.cs" />
     <Compile Include="../../fixtures/StorageSeed/*.cs" Link="StorageSeed/%(Filename)%(Extension)" />
-    <None Include="../../fixtures/notification_smtp_sink.py" Link="fixtures/notification_smtp_sink.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../../apps/host/NexusPipeline.Host.csproj" Link="fixtures/NexusPipeline.Host.csproj" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />

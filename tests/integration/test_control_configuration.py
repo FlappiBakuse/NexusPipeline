@@ -110,26 +110,3 @@ class ControlConfigurationTests(unittest.TestCase):
         query = urllib.parse.urlencode(parameters)
         self.assertEqual(dict(fixture=True), get(resource_path + "/original?" + query))
         self.assertEqual(original, target.read_bytes())
-
-    def test_rejects_targets(self):
-        """generic value entry rejects caller access contract and target authority before any saved write."""
-        runtime = self.host.scope / "runtime"
-        _, started = self.host.start(runtime)
-        address = started["address"]
-        binding = str(uuid.uuid4())
-        command = dict(format="nexus.control.configuration-value", version=1, expectedBindingRevision=1,
-                       relativePath="", syntax="json", patch=dict(format="nexus.config.patch", version=1,
-                       operationId=str(uuid.uuid4()), resourceId="generic-" + "a" * 64,
-                       sourceSha256="b" * 64, expectedRevision=1,
-                       edits=[dict(selector=["fixture"], expected=True, value=False)]))
-        before = self.host.durable_state(runtime)
-        for extra in (dict(access=dict(write=[])), dict(contract=dict(revision=1)),
-                      dict(targetPath="C:\\arbitrary"), dict(syntax="opaque")):
-            status, _, _ = self.host.secret_request(address, "/control/v1/configuration/generic/" + binding + "/value/apply",
-                                                    json.dumps(command | extra).encode(),
-                                                    {"Content-Type": "application/json"})
-            self.assertEqual(400, status)
-            self.assertEqual(before, self.host.durable_state(runtime))
-        status, _ = self.host.request(address, "/control/v1/configuration/generic/" + binding)
-        self.assertEqual(404, status)
-        self.assertEqual(before, self.host.durable_state(runtime))

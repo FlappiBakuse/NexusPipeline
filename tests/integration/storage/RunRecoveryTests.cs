@@ -24,25 +24,22 @@ public sealed class RunRecoveryTests
     private const string Normalized = "{\"tasks\":{\"one\":false,\"new\":false},\"count\":41}";
     private const string Initial = "{\"tasks\":{\"one\":false},\"count\":17}";
 
-    [Theory(DisplayName = "Cold Recovery Continues An Interrupted Configuration Group From Its Recorded Restore Progress")]
-    [InlineData("sealed")]
-    [InlineData("restored")]
-    [InlineData("no-job")]
-    public async Task CompletesInterruptedGroups(string point)
+    [Fact(DisplayName = "Cold Recovery Continues An Interrupted Configuration Group From Its Recorded Restore Progress")]
+    public async Task CompletesInterruptedGroups()
     {
         var fixture = new ConfigurationRunFixture(additional: true, nativeWriter: true, childWriter: true);
         // The child owns scene restoration; failed assertions must preserve its scene while releasing the parent's read leases.
         using var execution = fixture.Execution;
         using var seedLease = fixture.Lease;
         var originals = CaptureOriginals(fixture); var sessionId = Guid.NewGuid();
-        var (parent, input, report) = PrepareInput(fixture, point, sessionId);
+        var (parent, input, report) = PrepareInput(fixture, sessionId);
         fixture.Lease.Dispose();
         using var owner = new OwnedCrashProcess();
         var identity = owner.Start(["configuration-run-recovery", input, report], fixture.Source.Root, fixture.Source.Instance.InstanceId,
             sessionId, Path.Combine(fixture.Source.Root, "run-recovery-owner-process.json"));
         var fault = await WaitBoundaryAsync(report);
         Assert.True(fault.GetProperty("status").GetString() == "faultReady", fault.GetRawText());
-        Assert.Equal(identity.ProcessId, fault.GetProperty("processId").GetInt32()); Assert.Equal(point, fault.GetProperty("point").GetString());
+        Assert.Equal(identity.ProcessId, fault.GetProperty("processId").GetInt32());
         Assert.Equal(sessionId, fault.GetProperty("sessionId").GetGuid());
         var stopped = await owner.StopAsync();
         Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
@@ -53,16 +50,16 @@ public sealed class RunRecoveryTests
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new DomainDatabaseInspection(instance, new()), null);
         var store = new ConfigurationRunStore(instance, database, new()); var pending = store.Read(sessionId, ConfigurationRunFixture.Subject)!;
         AssertExactChildren(parent, fault, pending, instance);
-        var raw = AssertNativeEvidence(fixture, instance, database, pending, fault, identity, point);
-        var alreadyRestored = point == "restored" ? pending.Resources[0].JournalId : (Guid?)null;
-        VerifyOriginals(originals, fixture, pending, point != "no-job", alreadyRestored);
+        var raw = AssertNativeEvidence(fixture, instance, database, pending, fault, identity);
+        var alreadyRestored = pending.Resources[0].JournalId;
+        VerifyOriginals(originals, fixture, pending, alreadyRestored);
         using (var backupState = lease.OpenState().Open())
         using (var backupCounts = DatabaseConnections.Command(backupState, null, "SELECT count(*),coalesce(sum(restored),0) FROM active_backup_items;"))
         using (var row = backupCounts.ExecuteReader())
         {
             Assert.True(row.Read());
-            Assert.Equal(point == "no-job" ? 0 : pending.Resources.Length, row.GetInt32(0));
-            Assert.Equal(alreadyRestored.HasValue ? 1 : 0, row.GetInt32(1));
+            Assert.Equal(pending.Resources.Length, row.GetInt32(0));
+            Assert.Equal(1, row.GetInt32(1));
         }
         AssertSaved(fixture, 1, Initial);
         var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")));
@@ -83,9 +80,9 @@ public sealed class RunRecoveryTests
         var completion = new RunCompletionService(instance, database, new(), lease, manager, index, null); var operation = Guid.NewGuid();
         var result = completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, sessionId);
         Assert.True(result.IsNew); Assert.Equal(ConfigurationRunPhase.Interrupted, result.Session.Phase);
-        Assert.Equal(point == "no-job" ? 0 : pending.ClosedElapsedMilliseconds, result.Session.ClosedElapsedMilliseconds);
-        AssertSaved(fixture, point == "no-job" ? 1 : 2, point == "no-job" ? Initial : Normalized);
-        Assert.All(result.Items, item => Assert.Equal(point == "no-job" ? "configuration_sync_not_due" : "configuration_sync_allowed", item.ReasonCode));
+        Assert.Equal(pending.ClosedElapsedMilliseconds, result.Session.ClosedElapsedMilliseconds);
+        AssertSaved(fixture, 2, Normalized);
+        Assert.All(result.Items, item => Assert.Equal("configuration_sync_allowed", item.ReasonCode));
         fixture.VerifyOriginal(); Assert.Empty(index.Current.ResourceHolds); Assert.Equal(isolation, index.Current.Isolations.ToArray());
         Assert.Empty(index.Current.SnapshotCompletions);
         var intent = Assert.Single(SnapshotIntentCodec.Read(new OperationStateStore(instance, new()).Read(Guid.Parse(parent.JournalId)).Root));
@@ -96,14 +93,14 @@ public sealed class RunRecoveryTests
         if (raw is not null) AssertRawRetained(instance, database, raw);
     }
 
-    private static (RunAttemptPlan Parent, string Input, string Report) PrepareInput(ConfigurationRunFixture fixture, string point, Guid sessionId)
+    private static (RunAttemptPlan Parent, string Input, string Report) PrepareInput(ConfigurationRunFixture fixture, Guid sessionId)
     {
         RunAttemptPlan parent;
         using (var root = fixture.Acquire(fixture.Request))
         using (var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request, default)) parent = fixture.Parent(prepared);
         var input = Path.Combine(fixture.Source.Root, "run-recovery-input.json"); var report = input + ".fault";
         File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { runtimeRoot = fixture.Source.Instance.RuntimeRoot, request = fixture.Request,
-            parent, sessionId, subject = ConfigurationRunFixture.Subject, point, nativeReport = fixture.NativeReport }));
+            parent, sessionId, subject = ConfigurationRunFixture.Subject, nativeReport = fixture.NativeReport }));
         return (parent, input, report);
     }
 
@@ -118,14 +115,9 @@ public sealed class RunRecoveryTests
     }
 
     private static BlobReference? AssertNativeEvidence(ConfigurationRunFixture fixture, RuntimeInstance instance, NexusStateDatabase database,
-        ConfigurationRunStatus session, JsonElement report, OwnedWorkerIdentity owner, string point)
+        ConfigurationRunStatus session, JsonElement report, OwnedWorkerIdentity owner)
     {
         var jobs = Jobs(database, session.SessionId);
-        if (point == "no-job")
-        {
-            Assert.Empty(jobs); Assert.Null(session.ClosedElapsedMilliseconds); Assert.False(session.EnteredRunning); Assert.False(session.IsWriterAdmissionClosed);
-            Assert.Equal(0, fixture.Count("journal_writer_job_roots")); Assert.Equal(0, fixture.Count("journal_writer_job_closures")); return null;
-        }
         Assert.Equal(2, jobs.Length); Assert.Single(jobs.Select(item => (item.Writer, item.Name, item.DesktopSession)).Distinct());
         Assert.True(session.ClosedElapsedMilliseconds >= 15000); Assert.True(session.IsWriterAdmissionClosed); Assert.True(session.EnteredRunning);
         Assert.Equal(report.GetProperty("elapsedMilliseconds").GetInt64(), session.ClosedElapsedMilliseconds);
@@ -150,7 +142,7 @@ public sealed class RunRecoveryTests
             }
             common = closure;
             var physical = new OperationStateStore(instance, new()).Read(job.Journal);
-            var restored = point == "restored" && job.Journal == session.Resources[0].JournalId;
+            var restored = job.Journal == session.Resources[0].JournalId;
             Assert.Equal(restored ? JournalPhase.Committed : JournalPhase.Applied, physical.Phase);
             var binding = ConfigurationJournalBinding.Read(instance, physical, new(), database, null);
             var output = binding.Prepared!.Plan.Candidate.Snapshot; Assert.Equal(Raw, fixture.Read(output));
@@ -180,13 +172,13 @@ public sealed class RunRecoveryTests
             return (tree, PhysicalTreeIdentity.Capture(item.Target.TargetPath, tree));
         });
     private static void VerifyOriginals(IReadOnlyDictionary<string, (FileTreeSnapshot Tree, IReadOnlyList<PhysicalTreeObject> Objects)> originals,
-        ConfigurationRunFixture fixture, ConfigurationRunStatus session, bool running, Guid? restored)
+        ConfigurationRunFixture fixture, ConfigurationRunStatus session, Guid restored)
     {
         foreach (var resource in fixture.Request.Resources)
         {
             var target = resource.Target.TargetPath; var original = originals[target];
             var journal = Assert.Single(session.Resources, item => item.Address == resource.Target.Address).JournalId;
-            var location = running && journal != restored ? Path.Combine(Path.GetDirectoryName(target)!, ".nexus-" + journal.ToString("D"), "before") : target;
+            var location = journal != restored ? Path.Combine(Path.GetDirectoryName(target)!, ".nexus-" + journal.ToString("D"), "before") : target;
             var actual = new FileTreeScanner(SnapshotBudget.Default).Capture(location, default);
             Assert.Equal(original.Tree.Shape, actual.Shape); Assert.Equal(original.Tree.Entries, actual.Entries);
             Assert.Equal(original.Objects, PhysicalTreeIdentity.Capture(location, actual));

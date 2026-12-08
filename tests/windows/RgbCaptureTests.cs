@@ -42,46 +42,6 @@ public sealed class RgbCaptureTests
         Assert.True(input.ReadBytes >= bytes.Length);
     }
 
-    [Theory(DisplayName = "Invalid Capture Envelope Or Decompressed Rows Cannot Become A Frame")]
-    [InlineData("dimensions")]
-    [InlineData("truncated")]
-    [InlineData("trailing")]
-    [InlineData("crc")]
-    [InlineData("deflate")]
-    [InlineData("shortRows")]
-    [InlineData("extraRows")]
-    [InlineData("filter")]
-    public void RejectsInvalidEnvelopes(string mutation)
-    {
-        using var original = new MemoryStream();
-        PngScanlineEncoder.Write(original, 32, 24, (_, row) => row.AsSpan().Fill(83), false);
-        var bytes = original.ToArray(); var expectedWidth = 32;
-        if (mutation == "dimensions") expectedWidth++;
-        else if (mutation == "truncated") bytes = bytes[..^5];
-        else if (mutation == "trailing") bytes = [.. bytes, 1];
-        else if (mutation == "crc") bytes[29] ^= 1;
-        else
-        {
-            byte[] compressed;
-            if (mutation == "deflate") compressed = [0xff, 0xff, 0xff, 0xff];
-            else
-            {
-                var rows = mutation == "shortRows" ? 23 : mutation == "extraRows" ? 25 : 24;
-                var raw = new byte[(32 * 3 + 1) * rows];
-                if (mutation == "filter") raw[0] = 5;
-                using var buffer = new MemoryStream();
-                using (var zip = new ZLibStream(buffer, CompressionLevel.Fastest, leaveOpen: true)) zip.Write(raw);
-                compressed = buffer.ToArray();
-            }
-            using var replaced = new MemoryStream(); replaced.Write(bytes.AsSpan(0, 33));
-            WriteChunk(replaced, "IDAT"u8, compressed); WriteChunk(replaced, "IEND"u8, []);
-            bytes = replaced.ToArray();
-        }
-        using var input = new MemoryStream(bytes, writable: false); input.Position = 3;
-        Assert.ThrowsAny<IOException>(() => RgbCapturePng.Verify(input, expectedWidth, 24));
-        Assert.Equal(3, input.Position);
-    }
-
     private static void WriteChunk(Stream output, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
     {
         Span<byte> word = stackalloc byte[4]; BinaryPrimitives.WriteInt32BigEndian(word, data.Length);

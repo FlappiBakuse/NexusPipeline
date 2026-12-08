@@ -14,7 +14,7 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 internal sealed class RetryBettergiFixture : IAsyncDisposable
 {
-    internal readonly SpecializedPackageInputs Inputs = new("bettergi", "NEXUS_FORMAL_BETTERGI_PACKAGE_RECEIPT");
+    internal readonly FastPluginInputs Inputs = new("bettergi");
     internal readonly ExecutionAdmissionFixture Execution = new(saved: false, otherExtensionId: "bettergi");
     internal readonly InstallRuntimeFixture Installation;
     internal readonly ExecutionAdmissionService Service;
@@ -27,7 +27,7 @@ internal sealed class RetryBettergiFixture : IAsyncDisposable
     {
         var secrets = new SecretAccessPolicy(Source.Instance, Source.Database, Source.Lease, Execution.Resources);
         Installation = new(catalog: Execution.CreateCatalog(), originalManifest: Inputs.Manifest,
-            originalManifestBytes: Inputs.ManifestBytes, packageArchive: Inputs.Archive,
+            originalManifestBytes: Inputs.ManifestBytes, managedPayloadEdit: Inputs.Populate,
             portDependencies: new(null, null, secrets, null, null, null, null, null, null, null),
             payloadRoots: new(AppContext.BaseDirectory, Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
         var adapters = new TaskAdapterService(Source.Instance, Source.Database, Source.Lease, Execution.Resources, new(),
@@ -84,6 +84,6 @@ internal sealed class RetryBettergiFixture : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         try { await Installation.Activator.StopAllAsync(TimeSpan.FromSeconds(15)); }
-        finally { Installation.Dispose(); Execution.Dispose(); Inputs.Dispose(); }
+        finally { Installation.Dispose(); Execution.Dispose(); }
     }
 }

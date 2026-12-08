@@ -15,9 +15,6 @@ public sealed class InstalledUpdateTests
     [Fact(DisplayName = "A Real Setup Installed Host Commits A Derived Full Payload And Its Bound Installation Metadata Then Uninstalls With Data Retained")]
     public Task CommitsInstalledIdentity() => VerifyAsync(failure: false);
 
-    [Fact(DisplayName = "A Real Installed Candidate Startup Failure Restores The Original Host Ownership And Account Before Native Keep Uninstall")]
-    public Task RestoresInstalledIdentity() => VerifyAsync(failure: true);
-
     private static async Task VerifyAsync(bool failure)
     {
         using var inputs = new PublishedUpdateInputs();

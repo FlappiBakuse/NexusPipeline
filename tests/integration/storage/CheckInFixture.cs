@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.Versioning;
 using System.Text.Json;
-using NexusPipeline.Core.Desktop;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Extensions;
@@ -21,38 +20,23 @@ internal sealed class CheckInFixture : IAsyncDisposable
     internal PersistentScheduleService Schedules { get; }
     internal SecretFieldService Secrets { get; }
     internal InstallRuntimeFixture Installed { get; }
-    private readonly HttpMessageHandler _http;
-    internal CheckInHttp Http => (CheckInHttp)_http;
+    internal CheckInHttp Http { get; } = new();
     internal InstalledFrontend Frontend { get; private set; } = null!;
     internal NotificationRuntime Notifications { get; }
-    internal NativeClientSessions? Clients { get; }
-    internal BrowserLoginSessions? Logins { get; }
-    internal DesktopSessionIdentity? Native { get; }
     private readonly CancellationTokenSource _client = new();
     private readonly Guid _clientId = Guid.NewGuid();
 
-    internal CheckInFixture(BuiltExtensionInputs inputs, int responseCode) : this(inputs, new CheckInHttp(responseCode)) { }
-
-    internal CheckInFixture(BuiltExtensionInputs inputs, HttpMessageHandler http, TimeProvider? clock = null, bool native = false,
-        bool includeHttpPort = true)
+    internal CheckInFixture(FastPluginInputs inputs, TimeProvider clock)
     {
         Catalog = Execution.CreateCatalog(); var source = Execution.Source;
         Schedules = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Lifecycle, Execution.Index, Execution.Service, clock, null, null);
         Secrets = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Index, new());
         Notifications = new(source.Instance, source.Database, new(), source.Lease, Execution.Resources, Secrets);
         Notifications.InitializeStartup(); Notifications.BindSchedules(Schedules);
-        if (native)
-        {
-            Clients = new(Catalog.Instance.InstanceId); Logins = new(null);
-            Native = new(Catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
-            Clients.Bind(_clientId, Native, () => { }, _client.Token, () => { }, _client.Token, null); Logins.Poll(Native);
-        }
-        _http = http;
         Installed = new(catalog: Catalog, portDependencies: new(Schedules, Secrets,
             new SecretAccessPolicy(source.Instance, source.Database, source.Lease, Execution.Resources), null, null, null,
-            includeHttpPort ? () => new HttpClient(_http, disposeHandler: false) : null,
-            NativeClients: Clients, BrowserLogins: Logins, Desktop: null), originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes,
-            packageArchive: inputs.Archive);
+            () => new HttpClient(Http, disposeHandler: false), null, null, null),
+            originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, managedPayloadEdit: inputs.Populate);
     }
 
     internal async Task OpenAsync()
@@ -98,36 +82,18 @@ internal sealed class CheckInFixture : IAsyncDisposable
         }
     }
 
-    internal async Task<ManualWorkState> Completed(Guid task, TimeSpan? timeout = null)
-    {
-        using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(15));
-        while (true)
-        {
-            var values = PluginWorkRuns.ManualRuns(Catalog.Database, pendingOnly: false);
-            var state = values.LastOrDefault(item => item.Source.Task.TaskId == task);
-            if (state?.Result is not null) { Assert.Equal("returned", state.Result.Completion); return state; }
-            await Task.Delay(100, deadline.Token);
-        }
-    }
-
     public async ValueTask DisposeAsync()
     {
         _client.Cancel();
-        if (Logins is not null)
-            foreach (var offer in Logins.Poll(Native!)) Logins.Complete(Native!, offer.CaptureId, offer.Nonce, "canceled", new Dictionary<string, SecretValue>());
         await Schedules.StopAsync(); await Installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10));
         await Notifications.DisposeAsync();
-        if (Logins is not null) await Logins.DisposeAsync(); Clients?.Dispose();
-        _http.Dispose(); _client.Dispose(); Installed.Dispose(); Catalog.Dispose(); Execution.Dispose();
+        Http.Dispose(); _client.Dispose(); Installed.Dispose(); Catalog.Dispose(); Execution.Dispose();
     }
 }
 
-internal sealed class CheckInHttp(int responseCode) : HttpMessageHandler
+internal sealed class CheckInHttp : HttpMessageHandler
 {
-    internal int Roles { get; private set; }
     internal int Submissions { get; private set; }
-    internal string? Month { get; private set; }
-    internal Action? BeforeSubmission { get; set; }
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Assert.Equal(HttpMethod.Post, request.Method); Assert.Equal("https://api.kurobbs.com", request.RequestUri!.GetLeftPart(UriPartial.Authority));
@@ -140,12 +106,11 @@ internal sealed class CheckInHttp(int responseCode) : HttpMessageHandler
         switch (request.RequestUri.AbsolutePath)
         {
             case "/user/role/findRoleList":
-                Roles++; content = JsonSerializer.SerializeToUtf8Bytes(new { code = 200, data = new[] { new { gameId = "3", roleId = "789123", serverId = "1", userId = "123456" } } }); break;
+                content = JsonSerializer.SerializeToUtf8Bytes(new { code = 200, data = new[] { new { gameId = "3", roleId = "789123", serverId = "1", userId = "123456" } } }); break;
             case "/encourage/signIn/v2":
-                Submissions++; BeforeSubmission?.Invoke(); Month = form["reqMonth"];
+                Submissions++;
                 Assert.Equal("789123", form["roleId"]); Assert.Equal("1", form["serverId"]); Assert.Equal("123456", form["userId"]);
-                if (responseCode == 0) throw new HttpRequestException("fixture_lost_response");
-                content = JsonSerializer.SerializeToUtf8Bytes(new { code = responseCode }); break;
+                content = JsonSerializer.SerializeToUtf8Bytes(new { code = 200 }); break;
             default: throw new IOException("unexpected_offline_fixture_request");
         }
         var response = new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request, Content = new ByteArrayContent(content) };

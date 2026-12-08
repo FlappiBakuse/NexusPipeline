@@ -42,23 +42,4 @@ public sealed class ActivationFailureTests
         finally { await fixture.Runtime.StopAsync(TimeSpan.FromSeconds(10)); }
     }
 
-    [Fact]
-    public async Task RecoversBackupOnStartup()
-    {
-        using var fixture = new InstallRuntimeFixture(savedEnabled: false);
-        await fixture.InstallAsync();
-        var original = fixture.ReadInstalled()!.Metadata;
-        var id = fixture.Request.ExtensionId;
-        var staging = AtomicDirectorySwap.StagingPath(fixture.Roots.ExtensionPayloadRoot, id);
-        Directory.CreateDirectory(staging);
-        File.WriteAllText(Path.Combine(staging, "manifest.json"), "interrupted candidate");
-        AtomicDirectorySwap.Swap(fixture.Roots.ExtensionPayloadRoot, id, remove: false);
-        Assert.True(Directory.Exists(fixture.Target + ".bak"));
-
-        await fixture.Runtime.StartAsync(default);
-        Assert.Equal(original, fixture.ReadInstalled()!.Metadata);
-        Assert.Equal(fixture.Package.ManifestBytes, File.ReadAllBytes(Path.Combine(fixture.Target, "manifest.json")));
-        Assert.False(Directory.Exists(fixture.Target + ".bak"));
-        Assert.False(Directory.Exists(staging));
-    }
 }

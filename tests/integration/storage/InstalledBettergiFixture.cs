@@ -16,7 +16,7 @@ namespace NexusPipeline.StorageTests;
 internal sealed class InstalledBettergiFixture : IAsyncDisposable
 {
     internal const string Subject = "formal-bettergi-installed";
-    internal readonly PackageBettergiInputs Inputs = new();
+    internal readonly FastPluginInputs Inputs = new("bettergi");
     internal readonly ExecutionAdmissionFixture Execution = new(saved: false, otherExtensionId: "bettergi");
     internal readonly InstallRuntimeFixture Installation;
     internal readonly TaskAdapterService Adapters;
@@ -93,6 +93,6 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         try { await Installation.Activator.StopAllAsync(TimeSpan.FromSeconds(15)); }
-        finally { Installation.Dispose(); Execution.Dispose(); Inputs.Dispose(); }
+        finally { Installation.Dispose(); Execution.Dispose(); }
     }
 }

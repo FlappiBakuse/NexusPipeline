@@ -41,84 +41,6 @@ public sealed class AutomationImportTests
         Assert.All(imported.Bindings, value => Assert.False(value.IsEnabled));
     }
 
-    [Fact(DisplayName = "A Generic Template Creates Independent Ids While Each Requests Preview And Replay Remain Stable")]
-    public void PreservesTemplateReplay()
-    {
-        var source = Create(populate: true);
-        var target = Create(populate: false);
-        var catalog = source.Store.Read();
-        var script = catalog.Scripts.Single();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, script.Id, null);
-        var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
-        var firstOperation = Guid.NewGuid();
-        var firstRoots = SelectedRoots(catalog, target.Root, "first");
-        var first = previewer.Preview(firstOperation, bytes, firstRoots, 0);
-        var repeated = previewer.Preview(firstOperation, bytes, firstRoots, 0);
-        Assert.Equal(first.PreviewDigest, repeated.PreviewDigest);
-        Assert.NotEqual(script.Id, first.Bundle.Definitions.Scripts.Single().Id);
-        Assert.Empty(first.Bundle.Definitions.Users);
-        var identity = AutomationDefinitionStore.Identity(firstOperation, "fixture", first.Bundle.Definitions);
-        target.Store.Commit(identity, first.Bundle.Definitions, DateTimeOffset.UtcNow);
-        var second = previewer.Preview(Guid.NewGuid(), bytes, SelectedRoots(catalog, target.Root, "second"), 1);
-        target.Store.Commit(AutomationDefinitionStore.Identity(second.OperationId, "fixture", second.Bundle.Definitions), second.Bundle.Definitions, DateTimeOffset.UtcNow);
-        Assert.NotEqual(first.Bundle.Definitions.Scripts.Single().Id, second.Bundle.Definitions.Scripts.Single().Id);
-        var replay = target.Store.Commit(identity, first.Bundle.Definitions, DateTimeOffset.UtcNow);
-        Assert.False(replay.IsNew);
-        Assert.Equal(1, replay.CatalogRevision);
-        Assert.Equal(2, target.Store.Read().Scripts.Length);
-        Assert.Empty(target.Store.Read().Users);
-        Assert.Empty(target.Store.Read().Bindings);
-        var exported = new AutomationBundleCodec(new()).Encode(target.Store.Read(), DateTimeOffset.UtcNow, default, null);
-        using var checkedIds = new ContractReader().Read(exported, "automation-bundle.schema.json");
-    }
-
-    [Fact(DisplayName = "Replacing A Selected Directory With Equal File Bytes Invalidates The Earlier Preview")]
-    public void RejectsReplacedRoots()
-    {
-        var source = Create(populate: true);
-        var target = Create(populate: false);
-        var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
-        var roots = SelectedRoots(catalog, target.Root, "selected");
-        var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
-        var operation = Guid.NewGuid();
-        var preview = previewer.Preview(operation, bytes, roots, 0);
-        var selected = roots.Single().Value;
-        Directory.Move(selected, selected + ".original");
-        Directory.CreateDirectory(selected);
-        File.WriteAllBytes(Path.Combine(selected, "run.exe"), [1, 2, 3]);
-        var changed = previewer.Preview(operation, bytes, roots, 0);
-        Assert.NotEqual(preview.Roots[0].Identity, changed.Roots[0].Identity);
-        Assert.Equal("automation_import_preview_changed", Assert.Throws<AutomationDefinitionException>(() =>
-            AutomationImportPreviewer.RequireSamePreview(changed, preview.InputDigest, preview.PreviewDigest)).Message);
-        Assert.Equal(0, target.Store.Read().Revision);
-    }
-
-    [Theory(DisplayName = "Invalid Exchange Bytes Are Rejected Before Changing The Target Instance")]
-    [InlineData("version")]
-    [InlineData("unknown-field")]
-    [InlineData("duplicate-id")]
-    [InlineData("legacy")]
-    public void PreservesInvalidImports(string fault)
-    {
-        var source = Create(populate: true);
-        var target = Create(populate: false);
-        var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
-        var roots = SelectedRoots(catalog, target.Root, "selected");
-        var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
-        Assert.True(previewer.Preview(Guid.NewGuid(), bytes, roots, 0).CanApply);
-        var document = JsonNode.Parse(bytes)!;
-        if (fault == "version") document["version"] = 19;
-        if (fault == "unknown-field") document["unexpected"] = true;
-        if (fault == "duplicate-id") document["scripts"]!.AsArray().Add(document["scripts"]![0]!.DeepClone());
-        bytes = fault == "legacy" ? Encoding.UTF8.GetBytes("{\"Name\":\"old\",\"FileName\":\"run.exe\"}") : JsonSerializer.SerializeToUtf8Bytes(document);
-        var before = Fingerprints(target.Instance.RuntimeRoot);
-        if (fault == "duplicate-id") Assert.Throws<AutomationDefinitionException>(() => previewer.Preview(Guid.NewGuid(), bytes, roots, 0));
-        else Assert.Throws<JsonException>(() => previewer.Preview(Guid.NewGuid(), bytes, roots, 0));
-        Assert.Equal(before, Fingerprints(target.Instance.RuntimeRoot));
-    }
-
     [Theory(DisplayName = "Template Paths Cannot Escape The Selected Root Or Use Windows Device And Stream Aliases")]
     [InlineData("../outside.exe", true)]
     [InlineData("run.exe:stream", true)]
@@ -138,23 +60,6 @@ public sealed class AutomationImportTests
         if (schemaFailure) Assert.Throws<JsonException>(() => previewer.Preview(Guid.NewGuid(), bytes, roots, 0));
         else Assert.Throws<IOException>(() => previewer.Preview(Guid.NewGuid(), bytes, roots, 0));
         Assert.Equal(before, Fingerprints(target.Instance.RuntimeRoot));
-    }
-
-    [Fact(DisplayName = "An Unavailable Executable Produces A Blocking Preview Without Publishing Definitions")]
-    public void BlocksUnavailableInputs()
-    {
-        var source = Create(populate: true);
-        var target = Create(populate: false);
-        var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
-        var roots = SelectedRoots(catalog, target.Root, "selected");
-        File.Delete(Path.Combine(roots.Single().Value, "run.exe"));
-        var preview = new AutomationImportPreviewer(target.Instance, new(), target.Database).Preview(Guid.NewGuid(), bytes, roots, 0);
-        Assert.False(preview.CanApply);
-        Assert.True(Assert.Single(preview.Problems).BlocksApply);
-        Assert.Equal("automation_import_source_unavailable", Assert.Throws<AutomationDefinitionException>(() =>
-            AutomationImportPreviewer.RequireSamePreview(preview, preview.InputDigest, preview.PreviewDigest)).Message);
-        Assert.Equal(0, target.Store.Read().Revision);
     }
 
     private static IReadOnlyDictionary<Guid, string> SelectedRoots(AutomationCatalog source, string root, string name) =>

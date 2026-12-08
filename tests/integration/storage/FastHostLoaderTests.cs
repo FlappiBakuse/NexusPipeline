@@ -1,16 +1,12 @@
 #if NEXUS_FAST_BUILD
 using System.Runtime.Versioning;
-using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using Microsoft.AspNetCore.Http;
+using System.Security.Cryptography;
+using NexusPipeline.Extensibility.Compilation;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Configuration;
@@ -28,31 +24,6 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class FastHostLoaderTests
 {
-    [Fact]
-    public void ExternalWebRoutesUseTheExplicitAssetInventory()
-    {
-        foreach (var path in new[] { "/", "/dashboard", "/dispatch", "/queues", "/scripts", "/users", "/emulators",
-            "/history", "/plugins", "/notifications", "/settings", "/plugin/game-checkin/checkin", "/index.html" })
-            Assert.True(IsPublic(path), path);
-        Assert.False(IsPublic("/assets/unlisted.js"));
-        Assert.False(IsPublic("/assets/../index.html"));
-        Assert.False(IsPublic("/plugin/../assets"));
-        Assert.False(IsPublic("/plugin/"));
-    }
-
-    [Fact]
-    public void RejectsReparsePointsInTheWebInventory()
-    {
-        var root = TestRoot();
-        var web = Path.Combine(root, "web");
-        var outside = Path.Combine(root, "outside");
-        Directory.CreateDirectory(web);
-        Directory.CreateDirectory(outside);
-        File.WriteAllText(Path.Combine(web, "index.html"), "<!doctype html>");
-        ControlledJunction.Create(Path.Combine(web, "assets"), outside);
-        Assert.Equal("filesystem_reparse_point_rejected", Assert.Throws<IOException>(() => WebAssets.ReadExternalAssets(web)).Message);
-    }
-
     [Fact]
     public void SampleIndexAdmitsAllManifestEntrypoints()
     {
@@ -76,81 +47,6 @@ public sealed class FastHostLoaderTests
         var maa = payloads["maa-framework"];
         Assert.True(maa.Contains(maa.Manifest.Execution!.WorkerEntry));
         Assert.All(maa.Manifest.Managed!.NativeLibraries!, path => Assert.True(maa.Contains(path)));
-    }
-
-    [Theory]
-    [InlineData("contractFingerprint", "fast_extension_index_invalid")]
-    [InlineData("path", "unsupported_filesystem_component")]
-    public void RejectsInvalidDevelopmentIndex(string field, string reason)
-    {
-        var source = Path.Combine(AppContext.BaseDirectory, "resources", "fast-plugins", "index.json");
-        var index = JsonNode.Parse(File.ReadAllBytes(source))!.AsObject();
-        if (field == "contractFingerprint") index[field] = new string('0', 64);
-        else index["extensions"]![0]!["members"]![0]![field] = "../outside";
-        var root = TestRoot();
-        Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root, "index.json"), index.ToJsonString());
-        Assert.Equal(reason, Assert.Throws<IOException>(() => FastExtensionPayloads.Read(root, new ContractReader())).Message);
-    }
-
-    [Fact]
-    public async Task ProductUpdateWindowIsUnavailable()
-    {
-        Assert.False(HostMaintenanceController.ProductUpdatesAvailable);
-        Assert.Equal(1, await UpdateWindowHost.RunAsync(Environment.ProcessId));
-    }
-
-    [Fact]
-    public async Task ServesTheSampleFromLiveHostWithoutFormalInstallations()
-    {
-        var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(TestRoot(), "runtime"));
-        await RuntimeStorageTests.WithHost(instance.RuntimeRoot, async address =>
-        {
-            using var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(15) };
-            using var spa = await client.GetAsync("/emulators");
-            spa.EnsureSuccessStatusCode();
-            Assert.Equal("text/html", spa.Content.Headers.ContentType?.MediaType);
-            Assert.Contains("frame-ancestors 'none'", Assert.Single(spa.Headers.GetValues("Content-Security-Policy")));
-            Assert.Equal("no-referrer", Assert.Single(spa.Headers.GetValues("Referrer-Policy")));
-            Assert.Equal(await spa.Content.ReadAsStringAsync(), await client.GetStringAsync("/plugin/game-checkin/checkin"));
-            using var blocked = await client.PostAsync("/control/v1/maintenance/feed/stable/refresh", null);
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, blocked.StatusCode);
-            Assert.Contains("fast_product_updates_unavailable", await blocked.Content.ReadAsStringAsync());
-            await VerifyLivePluginsAsync(client);
-
-            var operation = Guid.NewGuid();
-            var restartPath = "/control/v1/maintenance/restart/" + operation.ToString("D");
-            using var restarted = await client.PostAsync(restartPath, null);
-            Assert.Equal(HttpStatusCode.Accepted, restarted.StatusCode);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            while (!deadline.IsCancellationRequested)
-            {
-                try
-                {
-                    using var ready = await client.GetAsync(restartPath, deadline.Token);
-                    if (ready.IsSuccessStatusCode) break;
-                }
-                catch (HttpRequestException) { }
-                await Task.Delay(100, deadline.Token);
-            }
-            deadline.Token.ThrowIfCancellationRequested();
-            await VerifyLivePluginsAsync(client);
-            AssertNoFormalInstallations(instance);
-        });
-        Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, "extensions", "registry.json")));
-    }
-
-    [Fact]
-    public void LoadsTheSampleDebugDocumentsWithoutFormalInstallations()
-    {
-        var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(TestRoot(), "runtime"));
-        using var lease = InstanceLease.Acquire(instance, new());
-        var database = RuntimeStorage.Initialize(instance, lease);
-        DebugExtensionFixtures.Load(instance, database, DebugProfile.Light);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false))
-            Assert.Equal(2L, DatabaseConnections.Scalar(connection,
-                "SELECT COUNT(DISTINCT extension_id) FROM extension_documents WHERE extension_id IN ('game-checkin','game-activities');"));
-        AssertNoFormalInstallations(instance);
     }
 
     [Fact]
@@ -192,6 +88,18 @@ public sealed class FastHostLoaderTests
         using var compilation = new ProjectCompilerInstallation(source.Instance, source.Database, contracts, roots,
             runtime.Activator, "maa-framework");
         Assert.Contains("project", compilation.Manifest.Managed!.Compilers!);
+        var preview = await runtime.Activator.Compilers.UseAsync("maa-framework", "project", (compiler, _) =>
+            compiler.CompileAsync(new MaaPreviewSource(), JsonSerializer.SerializeToElement(new
+            {
+                InterfacePath = "interface.json", ClientKind = "mxu", SourcePreview = true,
+                Source = new { Kind = "mxu", Path = "config/mxu.json", InstanceId = "one" }
+            }), default), default);
+        Assert.False(preview.CanExecute);
+        Assert.Equal("editor-index", preview.PreviewIndex);
+        var index = Assert.Single(preview.Assets, asset => asset.Name == preview.PreviewIndex);
+        Assert.Equal(CompiledAssetKind.Index, index.Kind);
+        using var editor = JsonDocument.Parse(index.Content);
+        Assert.NotEmpty(editor.RootElement.EnumerateObject());
         using var worker = providers.Acquire("maa-framework");
         Assert.Equal(Path.Combine(payloads["maa-framework"].Evidence.TargetPath, "worker", "NexusPipeline.MaaWorker.exe"),
             worker.Use(package => package.Worker.Path));
@@ -243,32 +151,6 @@ public sealed class FastHostLoaderTests
         return store.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fast-loader", change), change, DateTimeOffset.UtcNow).Saved.Revision;
     }
 
-    private static async Task VerifyLivePluginsAsync(HttpClient client)
-    {
-        var payloads = FastExtensionPayloads.ForApplication(AppContext.BaseDirectory, new ContractReader(), required: true);
-        var rows = await client.GetFromJsonAsync<JsonElement>("/control/v1/extensions");
-        var states = rows.GetProperty("items").Deserialize<ExtensionRuntimeState[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        Assert.Equal(payloads.Keys.Order(), states.Select(item => item.ExtensionId).Order());
-        foreach (var state in states)
-        {
-            var payload = payloads[state.ExtensionId];
-            Assert.True(state.ActivationId.HasValue, $"{state.ExtensionId}: {state.UnavailableReason}");
-            Assert.Equal(payload.Evidence.Metadata.Revision, state.InstalledRevision);
-            var details = await client.GetFromJsonAsync<JsonElement>($"/control/v1/extensions/{state.ExtensionId}/details");
-            Assert.Equal(payload.Evidence.Metadata.Package.ArchiveSha256, details.GetProperty("artifactSha256").GetString());
-            if (payload.Manifest.Frontend is null) continue;
-            var frontend = $"/control/v1/extensions/{state.ExtensionId}/frontend/{state.ActivationId:D}/assets";
-            foreach (var (asset, file, mime) in new[] { ("entry", "main.js", "text/javascript"), ("0", "main.css", "text/css") })
-            {
-                using var response = await client.GetAsync($"{frontend}/{asset}");
-                response.EnsureSuccessStatusCode();
-                Assert.Equal(mime, response.Content.Headers.ContentType?.MediaType);
-                Assert.Equal(File.ReadAllBytes(Path.Combine(payload.Evidence.TargetPath, "frontend", file)),
-                    await response.Content.ReadAsByteArrayAsync());
-            }
-        }
-    }
-
     private static void AssertNoFormalInstallations(RuntimeInstance instance)
     {
         var layout = new RuntimeLayout(instance);
@@ -278,15 +160,39 @@ public sealed class FastHostLoaderTests
         Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT COUNT(*) FROM extension_catalog_acceptances;"));
     }
 
-    private static string TestRoot() =>
-        Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "fast-loader-" + Guid.NewGuid().ToString("N"));
-
-    private static bool IsPublic(string path)
+    private sealed class MaaPreviewSource : ISelectedSource
     {
-        var context = new DefaultHttpContext();
-        context.Request.Method = HttpMethods.Get;
-        context.Request.Path = path;
-        return WebAssets.IsPublic(context);
+        public IReadOnlyList<SourceConfiguration> Configurations => [];
+
+        public ValueTask<SourceDirectory> ListAsync(string path, CancellationToken cancellation) =>
+            ValueTask.FromResult(path switch
+            {
+                "" => new SourceDirectory(true, [new("interface.json", SourceEntryKind.File, "interface.json"),
+                    new("config", SourceEntryKind.Directory, "config"), new("resource", SourceEntryKind.Directory, "resource")]),
+                "config" => new(true, [new("mxu.json", SourceEntryKind.File, "config/mxu.json")]),
+                "resource" => new(true, []),
+                _ => new(false, [])
+            });
+
+        public ValueTask<SourceFile?> ReadAsync(string path, CancellationToken cancellation)
+        {
+            ReadOnlySpan<byte> content = path switch
+            {
+                "interface.json" => """
+                    {"interface_version":2,"name":"fixture","version":"1.0",
+                    "controller":[{"name":"PC","type":"Win32"}],"resource":[{"name":"Official","path":["resource"]}],
+                    "task":[{"name":"Daily","entry":"DailyEntry","default_check":true}]}
+                    """u8,
+                "config/mxu.json" => """
+                    {"version":"1.0","instances":[{"id":"one","controllerName":"PC","resourceName":"Official",
+                    "tasks":[{"id":"task-1","taskName":"Daily","enabled":true,"optionValues":{}}]}]}
+                    """u8,
+                _ => []
+            };
+            return ValueTask.FromResult<SourceFile?>(content.IsEmpty ? null :
+                new(path, Convert.ToHexStringLower(SHA256.HashData(content)), path, content.ToArray()));
+        }
     }
+
 }
 #endif

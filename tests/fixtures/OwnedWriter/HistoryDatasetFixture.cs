@@ -110,21 +110,6 @@ internal static class HistoryDatasetFixture
         return count;
     }
 
-    internal static int QueryExisting(string[] args)
-    {
-        if (args is not [var root, var report]) return 2;
-        var allowed = Path.GetFullPath(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new IOException("Fixture root required"));
-        if (!Path.GetFullPath(root).StartsWith(allowed + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-            !Path.GetFullPath(report).StartsWith(allowed + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || File.Exists(report)) return 2;
-        var contracts = new ContractReader();
-        var instance = new InstanceRoot(contracts).OpenExisting(Path.Combine(root, "runtime"));
-        using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, "query-diagnostics"), null, null);
-        var queries = MeasureQueries(new(database), 100000);
-        File.WriteAllText(report, JsonSerializer.Serialize(new { status = "PASS", scope = "Independent per-filter query timings on retained P0 dataset", queries }, JsonSerializerOptions.Web));
-        return 0;
-    }
-
     private static List<RecordAsset> CreateImages(string root, RuntimeInstance instance, NexusStateDatabase database, RuntimePayloadStore blobs)
     {
         var assets = new List<RecordAsset>();

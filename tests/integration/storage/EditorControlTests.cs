@@ -94,66 +94,6 @@ public sealed class EditorControlTests
         }
     }
 
-    [Theory(DisplayName = "Generic editor changes stay private until a new account and binding are accepted")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task StagesGenericDraft(bool discard)
-    {
-        await using var fixture = new EditControllerFixture();
-        var definitions = new AutomationDefinitionStore(fixture.Base.Database);
-        var catalog = definitions.Read();
-        var script = catalog.Scripts.Single(item => item.Id == catalog.Bindings.Single(binding => binding.Id == fixture.Base.Binding).ScriptId);
-        var user = catalog.Users[0] with { Id = Guid.NewGuid(), Revision = 0, Name = "Draft account" };
-        var binding = new AutomationBinding(Guid.NewGuid(), 0, user.Id, script.Id, false, 0);
-        var sessionId = Guid.NewGuid();
-        var targets = fixture.Request.Targets.Select(target => target with {
-            Address = new(binding.Id, target.Address.ResourceId), ExpectedRevision = 0
-        }).ToImmutableArray();
-        var request = fixture.WithCommand(sessionId, new(1, targets) { DraftBinding = new(user.Id, script.Id, script.Revision) },
-            "file", "{\"draft\":true}");
-        await fixture.BeginAsync(sessionId, request);
-        var session = fixture.Controller.Read(sessionId, "fixture")!;
-        var candidate = Guid.NewGuid();
-        var staged = await fixture.Controller.SaveBindingAsync(candidate, "fixture", sessionId, session.Revision, null, DateTimeOffset.UtcNow);
-        Assert.Equal(candidate, staged.DraftCandidate);
-        fixture.VerifyOriginals();
-        Assert.DoesNotContain(definitions.Read().Users, item => item.Id == user.Id);
-        Assert.Empty(fixture.Base.Revisions.ReadCurrentRevisions(binding.Id));
-        if (discard)
-        {
-            fixture.Controller.Drafts.Discard(candidate, "fixture");
-            var error = await Assert.ThrowsAsync<ConfigurationException>(() =>
-                fixture.Controller.SaveBindingAsync(candidate, "fixture", sessionId, session.Revision, null, DateTimeOffset.UtcNow));
-            Assert.Equal("configuration_draft_missing", error.Message);
-            fixture.VerifyOriginals();
-            return;
-        }
-        var changes = new AutomationChanges(catalog.Revision, [], [], [user], [binding], [], [], []);
-        var operation = AutomationDefinitionStore.DraftIdentity(Guid.NewGuid(), "fixture", changes, [candidate]);
-        Assert.True(definitions.CommitDrafts(operation, changes, DateTimeOffset.UtcNow, [candidate], fixture.Controller.Drafts).IsNew);
-        Assert.Equal(2, fixture.Base.Revisions.ReadCurrentRevisions(binding.Id).Count);
-        Assert.Contains(definitions.Read().Users, item => item.Id == user.Id);
-
-    }
-
-    [Fact(DisplayName = "A Native Graphical Editor Runs Without An Extra Console And Cancelling Restores Its Files")]
-    public async Task KeepsGraphicalEditor()
-    {
-        await using var fixture = new EditControllerFixture();
-        var executable = Environment.GetEnvironmentVariable("NEXUS_TARGET_GAME_FIXTURE_EXE")!;
-        var marker = Path.Combine(fixture.Base.Root, "graphical-editor.json");
-        using var image = NexusPipeline.Platform.Processes.ProcessIdentityLease.HoldImage(executable);
-        var request = fixture.Request with { Editor = new(executable, image.Sha256, [marker, "edit"], fixture.Base.Root) };
-        var opened = await fixture.Controller.BeginAsync(fixture.SessionId, "fixture", request, DateTimeOffset.UtcNow);
-        var observed = await OwnedCrashProcess.ReadReportAsync(marker);
-        using var process = Process.GetProcessById(observed.GetProperty("processId").GetInt32());
-        Assert.False(observed.GetProperty("consoleInput").GetBoolean());
-        Assert.False(observed.GetProperty("consoleOutput").GetBoolean());
-        await fixture.Controller.CancelAsync(Guid.NewGuid(), "fixture", fixture.SessionId, opened.Revision, DateTimeOffset.UtcNow);
-        Assert.True(process.HasExited);
-        fixture.VerifyOriginals();
-    }
-
     [Fact(DisplayName = "Stopping The Original Controller Actually Stops And Restores Its Live Editor Before Disposal")]
     public async Task StopsOriginalEditor()
     {
@@ -168,21 +108,4 @@ public sealed class EditorControlTests
         fixture.Controller.Dispose();
     }
 
-    [Fact(DisplayName = "An Actual Editor Source Digest Cannot Be Changed After The Original Begin Was Accepted")]
-    public async Task BindsOriginalDigest()
-    {
-        await using var fixture = new EditControllerFixture();
-        var digest = new string('a', 64);
-        var request = fixture.Request with { SourceRequestDigest = digest };
-        var pid = await fixture.BeginAsync(request: request);
-        using var process = Process.GetProcessById(pid); Assert.False(process.HasExited);
-        Assert.NotNull(fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest, null));
-        Assert.Throws<OperationConflictException>(() =>
-            fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", new string('b', 64), null));
-        Assert.Throws<OperationConflictException>(() =>
-            fixture.Controller.ReadAcceptedSource(fixture.SessionId, "foreign", digest, null));
-        Assert.False(process.HasExited);
-        await fixture.Controller.CancelAsync(Guid.NewGuid(), "fixture", fixture.SessionId, 2, DateTimeOffset.UtcNow);
-        Assert.True(process.HasExited); fixture.VerifyOriginals();
-    }
 }

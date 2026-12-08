@@ -16,7 +16,6 @@ internal static class ExecutionHookFixture
             if (role != "pre" && current.RootElement.GetProperty("stage").GetString() != (role == "main" ? "pre" : "main")) return 96;
             await File.WriteAllTextAsync(configuration, JsonSerializer.Serialize(new { fixture = false, stage = role }));
         }
-        await BindingOutputFixture.WriteAsync(role, marker);
         Console.WriteLine(role == "main" ? "done" : "failed");
         Console.Out.Flush();
         var ready = marker + "." + role;

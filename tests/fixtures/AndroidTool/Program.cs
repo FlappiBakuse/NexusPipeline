@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 
 namespace NexusPipeline.AndroidToolFixture;
@@ -18,60 +17,20 @@ internal static class Program
         if (await FixtureExtensions.RunAsync(args) is { } vendorExit) return vendorExit;
         var path = Path.Combine(root, "fixture-device.json");
         var device = JsonSerializer.Deserialize<Device>(File.ReadAllBytes(path), Options) ?? throw new IOException("fixture_device_invalid");
-        if (args.Length == 2 && args[0] == "--fixture-server" && args[1] == device.Nonce)
-        {
-            File.WriteAllText(Path.Combine(root, "server-ready"), Environment.ProcessId.ToString());
-            await Task.Delay(Timeout.InfiniteTimeSpan); return 0;
-        }
         var observed = new Invocation(args, Environment.CurrentDirectory, Environment.ProcessId, device.Nonce);
         var events = Path.Combine(root, "observed"); Directory.CreateDirectory(events);
         var eventPath = Path.Combine(events, Guid.NewGuid().ToString("N") + ".json");
         File.WriteAllBytes(eventPath + ".prepared", JsonSerializer.SerializeToUtf8Bytes(observed, Options));
         File.Move(eventPath + ".prepared", eventPath);
         var action = device.Driver == "genericAdb" ? Generic(args, device) : MuMu(args, device);
-        if (device.ResponsePaddingBytes is < 0 or > 262144) throw new IOException("fixture_padding_size_invalid");
-        if (device.ResponsePaddingBytes > 0) Console.Write(new string(' ', device.ResponsePaddingBytes));
-        if (device.DelayMilliseconds > 0) await Task.Delay(device.DelayMilliseconds);
-        if (device.ResponseAction == action)
-        {
-            Console.OpenStandardOutput().Write(System.Text.Encoding.UTF8.GetBytes(device.ResponseStandardOutput ?? string.Empty));
-            Console.OpenStandardError().Write(System.Text.Encoding.UTF8.GetBytes(device.ResponseStandardError ?? string.Empty));
-            File.WriteAllText(Path.Combine(root, "response-written"), device.Nonce);
-            if (device.HangAfterResponse) await Task.Delay(Timeout.InfiniteTimeSpan);
-            return device.ResponseExitCode;
-        }
-        if (device.FailAction == action)
-        {
-            Console.Error.Write("fixture rejected " + action); return 37;
-        }
-        if (device.OverflowAction == action)
-        {
-            var block = new string('x', 65536);
-            for (var index = 0; index < 34; index++) Console.Write(block);
-            Console.Out.Flush(); return 0;
-        }
-        if (device.ServerAction == action)
-        {
-            FixtureServer.Start(device.Nonce);
-            var timer = Stopwatch.StartNew();
-            while (!File.Exists(Path.Combine(root, "server-ready")) && timer.Elapsed < TimeSpan.FromSeconds(10))
-                await Task.Delay(10);
-            if (!File.Exists(Path.Combine(root, "server-ready"))) throw new IOException("fixture_server_not_ready");
-        }
         switch (action)
         {
-            case "input": break;
-            case "device-output": Console.Write("device-fixture-output"); break;
-            case "device-hang": await Task.Delay(Timeout.InfiniteTimeSpan); break;
-            case "capture":
-                return await FixtureScreenshot.WriteAsync(device, root);
             case "allInfo":
                 Console.Write(Info(device, all: true)); break;
             case "device":
                 Console.Write(device.Driver == "mumu" ? Info(device, all: false) : device.Online ? "device\r\n" : "offline\r\n");
                 break;
             case "connect":
-                if (device.BootPolls > 0) { Console.Error.Write("cannot connect to " + device.Endpoint); return 1; }
                 Console.Write("connected to " + device.Endpoint); device = device with { Online = true }; break;
             case "launch":
                 device = device with { Online = true }; break;
@@ -108,7 +67,6 @@ internal static class Program
         if (args.SequenceEqual(new[] { "connect", device.Endpoint })) return "connect";
         if (args.Length < 3 || args[0] != "-s" || args[1] != device.Endpoint) throw new IOException("fixture_endpoint_not_explicit");
         var command = args[2..];
-        if (command.SequenceEqual(new[] { "exec-out", "screencap", "-p" })) return "capture";
         if (command.SequenceEqual(new[] { "get-state" })) return "device";
         if (command.SequenceEqual(new[] { "shell", "dumpsys", "window" })) return "foreground";
         if (command.SequenceEqual(new[] { "shell", "am", "force-stop", device.Package })) return "stop";
@@ -116,7 +74,6 @@ internal static class Program
         if (command.SequenceEqual(new[] { "shell", "echo", "ok" })) return "offline";
         if (command.SequenceEqual(new[] { "shell", "am", "start", "-a", "android.intent.action.MAIN",
             "-c", "android.intent.category.LAUNCHER", "-p", device.Package })) return "start";
-        if (DeviceInputFixture.Action(command) is { } input) return input;
         throw new IOException("fixture_generic_argv_changed");
     }
 
@@ -134,38 +91,19 @@ internal static class Program
         if (args.SequenceEqual(new[] { "adb", "-v", args[2], "shell", "am", "start", "-n", device.Package + "/.Main" })) return "start";
         if (args.SequenceEqual(new[] { "adb", "-v", args[2], "shell", "am", "start", "-a", "android.intent.action.MAIN",
             "-c", "android.intent.category.LAUNCHER", "-p", device.Package })) return "start";
-        if (args[0] == "adb" && DeviceInputFixture.Action(args[3..]) is { } input) return input;
         throw new IOException("fixture_mumu_argv_changed");
     }
 
     private static string Info(Device device, bool all)
     {
-        var value = new { adb_port = device.ReportedPort ?? device.Port, is_process_started = device.Online, is_android_started = device.Online };
+        var value = new { adb_port = device.Port, is_process_started = device.Online, is_android_started = device.Online };
         return JsonSerializer.Serialize<object>(all ? new Dictionary<string, object> { [device.Index.ToString()] = value } : value);
     }
 }
 
 internal sealed record Device(string Driver, string Endpoint, int Port, int Index, string Package, string Nonce,
-    bool Online, string? Foreground, string? FailAction = null, string? OverflowAction = null,
-    string? ServerAction = null, int DelayMilliseconds = 0, int? ReportedPort = null, string? ResponseAction = null, string? ResponseStandardOutput = null,
-    string? ResponseStandardError = null, int ResponseExitCode = 0, bool HangAfterResponse = false, int ResponsePaddingBytes = 0, string? ScreenshotMode = null,
-    int BootPolls = 0);
+    bool Online, string? Foreground);
 internal sealed record Invocation(string[] Arguments, string WorkingDirectory, int ProcessId, string Nonce);
-
-internal static class DeviceInputFixture
-{
-    internal static string? Action(string[] arguments)
-    {
-        if (arguments is not ["shell", var command]) return null;
-        return command switch
-        {
-            "input tap 1 1" or "input tap 123 45" or "input swipe 10 20 50 60 20" or "input keyevent 4" or "input text 'nexus%sdevice'" => "input",
-            "device-fixture-output" => "device-output",
-            "device-fixture-hang" => "device-hang",
-            _ => null
-        };
-    }
-}
 
 internal static partial class FixtureExtensions
 {

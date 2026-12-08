@@ -23,10 +23,9 @@ internal sealed class InstalledEditorPackage(InstallRuntimeFixture installation)
         File.WriteAllText(Path.Combine(directory, "nexus-editor-fixture"), "");
     }
 
-    internal static async Task<InstalledEditorPackage> CreateAsync(ExecutionAdmissionFixture fixture,
-        BuiltExtensionInputs? package = null)
+    internal static async Task<InstalledEditorPackage> CreateAsync(ExecutionAdmissionFixture fixture)
     {
-        var manifest = package?.Manifest ?? new JsonObject
+        var manifest = new JsonObject
         {
             ["format"] = "nexus.extension.manifest", ["version"] = 1,
             ["extensionId"] = "fixture-extension", ["artifactName"] = "FixtureEditor",
@@ -37,7 +36,6 @@ internal sealed class InstalledEditorPackage(InstallRuntimeFixture installation)
             ["specialized"] = new JsonObject { ["adapterEntry"] = "adapter/main.js" }
         };
         var installed = new InstallRuntimeFixture(catalog: fixture.CreateCatalog(), originalManifest: manifest,
-            originalManifestBytes: package?.ManifestBytes, packageArchive: package?.Archive,
             payloadRoots: new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")),
             managedPayloadEdit: directory =>
             {

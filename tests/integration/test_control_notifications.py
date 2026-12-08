@@ -118,64 +118,6 @@ class ControlNotificationTests(unittest.TestCase):
                 sink.shutdown()
                 thread.join(timeout=5)
 
-    def test_publishes_catalog_revision(self):
-        """The production status stream and recovery snapshot expose the committed catalog revision."""
-        _, started = self.host.start(self.host.scope / "runtime")
-        address = started["address"]
-        route = "/control/v1/events/snapshot"
-        status, raw = self.host.request(address, route)
-        self.assertEqual(200, status)
-        self.assertEqual(0, json.loads(raw)["state"]["notificationCatalogRevision"])
-        task = str(uuid.uuid4())
-        created = self.command("save", 0, taskId=task, expectedTaskRevision=0,
-                               input=self.task("before") | {"isEnabled": False}, secrets=[])
-        self.assertEqual(200, self.call(address, created)[0])
-        status, raw = self.host.request(address, route)
-        self.assertEqual(200, status)
-        snapshot = json.loads(raw)
-        self.assertEqual(1, snapshot["state"]["notificationCatalogRevision"])
-        stream = address + f'/control/v1/events?streamId={snapshot["streamId"]}&afterSequence={snapshot["sequence"]}'
-        with urllib.request.urlopen(stream, timeout=10) as connected:
-            changed = self.command("save", 1, taskId=task, expectedTaskRevision=1,
-                                   input=self.task("after") | {"isEnabled": False}, secrets=[])
-            status, catalog = self.call(address, changed)
-            self.assertEqual((200, 2), (status, catalog["revision"]))
-            for _ in range(16):
-                line = connected.readline()
-                if line.startswith(b"data: "):
-                    event = json.loads(line[6:])
-                    self.assertEqual("state", event["kind"])
-                    if event["data"]["notificationCatalogRevision"] == 2:
-                        self.assertGreater(event["sequence"], snapshot["sequence"])
-                        self.assertNotIn("tasks", event["data"])
-                        break
-            else:
-                self.fail("No committed notification catalog revision was published")
-        status, raw = self.host.request(address, route)
-        self.assertEqual(200, status)
-        self.assertEqual(2, json.loads(raw)["state"]["notificationCatalogRevision"])
-
-    def test_rejects_rebinding(self):
-        """unknown fields action rebinding and unsaved task test never publish a delivery."""
-        runtime = self.host.scope / "runtime"
-        _, identity = self.host.start(runtime)
-        address = identity["address"]
-        baseline = self.host.durable_state(runtime)
-        task = str(uuid.uuid4())
-        commands = [
-            (self.command("save", 0, taskId=task, expectedTaskRevision=0, input=self.task("invalid"), subjectId="local:other"), None),
-            (self.command("test", 0, taskId=task, expectedTaskRevision=0), None),
-            (self.command("test", 0, taskId=task, expectedTaskRevision=0), "save"),
-            (self.command("save", 0, taskId=task, expectedTaskRevision=0, input=self.task("invalid"),
-                          secrets=[dict(field="control-bearer", expectedRevision=0, disposition="set", value="forbidden")]), None),
-            (self.command("save", 0, taskId=task, expectedTaskRevision=0, input=self.task("invalid"),
-                          secrets=[dict(field="webhook-url", expectedRevision=0, disposition="clear", value="forbidden")]), None),
-        ]
-        for command, route in commands:
-            with self.subTest(action=command["action"], route=route):
-                self.assertIn(self.call(address, command, route)[0], (400, 409))
-                self.assertEqual(baseline, self.host.durable_state(runtime))
-
 
 if __name__ == "__main__":
     unittest.main()

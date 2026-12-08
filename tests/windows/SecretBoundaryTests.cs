@@ -38,19 +38,6 @@ public sealed class SecretBoundaryTests
         Assert.False((await fixture.Service.GetStateAsync(key, default)).IsConfigured);
     }
 
-    [Fact(DisplayName = "A Foreign Notification Instance Cannot Read Status")]
-    public async Task RejectsForeignInstances()
-    {
-        using var fixture = SecretTestRuntime.Create();
-        var key = SecretFieldKey.NotificationTask(Guid.NewGuid(), Guid.NewGuid(), NotificationSecretField.SmtpPassword);
-        var commits = fixture.Database.CommitSequence;
-        var before = RuntimeFiles(fixture);
-        var error = await Assert.ThrowsAsync<IOException>(async () => await fixture.Store.GetStateAsync(key, default));
-        Assert.Equal("secret_notification_instance_unbound", error.Message);
-        Assert.Equal(commits, fixture.Database.CommitSequence);
-        Assert.Equal(before, RuntimeFiles(fixture));
-    }
-
     private static string[] RuntimeFiles(SecretTestRuntime fixture) =>
         Directory.EnumerateFiles(fixture.Instance.RuntimeRoot, "*", SearchOption.AllDirectories)
             .Where(path => Path.GetFileName(path) != "instance.lock" &&

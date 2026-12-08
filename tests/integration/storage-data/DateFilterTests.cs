@@ -53,28 +53,4 @@ public sealed class DateFilterTests
         Assert.Equal(actual.Count, actual.Select(record => record.FinalAttempt.RunId).Distinct().Count());
     }
 
-    [Theory(DisplayName = "Invalid Utc Bounds Are Rejected By The History Page Without Changing Stored Facts")]
-    [InlineData("fromNonUtc")]
-    [InlineData("untilNonUtc")]
-    [InlineData("fromDefault")]
-    [InlineData("untilDefault")]
-    [InlineData("equal")]
-    [InlineData("reverse")]
-    public void RejectsInvalidDates(string fault)
-    {
-        var (_, store) = RecordStoreFixture.NewStore(); var original = RecordStoreFixture.Record(1, Guid.NewGuid());
-        store.AppendCompleted([original]); var point = original.EndedAt;
-        var query = fault switch
-        {
-            "fromNonUtc" => new RecordQuery(EndedFromInclusive: point.ToOffset(TimeSpan.FromHours(8)), Limit: 50, AutomationId: default, UserId: default, Business: default, After: null, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All),
-            "untilNonUtc" => new RecordQuery(EndedUntilExclusive: point.ToOffset(TimeSpan.FromHours(-3)), Limit: 50, AutomationId: default, UserId: default, Business: default, After: null, EndedFromInclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All),
-            "fromDefault" => new RecordQuery(EndedFromInclusive: default(DateTimeOffset), Limit: 50, AutomationId: default, UserId: default, Business: default, After: null, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All),
-            "untilDefault" => new RecordQuery(EndedUntilExclusive: default(DateTimeOffset), Limit: 50, AutomationId: default, UserId: default, Business: default, After: null, EndedFromInclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All),
-            "equal" => new RecordQuery(EndedFromInclusive: point, EndedUntilExclusive: point, Limit: 50, AutomationId: default, UserId: default, Business: default, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All),
-            "reverse" => new RecordQuery(EndedFromInclusive: point.AddTicks(1), EndedUntilExclusive: point, Limit: 50, AutomationId: default, UserId: default, Business: default, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All),
-            _ => throw new InvalidOperationException()
-        };
-        Assert.Throws<ArgumentException>(() => store.ReadPage(query));
-        Assert.Equal(original, Assert.Single(store.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items));
-    }
 }

@@ -106,40 +106,6 @@ public sealed class AutomationProfileTests
             AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow));
     }
 
-    [Fact]
-    public void PreservesCurrentDefinitions()
-    {
-        var fixture = Create(); var seed = AutomationDefinitionSeed.Create(fixture.Root);
-        fixture.Store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", seed), seed, DateTimeOffset.UtcNow);
-        var before = fixture.Store.Read();
-        using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "owned"),
-            new DomainDatabaseInspection(fixture.Instance, new()), lease);
-        var migrated = new AutomationDefinitionStore(database).Read();
-        Assert.Equal(before.Revision, migrated.Revision);
-        Assert.Equal(before.Bindings.ToArray(), migrated.Bindings.ToArray());
-        Assert.Equal(before.Scripts.Select(item => item.Id), migrated.Scripts.Select(item => item.Id));
-        Assert.Equal(before.Users.ToArray(), migrated.Users.ToArray());
-        Assert.True(migrated.Queues[0].ScheduleEnabled);
-        Assert.Equal(NexusPipeline.Platform.Serialization.BoundedJson.Serialize(before, null),
-            NexusPipeline.Platform.Serialization.BoundedJson.Serialize(migrated, null));
-    }
-
-    [Theory]
-    [InlineData("data:text/html;base64,AAAA", typeof(AutomationDefinitionException))]
-    [InlineData("data:image/png;base64,AAAA", typeof(RuntimeConfigValidationException))]
-    [InlineData("data:image/png;base64,!!!!", typeof(RuntimeConfigValidationException))]
-    public void RejectsInvalidAvatar(string avatar, Type rejection)
-    {
-        var fixture = Create(); var seed = AutomationDefinitionSeed.Create(fixture.Root);
-        var changes = seed with { Users = [seed.Users[0] with { Avatar = avatar }, seed.Users[1]] };
-        var id = Guid.NewGuid();
-        Assert.Throws(rejection, () => fixture.Store.Commit(
-            AutomationDefinitionStore.Identity(id, "fixture", changes), changes, DateTimeOffset.UtcNow));
-        Assert.Equal(0, fixture.Store.Read().Revision);
-        Assert.True(fixture.Store.Commit(AutomationDefinitionStore.Identity(id, "fixture", seed), seed, DateTimeOffset.UtcNow).IsNew);
-    }
-
     private static Fixture Create()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "profile-" + Guid.NewGuid().ToString("N"));

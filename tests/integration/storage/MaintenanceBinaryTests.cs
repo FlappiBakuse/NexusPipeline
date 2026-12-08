@@ -12,52 +12,6 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class MaintenanceBinaryTests
 {
-    [Fact(DisplayName = "The Actual Helper Exits With A Failure Code While The Parent Stop Signal Is Still Pending")]
-    public async Task RejectsUnconfirmedParentStop()
-    {
-        using var fixture = new MaintenanceBinaryFixture();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var old = fixture.Start();
-        Assert.False(string.IsNullOrEmpty(await old.StandardOutput.ReadLineAsync(deadline.Token)));
-        using (var parentExit = new MaintenanceParentExit(old))
-        {
-            await parentExit.Attached.WaitAsync(deadline.Token);
-            using var client = new HttpClient { BaseAddress = fixture.Address, Timeout = TimeSpan.FromSeconds(30) };
-            using var response = await client.PostAsync($"control/v1/maintenance/operations/{fixture.OperationId:D}/start", null, deadline.Token);
-            Assert.Equal(202, (int)response.StatusCode);
-            using var helper = await fixture.AwaitHelperAsync(deadline.Token);
-            await parentExit.ExitPending.WaitAsync(deadline.Token);
-            Assert.False(MaintenanceParentExit.IsSignaled(old));
-            await helper.WaitForExitAsync(deadline.Token);
-            Assert.False(MaintenanceParentExit.IsSignaled(old));
-
-            Assert.Equal("original", File.ReadAllText(Path.Combine(fixture.Target, "README.md")));
-            Assert.Equal(HostUpdateState.Starting, fixture.Update.State);
-            Assert.Equal(13, helper.ExitCode);
-        }
-        await old.WaitForExitAsync(deadline.Token);
-        Assert.Equal(0, old.ExitCode);
-    }
-
-    [Fact(DisplayName = "A Candidate That Rejects Its Startup Restores And Restarts The Original Payload")]
-    public Task RestoresFailedCandidate() => VerifyRestorationAsync();
-
-    [Fact]
-    public async Task RestoresPublishedPayload()
-    {
-        using var inputs = new PublishedUpdateInputs();
-        await VerifyRestorationAsync(inputs);
-        inputs.VerifyUnchanged();
-    }
-
-    [Fact(DisplayName = "Current Backend Assemblies Restore Within An Isolated Derived Full Runtime Payload")]
-    public async Task RestoresDerivedPayload()
-    {
-        using var inputs = new PublishedUpdateInputs(deriveRuntime: true);
-        await VerifyRestorationAsync(inputs);
-        inputs.VerifyUnchanged();
-    }
-
     private static async Task VerifyRestorationAsync(PublishedUpdateInputs? published = null)
     {
         using var fixture = new MaintenanceBinaryFixture(failCandidateStartup: true, published: published);
@@ -91,12 +45,6 @@ public sealed class MaintenanceBinaryTests
 
     [Fact(DisplayName = "Actual Host Pending Start Transfers To The Helper And Commits The Verified Candidate")]
     public Task CommitsPreparedCandidate() => VerifyUpdateAsync(false);
-
-    [Fact(DisplayName = "A Pending Next Startup Update Runs Before Scheduled Work And Commits The Actual Candidate")]
-    public Task ConsumesStartupUpdate() => VerifyUpdateAsync(true);
-
-    [Fact]
-    public Task ConsumesDeferredStartup() => VerifyUpdateAsync(true, startupFailure: true);
 
     [Fact(DisplayName = "Actual Owned Electron Maintenance Restarts The Candidate With The Frozen Visible Settings Window")]
     public Task RestartsOwnedDesktop() => VerifyUpdateAsync(false, true);

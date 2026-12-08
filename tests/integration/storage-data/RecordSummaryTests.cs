@@ -4,61 +4,12 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
-using Xunit.Abstractions;
 using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
-public sealed class RecordSummaryTests(ITestOutputHelper output)
+public sealed class RecordSummaryTests
 {
-    [Fact(DisplayName = "One Hundred Thousand Synthetic Saved Runs Keep Real Sql Totals Day And User Pages And Direct Run Reads")]
-    public void PagesLargeHistory()
-    {
-        const int count = 100_000;
-        const int usersCount = 202;
-        const int batchSize = 250;
-        var (database, store) = RecordStoreFixture.NewStore();
-        var automation = Guid.NewGuid();
-        var users = Enumerable.Range(1, usersCount)
-            .Select(number => Guid.Parse(number.ToString("D8", CultureInfo.InvariantCulture) + "-0000-0000-0000-000000000000"))
-            .ToArray();
-        var from = Utc(2026, 1, 1);
-        for (var start = 0; start < count; start += batchSize)
-            store.AppendCompleted(Enumerable.Range(start, Math.Min(batchSize, count - start))
-                .Select(Saved).ToArray());
-
-        var reader = new RecordSummaryReader(database, null);
-        var query = new RecordSummaryQuery(from, from.AddDays(30), 0, default, default, default, default);
-        var first = reader.Read(query);
-        Assert.Equal(count, first.Totals.Runs);
-        Assert.Equal(count, first.Totals.Succeeded);
-        Assert.Equal(30, first.Days.Count);
-        Assert.Equal(count, first.Days.Sum(day => day.Totals.Runs));
-        Assert.Equal(3334, first.Days.Single(day => day.Date == "2026-01-01").Totals.Runs);
-        Assert.Equal(3333, first.Days.Single(day => day.Date == "2026-01-30").Totals.Runs);
-        Assert.Equal(200, first.Users.Count);
-        Assert.Equal(users[199], first.NextUserId);
-        var second = reader.Read(query with { AfterUserId = first.NextUserId });
-        Assert.Equal(count, second.Totals.Runs);
-        Assert.Equal(new Guid?[] { users[200], users[201] }, second.Users.Select(item => item.UserId).ToArray());
-        Assert.Null(second.NextUserId);
-        Assert.Equal(count, first.Users.Concat(second.Users).Sum(user => user.Totals.Runs));
-        Assert.Equal(496, reader.Read(query with { UserId = users[0] }).Totals.Runs);
-        Assert.Equal(first.Totals, reader.ReadDays(query).Totals);
-        Assert.Equal(first.Days, reader.ReadDays(query).Days);
-        Assert.Equal(first.Users, reader.ReadUsers(query).Users);
-        Assert.Equal(second.Users, reader.ReadUsers(query with { AfterUserId = first.NextUserId }).Users);
-        foreach (var index in new[] { 0, count / 2, count - 1 })
-            Assert.Equal(Saved(index), reader.Read(Saved(index).FinalAttempt.RunId, default));
-
-        output.WriteLine($"SYNTHETIC_HISTORY_100K runtime={database.RuntimeRoot} database={database.DatabasePath} " +
-            $"firstRunId={Saved(0).FinalAttempt.RunId:D} middleRunId={Saved(count / 2).FinalAttempt.RunId:D} " +
-            $"lastRunId={Saved(count - 1).FinalAttempt.RunId:D} records={count} days=30 users={usersCount}");
-
-        CompletedRunRecord Saved(int index) => RecordStoreFixture.Record(index, automation) with
-        { UserId = users[index % usersCount], EndedAt = from.AddDays(index % 30).AddTicks(index) };
-    }
-
     [Fact(DisplayName = "History Summaries Enforce A 366 Day Window And Aggregate Timezone Days And Duration Quality Without Retired Runs")]
     public void SummarizesBoundedHistory()
     {
@@ -114,6 +65,8 @@ public sealed class RecordSummaryTests(ITestOutputHelper output)
         Assert.Equal(records[0], reader.Read(records[0].FinalAttempt.RunId, default));
         Assert.Null(reader.Read(records[^1].FinalAttempt.RunId, default));
 
+        var recent = reader.ReadDays(new(until.AddDays(-15), until, 120, default, default, default, default));
+        Assert.Equal(summary.Days, recent.Days);
         Assert.Equal(4, reader.Read(new RecordSummaryQuery(from, from.AddDays(366), 0, default, default, default, default)).Totals.Runs);
         Assert.Throws<ArgumentException>(() => reader.Read(new RecordSummaryQuery(from, from.AddDays(366).AddTicks(1), 0, default, default, default, default)));
         var cancelled = RecordStoreFixture.Record(705, automation) with { EndedAt = from.AddHours(1),

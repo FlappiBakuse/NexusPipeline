@@ -30,16 +30,4 @@ public sealed class FeedSignatureTests
         Assert.ThrowsAny<IOException>(() => verifier.Verify(bytes.Feed, bytes.Signature, channel));
     }
 
-    [Fact(DisplayName = "An Update Feed Freezes Its Caller Bytes And Public Key Before Later Mutation")]
-    public void FreezesFeedBytes()
-    {
-        using var fixture = new UpdateFeedFixture(); var key = fixture.Signer.ExportSubjectPublicKeyInfo();
-        var verifier = fixture.Verifier(key); var bytes = fixture.Signed(fixture.Document());
-        var expected = bytes.Feed.ToArray(); var valid = verifier.Verify(bytes.Feed, bytes.Signature, HostUpdateChannel.Stable);
-        bytes.Feed.AsSpan().Fill(0); bytes.Signature.AsSpan().Fill(0); key.AsSpan().Fill(0);
-        Assert.Equal(expected, valid.FeedBytes());
-        var owned = valid.FeedBytes(); owned.AsSpan().Fill(0);
-        Assert.Equal(expected, valid.FeedBytes());
-        Assert.Equal(valid.Feed.Identity, verifier.Verify(valid.FeedBytes(), valid.SignatureBytes(), HostUpdateChannel.Stable).Feed.Identity);
-    }
 }

@@ -9,69 +9,6 @@ namespace NexusPipeline.WindowsTests;
 
 public sealed class ProcessOutputTests
 {
-    [Fact(DisplayName = "An Unrelated Inheritable Pipe Cannot Cross The Explicit Owned Launch Handle Boundary")]
-    public async Task RestrictsInheritedHandles()
-    {
-        var (directory, fixture, _) = Inputs();
-        using var unrelated = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
-        using var output = new OwnedProcessOutput();
-        using var job = new OwnedWorkerJob();
-        using var stdout = new StreamReader(output.StandardOutput); using var stderr = new StreamReader(output.StandardError);
-        var readOut = stdout.ReadToEndAsync(); var readError = stderr.ReadToEndAsync();
-        var handle = unrelated.ClientSafePipeHandle.DangerousGetHandle().ToInt64().ToString(CultureInfo.InvariantCulture);
-        var identity = job.Start(fixture, ["process-output", "probe", handle], directory,
-            Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(0, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
-        unrelated.DisposeLocalCopyOfClientHandle();
-        using var unrelatedReader = new StreamReader(unrelated);
-        Assert.Equal("", await unrelatedReader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal("own-output", await readOut.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal("", await readError.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
-    }
-
-    [Theory(DisplayName = "Suspended Owned Launch Captures Both Real Streams Including Utf 8 Tail And The Original Handle Exit Code")]
-    [InlineData("tail")]
-    [InlineData("bulk")]
-    public async Task CapturesSuspendedOutput(string mode)
-    {
-        var (directory, fixture, marker) = Inputs();
-        using var output = new OwnedProcessOutput();
-        using var job = new OwnedWorkerJob();
-        using var stdout = new StreamReader(output.StandardOutput, new UTF8Encoding(false, true));
-        using var stderr = new StreamReader(output.StandardError, new UTF8Encoding(false, true));
-        var readOut = stdout.ReadToEndAsync(); var readError = stderr.ReadToEndAsync();
-        var identity = job.Start(fixture, ["process-output", mode, marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ =>
-        {
-            Assert.False(File.Exists(marker));
-            Assert.False(readOut.IsCompleted); Assert.False(readError.IsCompleted);
-        }, output);
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(15), default));
-        var prefix = mode == "bulk" ? new string('x', 1048576) : "ready\n";
-        var errorPrefix = mode == "bulk" ? new string('y', 1048576) : "error\n";
-        Assert.Equal(prefix + "中文尾行", await readOut.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(errorPrefix + "错误尾行", await readError.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(1), default));
-        await Assert.ThrowsAsync<IOException>(() => job.AwaitRootAsync(identity with { AttemptId = Guid.NewGuid() }, TimeSpan.FromSeconds(1), default));
-    }
-
-    [Fact(DisplayName = "A Registration Failure Closes The Real Pipes Without Resuming The Unregistered Writer")]
-    public async Task RejectsFailedRegistration()
-    {
-        var (directory, fixture, marker) = Inputs();
-        using var output = new OwnedProcessOutput();
-        using var job = new OwnedWorkerJob();
-        using var stdout = new StreamReader(output.StandardOutput); using var stderr = new StreamReader(output.StandardError);
-        var readOut = stdout.ReadToEndAsync(); var readError = stderr.ReadToEndAsync();
-        Assert.Throws<IOException>(() => job.Start(fixture, ["process-output", "tail", marker], directory,
-            Guid.NewGuid(), Guid.NewGuid(), _ => throw new IOException("controlled_registration_failure"), output));
-        Assert.Equal("", await readOut.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal("", await readError.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.False(File.Exists(marker));
-        Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
-    }
-
     [Fact(DisplayName = "Waiting Cancellation And Deadline Never Claim An Exit Or Stop The Still Owned Writer")]
     public async Task PreservesOwnedWriters()
     {

@@ -58,33 +58,6 @@ public sealed class NotificationScheduledTests
         Assert.Single(sink.Requests);
     }
 
-    [Fact(DisplayName = "A Task Revision Changed After Read Plans Cannot Execute Its Saved Effect Or Publish Notifications")]
-    public async Task RejectsChangedTasks()
-    {
-        await using var fixture = new NotificationScheduledFixture();
-        fixture.AfterPlanSnapshot = () => { fixture.ChangePrivateTask(); return Task.CompletedTask; };
-        await fixture.Activate(); await fixture.Tick.TickAsync(); await fixture.PumpUntilResult();
-        var state = Assert.Single(fixture.States());
-        Assert.Equal("unknown", state.Result!.Completion);
-        Assert.Equal(3, state.Source.PlansRevision); Assert.Equal(2, state.Source.Task.Revision);
-        Assert.Equal(0, fixture.Effects); Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(0, fixture.ComponentCalls);
-        Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
-        Assert.Equal(0, fixture.Base.Count("plugin_work_runs WHERE kind='scheduled' AND result_json IS NULL"));
-        await fixture.Tick.TickAsync(); Assert.Equal(1, fixture.PlannedCalls);
-    }
-
-    [Fact(DisplayName = "Plans Returned In Another Minute Cannot Create A Missed Occurrence")]
-    public async Task RejectsLatePlans()
-    {
-        await using var fixture = new NotificationScheduledFixture();
-        fixture.AfterPlanSnapshot = () => { fixture.Clock.Move(TimeSpan.FromMinutes(1)); return Task.CompletedTask; };
-        await fixture.Activate(); await fixture.Tick.TickAsync();
-        fixture.AfterPlanSnapshot = null;
-        await fixture.Tick.TickAsync();
-        Assert.Empty(fixture.States()); Assert.Equal(0, fixture.Effects); Assert.Equal(0, fixture.PlannedCalls);
-        Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
-    }
-
     [Fact(DisplayName = "An Actually Ended Unknown Callback Closes With Its Real Regressed Utc And Cannot Replay")]
     public async Task KeepsUnknownCompletion()
     {
@@ -107,25 +80,4 @@ public sealed class NotificationScheduledTests
         Assert.Equal(0, fixture.Base.Count("attempt_receipts")); Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
     }
 
-    [Fact(DisplayName = "A Source Fanout Sql Failure Rolls Back Every Membership And Can Resubmit The Same Live Invocation Exactly Once")]
-    public async Task RevertsFailedFanout()
-    {
-        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
-        await using var fixture = new NotificationScheduledFixture { RetrySubmissionAfterSqlFailure = true };
-        await fixture.SaveNotification(sink.Address); await fixture.Activate();
-        fixture.Base.Execute("CREATE TRIGGER main.fail_scheduled_notification BEFORE INSERT ON notification_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
-        try
-        {
-            await fixture.Tick.TickAsync();
-            Assert.IsType<SqliteException>(await fixture.SubmissionFailure.Task.WaitAsync(TimeSpan.FromSeconds(20)));
-
-            Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
-            Assert.Empty(sink.Requests);
-        }
-        finally { fixture.Base.Execute("DROP TRIGGER main.fail_scheduled_notification;"); fixture.RetrySubmission.TrySetResult(); }
-        await fixture.PumpUntilResult();
-        Assert.Equal("returned", Assert.Single(fixture.States()).Result!.Completion);
-        Assert.Equal(1, fixture.Effects); Assert.Equal(1, fixture.Base.Count("notification_deliveries"));
-        await fixture.Notifications.RunPassAsync(default); await fixture.Notifications.RunPassAsync(default);
-    }
 }

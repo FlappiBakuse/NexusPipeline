@@ -3,19 +3,11 @@ using System.Runtime.InteropServices;
 internal static class WindowCaptureFixture
 {
     private static readonly WindowProcedure Procedure = Dispatch;
-    private static int _printedFrames;
-    private static bool _staticFrame;
-    private static bool _inverse;
-    private static string? _inputReport;
-    private static string? _printBlocked;
 
     internal static int Run(string[] args)
     {
-        if (args.Length is not (1 or 2) || args.Length == 2 && args[1] is not ("static-frame" or "screen-frame" or "retry-static-frame" or "inverse-frame" or "blocked-print")) return 2;
-        var report = args.Length == 2 && args[1] == "retry-static-frame" ? args[0] + "." + Environment.ProcessId : args[0];
-        _inputReport = report + ".input";
-        _staticFrame = args.Length == 2;
-        _inverse = args.Length == 2 && args[1] == "inverse-frame";
+        if (args is not [_] && args is not [_, "static-frame" or "retry-static-frame"]) return 2;
+        var report = args is [var path, "retry-static-frame"] ? path + "." + Environment.ProcessId : args[0];
         OwnedFixtureEvidence.RequirePath(report);
         var name = "NexusCaptureFixture-" + Guid.NewGuid().ToString("N");
         var module = GetModuleHandleW(null);
@@ -25,13 +17,12 @@ internal static class WindowCaptureFixture
         const uint style = 0x00cf0000;
         var bounds = new Rect { Right = 640, Bottom = 480 };
         if (!AdjustWindowRect(ref bounds, style, false, 0)) return 4;
-        var window = CreateWindowExW(args.Length == 2 && args[1] == "screen-frame" ? 8u : 0u, name, "NexusPipeline owned capture fixture", style,
+        var window = CreateWindowExW(0, name, "NexusPipeline owned capture fixture", style,
             40, 40, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top,
             IntPtr.Zero, IntPtr.Zero, module, IntPtr.Zero);
         if (window == IntPtr.Zero) return 4;
         ShowWindow(window, 4); UpdateWindow(window);
         GetClientRect(window, out var client);
-        _printBlocked = args.Length == 2 && args[1] == "blocked-print" ? report + ".printing" : null;
         OwnedFixtureEvidence.WriteReport(report, new { status = "windowReady", processId = Environment.ProcessId,
             windowHandle = window.ToInt64(), width = client.Right, height = client.Bottom });
         while (GetMessageW(out var message, IntPtr.Zero, 0, 0) > 0)
@@ -41,23 +32,16 @@ internal static class WindowCaptureFixture
 
     private static IntPtr Dispatch(IntPtr window, uint message, IntPtr wparam, IntPtr lparam)
     {
-        if (message is 0x100 or 0x101 or 0x102 or 0x200 or 0x201 or 0x202 or 0x20a or 0x20e)
-            File.AppendAllText(_inputReport!, System.Text.Json.JsonSerializer.Serialize(new { message, value = wparam.ToInt64(), parameter = lparam.ToInt64() }) + "\n");
-        if (message is 0x317 or 0x318 or 0xf && _printBlocked is { } blocked)
-        {
-            File.WriteAllText(blocked, "blocked");
-            Thread.Sleep(Timeout.Infinite);
-        }
         if (message is 0x317 or 0x318)
         {
-            Paint(window, wparam, _staticFrame ? 1 : Interlocked.Increment(ref _printedFrames));
+            Paint(window, wparam);
             return IntPtr.Zero;
         }
         if (message == 0xf)
         {
             var paint = new PaintState { Reserved = new byte[32] };
             var device = BeginPaint(window, ref paint);
-            try { Paint(window, device, _staticFrame ? 1 : Interlocked.Increment(ref _printedFrames)); }
+            try { Paint(window, device); }
             finally { EndPaint(window, ref paint); }
             return IntPtr.Zero;
         }
@@ -65,25 +49,17 @@ internal static class WindowCaptureFixture
         return DefWindowProcW(window, message, wparam, lparam);
     }
 
-    private static void Paint(IntPtr window, IntPtr device, int sequence)
+    private static void Paint(IntPtr window, IntPtr device)
     {
         GetClientRect(window, out var client);
-        var red = CreateSolidBrush(_inverse ? 0x00ff0000u : 0x000000ffu);
-        var blue = CreateSolidBrush(_inverse ? 0x000000ffu : 0x00ff0000u);
-        var marker = CreateSolidBrush(0x0000ff00);
+        var red = CreateSolidBrush(0x000000ffu);
+        var blue = CreateSolidBrush(0x00ff0000u);
         try
         {
             FillRect(device, ref client, red);
             client.Right /= 2; FillRect(device, ref client, blue);
-            if (sequence != 0)
-                for (var bit = 0; bit < 16; bit++)
-                {
-                    if ((sequence & (1 << bit)) == 0) continue;
-                    var square = new Rect { Left = 8 + bit * 8, Top = 8, Right = 14 + bit * 8, Bottom = 14 };
-                    FillRect(device, ref square, marker);
-                }
         }
-        finally { DeleteObject(red); DeleteObject(blue); DeleteObject(marker); }
+        finally { DeleteObject(red); DeleteObject(blue); }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate IntPtr WindowProcedure(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);

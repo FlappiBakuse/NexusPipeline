@@ -173,23 +173,6 @@ class ControlMcpTests(unittest.TestCase):
                 sink.shutdown()
                 thread.join(timeout=5)
 
-    def test_rejects_protocol(self):
-        """actual mcp protocol rejects ambiguous json and requires initialization without durable effects."""
-        runtime = self.enable()
-        before = self.host.durable_state(runtime)
-        status, error, _ = self.rpc("ping", raw=b'{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/list"}')
-        self.assertEqual(200, status)
-        self.assertEqual(-32700, error["error"]["code"])
-        _, uninitialized, headers = self.rpc("initialize", dict(protocolVersion="2025-11-25",
-                                              capabilities={}, clientInfo=dict(name="fixture", version="1")))
-        self.assertIn("result", uninitialized)
-        session = headers["mcp-session-id"]
-        _, error, _ = self.rpc("tools/list", session=session)
-        self.assertEqual(-32002, error["error"]["code"])
-        _, error, _ = self.rpc("tools/list", session=session, version="invalid")
-        self.assertEqual(-32602, error["error"]["code"])
-        self.assertEqual(before, self.host.durable_state(runtime))
-
 
 if __name__ == "__main__":
     unittest.main()

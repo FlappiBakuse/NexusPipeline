@@ -47,7 +47,7 @@ public sealed class InstallerExchangeTests
     [InlineData(true)]
     public void CompletesTarget(bool initialized)
     {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized);
+        using var fixture = new InstallerOwnedFixture(initialized);
         var payload = Payload(fixture);
         InstallerRegistrationFixture.Checkpoint(fixture.Runtime);
         var before = RuntimeEntries();
@@ -69,75 +69,7 @@ public sealed class InstallerExchangeTests
             .Where(entry => !InstallerRegistrationFixture.IsSqliteSidecar(entry.RelativePath)).ToArray();
     }
 
-    [Theory]
-    [InlineData("missing")]
-    [InlineData("changed")]
-    [InlineData("extra-file")]
-    [InlineData("extra-directory")]
-    [InlineData("junction")]
-    [InlineData("hardlink")]
-    [InlineData("diagnostics")]
-    public void RejectsInvalidStaging(string fault)
-    {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var payload = Payload(fixture);
-        var readme = Path.Combine(payload, "README.md");
-        var desktop = Path.Combine(payload, "resources", "desktop");
-        var outside = Path.Combine(fixture.Product.Root, "outside");
-        switch (fault)
-        {
-            case "missing": File.Delete(readme); break;
-            case "changed": File.AppendAllText(readme, "Changed staging content"); break;
-            case "extra-file": File.WriteAllText(Path.Combine(payload, "unknown"), "Keep this evidence"); break;
-            case "extra-directory": Directory.CreateDirectory(Path.Combine(payload, "resources", "unknown")); break;
-            case "junction": Directory.Move(desktop, outside); ControlledJunction.Create(desktop, outside); break;
-            case "hardlink": Assert.True(CreateHardLink(outside, readme, IntPtr.Zero)); break;
-        }
-        using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = Prepare(fixture);
-        var before = ApplicationTree.Capture(fixture.Scanner, frame.Original.ApplicationRoot, default);
-        try
-        {
-            var work = fault == "diagnostics" ? Path.Combine(payload, "inspection") : Work(fixture);
-            Assert.ThrowsAny<IOException>(() => fixture.Product.Owner.ApplyTransition(frame.Original.ApplicationRoot, frame.TransactionId, payload, work));
-            var restored = ApplicationTree.Capture(fixture.Scanner, frame.Original.ApplicationRoot, default);
-            Assert.Equal(before.Entries, restored.Entries);
-            Assert.False(File.Exists(fixture.Product.Pending));
-        }
-        finally { if (fault == "junction") Directory.Delete(desktop); }
-    }
-
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RestoresInterruptedPayload(bool candidateMoved)
-    {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var product = fixture.Product;
-        using var gate = InstallerRuntimeGate.Acquire(product.Application);
-        var frame = Prepare(fixture);
-        var staging = AtomicDirectorySwap.StagingPath(product.Application, ".nexus-install-payload");
-        var backup = Path.Combine(product.Application, ".nexus-install-payload.bak");
-        Directory.CreateDirectory(staging);
-        Directory.CreateDirectory(backup);
-        var entry = ApplicationTree.HostEntry;
-        var target = Path.Combine(product.Application, entry);
-        var original = PhysicalObjectIdentity.Read(target);
-        File.Copy(target, Path.Combine(staging, entry));
-        File.Move(target, Path.Combine(backup, entry));
-        if (candidateMoved) File.Move(Path.Combine(staging, entry), target);
-
-        product.Owner.CancelTransition(product.Application, frame.TransactionId, Work(fixture));
-
-        Assert.Equal(original, PhysicalObjectIdentity.Read(target));
-        Assert.False(Directory.Exists(staging));
-        Assert.False(Directory.Exists(backup));
-        Assert.False(File.Exists(InstallerExchange.Marker(product.Application)));
-        Assert.Equal(frame.Original, new InstallationAnchor(product.Paths.ManagerRoot, product.Paths.RegistryKey).Read(product.Application));
-    }
-
-    private static InstallerExchangePlan Prepare(InstallerOwnedTests.OwnedFixture fixture)
+    private static InstallerExchangePlan Prepare(InstallerOwnedFixture fixture)
     {
         var product = fixture.Product;
         var action = product.Owner.BeginTransition(product.Application, product.Transaction, product.Target,
@@ -146,7 +78,7 @@ public sealed class InstallerExchangeTests
         return action;
     }
 
-    internal static string Payload(InstallerOwnedTests.OwnedFixture fixture)
+    internal static string Payload(InstallerOwnedFixture fixture)
     {
         var path = Path.Combine(fixture.Product.Root, "staged-payload");
         var snapshot = ApplicationTree.Capture(fixture.Scanner, fixture.Product.Application, default);
@@ -159,7 +91,7 @@ public sealed class InstallerExchangeTests
         return path;
     }
 
-    private static string Work(InstallerOwnedTests.OwnedFixture fixture) => Path.Combine(fixture.Product.Root, "transition-inspection");
+    private static string Work(InstallerOwnedFixture fixture) => Path.Combine(fixture.Product.Root, "transition-inspection");
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

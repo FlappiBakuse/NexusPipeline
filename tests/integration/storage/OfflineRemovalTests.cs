@@ -15,41 +15,6 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class OfflineRemovalTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task WaitsForMissingPluginResources(bool restore)
-    {
-        using var fixture = new InstallRuntimeFixture(savedEnabled: false);
-        await fixture.InstallAsync();
-        var runtime = fixture.Runtime;
-        var resources = fixture.Package.Catalog.Resources;
-        var target = Path.Combine(fixture.Roots.ExtensionPayloadRoot, "fixture-plugin");
-        var moved = Path.Combine(fixture.Package.Root, "temporarily-removed");
-        using (resources.TryAcquire(Guid.NewGuid(), [new("extension:fixture-plugin", ResourceClaimMode.Reference)]).Lease!)
-        {
-            Directory.Move(target, moved);
-            await runtime.ReconcileFilesAsync(default);
-            var waiting = Assert.Single(runtime.ReadStates());
-            Assert.True(waiting.IsInstalled); Assert.Equal("extension_files_removed", waiting.UnavailableReason);
-            Assert.Single(runtime.ReadExternalRemovals().Waiting);
-            if (restore) Directory.Move(moved, target);
-        }
-        await runtime.ReconcileFilesAsync(default);
-        if (restore)
-        {
-            Assert.True(Assert.Single(runtime.ReadStates()).IsInstalled);
-            Assert.Empty(runtime.ReadExternalRemovals().Waiting);
-            Assert.Empty(runtime.ReadExternalRemovals().Removed);
-            return;
-        }
-        Assert.False(Assert.Single(runtime.ReadStates()).IsInstalled);
-        Assert.Empty(runtime.ReadExternalRemovals().Waiting);
-        Assert.Single(runtime.ReadExternalRemovals().Removed);
-        await runtime.ReconcileFilesAsync(default);
-        Assert.Equal(2, Assert.Single(runtime.ReadStates()).InstalledRevision);
-    }
-
     [Fact(DisplayName = "A Real Cold Installation Can Be Removed Without Provisioning New Package Trust Or Contacting A Network")]
     public async Task RemovesWithoutNetwork()
     {

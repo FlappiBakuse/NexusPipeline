@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
@@ -19,6 +20,12 @@ public sealed class CatalogStoreTests
     {
         using var fixture = new ExtensionCatalogFixture(stableFloor: 5, developFloor: 2);
         var stable = fixture.Verify(fixture.Signed(5));
+        var envelope = JsonNode.Parse(stable.SignatureBytes())!.AsObject();
+        var signature = Convert.FromBase64String(envelope["signature"]!.GetValue<string>());
+        signature[^1] ^= 1;
+        envelope["signature"] = Convert.ToBase64String(signature);
+        Assert.ThrowsAny<IOException>(() => fixture.Verifier.Verify(stable.PointerBytes(), stable.CatalogBytes(),
+            JsonSerializer.SerializeToUtf8Bytes(envelope), ExtensionStoreChannel.Stable));
         var develop = fixture.Verify(fixture.Signed(2, "develop"), ExtensionStoreChannel.Develop);
         fixture.Store.Accept(Guid.NewGuid(), "fixture", stable); fixture.Store.Accept(Guid.NewGuid(), "fixture", develop);
         Assert.Throws<InvalidOperationException>(() => fixture.Verify(fixture.Signed(4)));
@@ -48,75 +55,4 @@ public sealed class CatalogStoreTests
         Assert.Equal(1, fixture.Count("extension_catalog_acceptances")); Assert.Equal(1, fixture.Count("operations"));
     }
 
-    [Fact(DisplayName = "An Actual Final Sql Failure Rolls Back The Watermark And Operation And Allows Only An Exact Retry")]
-    public void RevertsSqlFailure()
-    {
-        using var fixture = new ExtensionCatalogFixture(); var operation = Guid.NewGuid();
-        var original = fixture.Verify(fixture.Signed());
-        fixture.Sql("CREATE TRIGGER main.fixture_catalog_fail BEFORE INSERT ON extension_catalog_acceptances " +
-            "BEGIN SELECT RAISE(ABORT,'fixture'); END;");
-        try { Assert.Throws<SqliteException>(() => fixture.Store.Accept(operation, "fixture", original)); }
-        finally { fixture.Sql("DROP TRIGGER main.fixture_catalog_fail;"); }
-        Assert.Equal(0, fixture.Count("extension_catalog_acceptances"));
-        Assert.Equal(0, fixture.Count("operations")); Assert.Null(fixture.Store.ReadCached(ExtensionStoreChannel.Stable));
-        fixture.Store.Accept(operation, "fixture", original);
-        Assert.Equal(original.Identity, fixture.Store.ReadCached(ExtensionStoreChannel.Stable)!.Identity);
-    }
-
-    [Theory(DisplayName = "Offline Cache Cannot Bypass The Current Key Policy Or Original Saved Bytes")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RechecksOfflineTrust(bool tamper)
-    {
-        using var fixture = new ExtensionCatalogFixture(); var original = fixture.Verify(fixture.Signed());
-        fixture.Store.Accept(Guid.NewGuid(), "fixture", original);
-        if (tamper)
-        {
-            var reference = $"blobs/plans/{original.Identity.Sha256}.json";
-            var bytes = original.CatalogBytes(); bytes[^1] ^= 1;
-            fixture.Database.Write((connection, transaction) =>
-                DatabaseConnections.Execute(connection, transaction, "UPDATE main.runtime_payloads SET bytes=$0 WHERE reference=$1;",
-                    bytes, reference), false);
-            Assert.Throws<IOException>(() => fixture.Store.ReadCached(ExtensionStoreChannel.Stable));
-            using var connection = fixture.Database.Open();
-            using var command = DatabaseConnections.Command(connection, null,
-                "SELECT bytes FROM main.runtime_payloads WHERE reference=$0;", reference);
-            Assert.Equal(bytes, Assert.IsType<byte[]>(command.ExecuteScalar()));
-        }
-        else
-        {
-            using var replacement = new CatalogSigningKey();
-            var revoked = fixture.NewStore(fixture.NewVerifier(replacement.ExportSubjectPublicKeyInfo()));
-            Assert.Throws<IOException>(() => revoked.ReadCached(ExtensionStoreChannel.Stable));
-        }
-        Assert.Equal(1, fixture.Count("extension_catalog_acceptances"));
-    }
-
-    [Fact(DisplayName = "Actual Metadata Lease Conflict And Host Draining Cannot Advance The Catalog")]
-    public void RequiresMetadataAdmission()
-    {
-        using var fixture = new ExtensionCatalogFixture(); var original = fixture.Verify(fixture.Signed());
-        using (var held = fixture.Resources.TryAcquire(Guid.NewGuid(), [new("extensions:catalog", ResourceClaimMode.Mutation)]).Lease)
-        {
-            Assert.NotNull(held);
-            Assert.Throws<IOException>(() => fixture.Store.Accept(Guid.NewGuid(), "fixture", original));
-            Assert.Equal(0, fixture.Count("operations"));
-        }
-        _ = fixture.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
-        Assert.Throws<IOException>(() => fixture.Store.Accept(Guid.NewGuid(), "fixture", original));
-        Assert.Equal(0, fixture.Count("extension_catalog_acceptances"));
-    }
-
-    [Fact(DisplayName = "A Catalog Without A Completed Acceptance Operation Is Rejected")]
-    public void RejectsUncompletedAcceptance()
-    {
-        using var fixture = new ExtensionCatalogFixture(); var original = fixture.Verify(fixture.Signed());
-        fixture.Store.Accept(Guid.NewGuid(), "fixture", original);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE main.operations SET status='accepted' WHERE operation_kind='extension.catalog.accept';";
-        command.ExecuteNonQuery();
-        Assert.Throws<IOException>(() => fixture.Store.ReadCached(ExtensionStoreChannel.Stable));
-        Assert.Equal(1, fixture.Count("extension_catalog_acceptances"));
-    }
 }

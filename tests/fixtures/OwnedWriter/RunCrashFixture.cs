@@ -23,9 +23,6 @@ internal static class RunCrashFixture
             using var document = StrictJson.Parse(File.ReadAllBytes(inputPath)); var input = document.RootElement;
             var runtime = input.GetProperty("runtimeRoot").GetString()!; OwnedFixtureEvidence.RequirePath(runtime);
             var nativeReport = input.GetProperty("nativeReport").GetString()!; OwnedFixtureEvidence.RequirePath(nativeReport);
-            var point = input.GetProperty("point").GetString()!;
-            if (point is not ("sealed" or "restored" or "no-job"))
-                throw new IOException("fixture_run_point_invalid");
             var request = input.GetProperty("request").Deserialize<ConfigurationRunRequest>()!;
             foreach (var resource in request.Resources) OwnedFixtureEvidence.RequirePath(resource.Target.TargetPath);
             var parent = input.GetProperty("parent").Deserialize<RunAttemptPlan>()!;
@@ -52,8 +49,7 @@ internal static class RunCrashFixture
             new RunAttemptAcceptance(instance, new(), database, null).Accept(new(owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
             var store = new ConfigurationRunStore(instance, database, new()); var parentId = Guid.Parse(parent.JournalId);
             var session = store.Begin(ConfigurationRunStore.BeginIdentity(sessionId, subject, parentId, stepId, prepared), parentId, stepId, prepared, DateTimeOffset.UtcNow);
-            if (point == "no-job") return await PauseAsync(report, point, session, children, 0, 0);
-            return await ExecuteAsync(instance, database, lease, store, session, subject, point, nativeReport, report, children, prepared);
+            return await ExecuteAsync(instance, database, lease, store, session, subject, nativeReport, report, children, prepared);
         }
         catch (Exception error)
         {
@@ -63,7 +59,7 @@ internal static class RunCrashFixture
     }
 
     private static async Task<int> ExecuteAsync(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ConfigurationRunStore store,
-        ConfigurationRunStatus session, string subject, string point, string nativeReport, string report, BlobReference[] children,
+        ConfigurationRunStatus session, string subject, string nativeReport, string report, BlobReference[] children,
         PreparedConfigurationRun prepared)
     {
         using var writer = ScriptConfigRunSession.OpenWriter(instance, database, new(), lease, session.SessionId, subject, null, false, out _);
@@ -89,13 +85,13 @@ internal static class RunCrashFixture
         if (session.ClosedElapsedMilliseconds is not >= 15000) throw new IOException("fixture_run_duration_not_due");
         var recorder = new EditOutputRecorder(instance, database, new(), lease, null);
         foreach (var resource in session.Resources) recorder.Seal(resource.JournalId, stopped);
-        if (point == "restored")
-        {
-            var first = session.Resources[0];
-            if (ConfigurationRecoverySession.Restore(instance, database, new(), first.JournalId, backups: backups) != ConfigurationRecoveryResult.Restored)
-                throw new IOException("fixture_run_restoration_failed");
-        }
-        return await PauseAsync(report, point, session, children, root.ProcessId, child);
+        var first = session.Resources[0];
+        if (ConfigurationRecoverySession.Restore(instance, database, new(), first.JournalId, backups: backups) != ConfigurationRecoveryResult.Restored)
+            throw new IOException("fixture_run_restoration_failed");
+        OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", processId = Environment.ProcessId,
+            sessionId = session.SessionId, elapsedMilliseconds = session.ClosedElapsedMilliseconds, rootProcessId = root.ProcessId, childProcessId = child, children });
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+        return 0;
     }
 
     private static async Task<JsonElement> WaitNativeAsync(string path)
@@ -111,12 +107,5 @@ internal static class RunCrashFixture
             await Task.Delay(20);
         }
         throw new IOException("fixture_run_writer_not_ready");
-    }
-
-    private static async Task<int> PauseAsync(string report, string point, ConfigurationRunStatus session, BlobReference[] children, int rootProcessId, int childProcessId)
-    {
-        OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", point, processId = Environment.ProcessId,
-            sessionId = session.SessionId, elapsedMilliseconds = session.ClosedElapsedMilliseconds, rootProcessId, childProcessId, children });
-        await Task.Delay(Timeout.InfiniteTimeSpan); return 0;
     }
 }

@@ -5,8 +5,7 @@ using NexusPipeline.Platform.Processes;
 internal static class OwnedFixtureProcess
 {
     internal static async Task<int> RunAsync(string executable, IReadOnlyList<string> arguments, string workingDirectory,
-        string report, string receipt, TimeSpan timeout, Guid? instanceId = null, Guid? attemptId = null,
-        string? reportReadyReleaseFile = null)
+        string report, string receipt, TimeSpan timeout, Guid? instanceId = null, Guid? attemptId = null)
     {
         using var job = new OwnedWorkerJob();
         var sync = new object();
@@ -27,25 +26,6 @@ internal static class OwnedFixtureProcess
         _ = process.Handle;
         if (process.StartTime.ToUniversalTime() != launched.CreatedAtUtc) throw new IOException("Fixture process identity changed");
         using var deadline = new CancellationTokenSource(timeout);
-        if (reportReadyReleaseFile is not null)
-        {
-            while (!File.Exists(report) && !process.HasExited) await Task.Delay(20, deadline.Token);
-            var observed = starts.Drain(TimeSpan.FromSeconds(5));
-            var readyAccounting = job.GetAccounting();
-            int observedCount;
-            lock (sync) observedCount = identities.Count;
-            var readyBytes = JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                format = "nexus.test.family-ready", version = 1,
-                attributionComplete = observed && starts.Failures.Length == 0 && observedCount == readyAccounting.TotalProcesses
-            });
-            using (var release = new FileStream(reportReadyReleaseFile + ".prepared", FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                release.Write(readyBytes);
-                release.Flush(flushToDisk: true);
-            }
-            File.Move(reportReadyReleaseFile + ".prepared", reportReadyReleaseFile);
-        }
         await process.WaitForExitAsync(deadline.Token);
         while (job.GetAccounting().ActiveProcesses != 0 && elapsed.Elapsed < timeout) await Task.Delay(20, deadline.Token);
         var drained = starts.Drain(TimeSpan.FromSeconds(5));
