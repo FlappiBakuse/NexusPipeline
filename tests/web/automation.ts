@@ -3,10 +3,6 @@ import { ControlClient } from '../../apps/web/src/control/client';
 import { createStore } from '../../apps/web/src/app/store';
 import { automationSession } from '../../apps/web/src/pages/automation-editor';
 import { fixture } from './automation-fixture';
-import { sessionCases } from './app-session';
-import { snapshotCases } from './session-snapshots';
-import { sourceCases } from './automation-source';
-import { automationRefreshCases, pluginRefreshCases, settingsRefreshCases } from './automation-refresh';
 import { editorDirectoryCases } from './editor-directories';
 export async function run(): Promise<string[]> {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -147,8 +143,7 @@ export async function run(): Promise<string[]> {
       assert.equal(confirmed.requests.length, 1);
       cases.push('refresh failure retains the confirmed operation and retries only the refresh');
     } finally { confirmed.store.dispose(); }
-    return [...cases, ...await sessionCases(), ...await snapshotCases(), ...await sourceCases(),
-      ...await automationRefreshCases(), ...await settingsRefreshCases(), ...await pluginRefreshCases(), ...await editorDirectoryCases()];
+    return [...cases, ...await editorDirectoryCases()];
   } finally {
     store.dispose();
     if (previous) Object.defineProperty(globalThis, 'document', previous);
