@@ -54,14 +54,14 @@ const phaseName = computed(
 let completionOwner: AbortController | undefined;
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 let lastReadAt = -Infinity;
-async function readCompletion(): Promise<boolean> {
+async function readCompletion(): Promise<void> {
   completionOwner?.abort();
   if (
-    !props.visible ||
+    !props.visible || document.hidden ||
     instance !== props.store.state.capabilities?.instanceId ||
     !props.store.can('control.status.read')
   )
-    return false;
+    return;
   clearTimeout(refreshTimer); refreshTimer = undefined;
   lastReadAt = Date.now();
   const owner = new AbortController();
@@ -69,7 +69,7 @@ async function readCompletion(): Promise<boolean> {
   try {
     const row = await props.store.client.read('/control/v1/completion/pending', objectValue, owner.signal);
     owner.signal.throwIfAborted();
-    if (instance !== props.store.state.capabilities?.instanceId) return false;
+    if (instance !== props.store.state.capabilities?.instanceId) return;
     clockOffset.value = Date.parse(stringValue(row.serverTimeUtc)) - Date.now();
     completion.value = {
       operationId: row.operationId == null ? null : stringValue(row.operationId),
@@ -82,12 +82,10 @@ async function readCompletion(): Promise<boolean> {
     };
     completionError.value = '';
     commands.observe(completion.value.operationId, completion.value.phase);
-    return true;
   } catch (reason) {
     if (!owner.signal.aborted) {
       completionError.value = reason instanceof Error ? reason.message : '系统操作状态不可用。';
     }
-    return false;
   }
 }
 async function cancelCompletion(): Promise<void> {
@@ -108,7 +106,6 @@ async function cancelCompletion(): Promise<void> {
 }
 
 let clock: ReturnType<typeof setTimeout> | undefined;
-let polling: ReturnType<typeof setInterval> | undefined;
 function updateClock(): void {
   clearTimeout(clock);
   if (!props.visible || document.hidden) return;
@@ -117,11 +114,17 @@ function updateClock(): void {
   if (remaining > 0) clock = setTimeout(updateClock, remaining % 1000 || 1000);
 }
 watch([() => props.visible, () => completion.value?.notBeforeUtc, clockOffset], updateClock);
-document.addEventListener('visibilitychange', updateClock);
+function onVisibilityChange(): void {
+  updateClock();
+  if (document.hidden) {
+    completionOwner?.abort();
+    clearTimeout(refreshTimer); refreshTimer = undefined;
+  } else if (props.visible) void readCompletion();
+}
+document.addEventListener('visibilitychange', onVisibilityChange);
 watch(
   () => props.visible,
   (visible) => {
-    clearInterval(polling);
     clearTimeout(refreshTimer); refreshTimer = undefined;
     completionOwner?.abort();
     if (!visible) return;
@@ -131,28 +134,18 @@ watch(
   { immediate: true }
 );
 watch(
-  [() => props.visible, () => completion.value?.operationId, () => completion.value?.notBeforeUtc,
-    () => completionError.value],
-  ([visible, operation, , error]) => {
-    clearInterval(polling); polling = undefined;
-    if (!visible || (!operation && !error)) return;
-    // lint-allow: PERF_NO_FRONTEND_POLLING - reconcile pending completion and read failures when event delivery stalls, only while the notice is active
-    polling = setInterval(() => { void readCompletion(); }, 5000);
-  }
-);
-watch(
-  () => props.store.state.events,
+  [() => props.store.state.events?.mutationSequence, () => props.store.state.eventStreamId,
+    () => !props.store.state.feedError],
   () => {
-    if (!props.visible || refreshTimer !== undefined) return;
-    const delay = Math.min(5000, Math.max(0, 5000 - (Date.now() - lastReadAt)));
+    if (!props.visible || document.hidden || refreshTimer !== undefined) return;
+    const delay = Math.max(0, 5000 - (Date.now() - lastReadAt));
     if (!delay) { void readCompletion(); return; }
     refreshTimer = setTimeout(() => { refreshTimer = undefined; void readCompletion(); }, delay);
   }
 );
 onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', updateClock);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
   clearTimeout(clock);
-  clearInterval(polling);
   clearTimeout(refreshTimer);
   completionOwner?.abort();
 });

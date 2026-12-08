@@ -5,8 +5,7 @@ type SharedRead = {
   controller: AbortController;
   generation: number;
   directoryScope: string | undefined;
-  preparationGeneration: number;
-  prepared: boolean;
+  preparationGeneration?: number;
   users: number;
   settled: boolean;
 };
@@ -20,7 +19,7 @@ export class PreparedReadRevoked extends Error {
 export class ControlReads {
   private readonly prepared = new Map<string, SharedRead>();
   private readonly shared = new Map<string, SharedRead>();
-  private readonly directories = new Map<EditorDirectory, { scope: string; item: SharedRead }>();
+  private readonly directories = new Map<EditorDirectory, SharedRead>();
   private generation = 0;
   private preparationGeneration = 0;
 
@@ -34,7 +33,7 @@ export class ControlReads {
     this.invalidateDirectories();
   }
   invalidateDirectories(): void {
-    for (const { item } of this.directories.values()) item.controller.abort(new PreparedReadRevoked());
+    for (const item of this.directories.values()) item.controller.abort(new PreparedReadRevoked());
     this.directories.clear();
   }
   invalidatePrepared(): void {
@@ -50,8 +49,8 @@ export class ControlReads {
         item.preparationGeneration = this.preparationGeneration;
       else this.prepared.delete(path);
     }
-    for (const [path, item] of this.shared) if (item.prepared) {
-      if (this.prepared.get(path) === item) continue;
+    for (const [path, item] of this.shared) {
+      if (item.preparationGeneration === undefined || this.prepared.get(path) === item) continue;
       item.controller.abort(new PreparedReadRevoked());
       this.shared.delete(path);
     }
@@ -67,9 +66,8 @@ export class ControlReads {
       item = this.shared.get(path);
       if (!usable(item)) {
         if (this.shared.size >= 32 && !this.shared.has(path)) throw new Error('prepared_read_capacity');
-        item = this.startShared(path, true, directoryScope);
+        item = this.startShared(path, directoryScope);
       }
-      item.prepared = true;
       item.preparationGeneration = this.preparationGeneration;
       this.prepared.set(path, item);
     }
@@ -87,12 +85,12 @@ export class ControlReads {
     if (item) this.prepared.delete(path);
     item ||= this.shared.get(path);
     if (!item && this.shared.size < 32 && /^\/control\/v1\/records\/[^/]+\/attempts\/[^/]+\/report$/.test(path))
-      item = this.startShared(path, false);
+      item = this.startShared(path);
     if (item) {
       try { return decode(await this.joinShared(path, item, signal)); }
       catch (error) {
-        if (!signal?.aborted && item.generation === this.generation && item.prepared &&
-            item.preparationGeneration !== this.preparationGeneration) return this.read(path, decode, signal);
+        if (!signal?.aborted && item.generation === this.generation && this.superseded(item))
+          return this.read(path, decode, signal);
         throw error;
       }
     }
@@ -102,44 +100,41 @@ export class ControlReads {
   async readDirectory<T>(name: EditorDirectory, scope: string, reusable: boolean, decode: Decoder<T>, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted();
     const path = '/control/v1/' + name;
+    const usable = (item: SharedRead | undefined): item is SharedRead => item?.directoryScope === scope &&
+      !item.controller.signal.aborted && (reusable || !item.settled);
     let current = this.directories.get(name);
-    if (current && (current.scope !== scope || current.item.controller.signal.aborted || (!reusable && current.item.settled))) {
-      current.item.controller.abort(new PreparedReadRevoked());
-      this.directories.delete(name);
-      current = undefined;
-    }
-    if (!current) {
+    if (!usable(current)) {
+      this.directories.get(name)?.controller.abort(new PreparedReadRevoked());
       const prepared = this.prepared.get(path);
-      const matches = prepared?.directoryScope === scope && !prepared.controller.signal.aborted && (reusable || !prepared.settled);
-      if (matches) {
+      if (usable(prepared)) {
         this.prepared.delete(path);
         if (this.shared.get(path) === prepared) this.shared.delete(path);
-        prepared.prepared = false;
+        prepared.preparationGeneration = undefined;
+        current = prepared;
+      } else {
+        current = this.open(path, scope);
       }
-      const item = matches ? prepared : this.open(path, false);
-      current = { scope, item };
       this.directories.set(name, current);
     }
     try {
-      const value = await this.joinShared(path, current.item, signal);
+      const value = await this.joinShared(path, current, signal);
       return decode(structuredClone(value));
     } catch (error) {
-      if ((!signal.aborted || current.item.users === 0) && this.directories.get(name) === current) this.directories.delete(name);
+      if ((!signal.aborted || current.users === 0) && this.directories.get(name) === current) this.directories.delete(name);
       throw error;
     }
   }
 
-  private open(path: string, prepared: boolean, directoryScope?: string): SharedRead {
+  private open(path: string, directoryScope?: string): SharedRead {
     const controller = new AbortController();
     const work = this.request(path, controller.signal);
-    const item: SharedRead = { work, controller, generation: this.generation, directoryScope,
-      preparationGeneration: this.preparationGeneration, prepared, users: 0, settled: false };
+    const item: SharedRead = { work, controller, generation: this.generation, directoryScope, users: 0, settled: false };
     const finish = () => { item.settled = true; };
     void work.then(finish, finish);
     return item;
   }
-  private startShared(path: string, prepared: boolean, directoryScope?: string): SharedRead {
-    const item = this.open(path, prepared, directoryScope);
+  private startShared(path: string, directoryScope?: string): SharedRead {
+    const item = this.open(path, directoryScope);
     this.shared.set(path, item);
     const finish = () => { if (this.shared.get(path) === item) this.shared.delete(path); };
     void item.work.then(finish, finish);
@@ -151,7 +146,7 @@ export class ControlReads {
       const scope = signal ? AbortSignal.any([signal, item.controller.signal]) : item.controller.signal;
       const value = await abortable(item.work, scope);
       scope.throwIfAborted();
-      if (item.generation !== this.generation || item.prepared && item.preparationGeneration !== this.preparationGeneration)
+      if (item.generation !== this.generation || this.superseded(item))
         throw new PreparedReadRevoked();
       return value;
     } finally {
@@ -161,6 +156,10 @@ export class ControlReads {
         if (this.prepared.get(path) === item) this.prepared.delete(path);
       }
     }
+  }
+
+  private superseded(item: SharedRead): boolean {
+    return item.preparationGeneration !== undefined && item.preparationGeneration !== this.preparationGeneration;
   }
 }
 

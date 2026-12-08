@@ -47,10 +47,7 @@ export class AppSession {
     this.navigationOwner?.abort();
     const owner = new AbortController();
     this.navigationOwner = owner;
-    const cancel = () => owner.abort(signal?.reason);
-    signal?.addEventListener('abort', cancel, { once: true });
-    if (signal?.aborted) cancel();
-    const scope = AbortSignal.any([owner.signal, this.client.authoritySignal]);
+    const scope = AbortSignal.any([owner.signal, this.client.authoritySignal, ...(signal ? [signal] : [])]);
     this.pendingRoute = page;
     this.state.busy = true;
     try {
@@ -70,17 +67,13 @@ export class AppSession {
       if (initialAccess) throw error;
       if (!scope.aborted) this.report(error);
     } finally {
-      signal?.removeEventListener('abort', cancel);
       if (this.navigationOwner === owner) this.state.busy = false;
     }
   }
 
   async start(signal?: AbortSignal): Promise<void> {
     const owner = new AbortController();
-    const cancel = () => owner.abort(signal?.reason);
-    signal?.addEventListener('abort', cancel, { once: true });
-    if (signal?.aborted) cancel();
-    const scope = AbortSignal.any([owner.signal, this.client.authoritySignal]);
+    const scope = AbortSignal.any([owner.signal, this.client.authoritySignal, ...(signal ? [signal] : [])]);
     try {
       const { snapshot, access } = await this.readAccess(scope);
       scope.throwIfAborted();
@@ -92,8 +85,6 @@ export class AppSession {
     } catch (error) {
       owner.abort();
       throw error;
-    } finally {
-      signal?.removeEventListener('abort', cancel);
     }
   }
 
@@ -212,16 +203,14 @@ export class AppSession {
     signal: AbortSignal
   ): Promise<void> {
     const { current, full } = plan;
+    const missing = this.snapshots.missing(current, true);
+    const forceStatus = page === 'dashboard' || page === 'settings';
     const issued = await this.snapshots.read(
       {
-        automation: full || current!.catalog !== this.state.automation?.catalogRevision,
-        settings: full || page === 'settings' || current!.settings !== this.snapshots.settingsRevision,
-        status:
-          full ||
-          page === 'dashboard' ||
-          page === 'settings' ||
-          current!.mutation !== this.snapshots.mutation,
-        interface: full || current!.appearance !== this.state.interface?.revision
+        automation: full || missing.automation,
+        settings: full || missing.settings || page === 'settings',
+        status: full || missing.status || forceStatus,
+        interface: full || missing.interface
       },
       signal,
       current
@@ -232,21 +221,13 @@ export class AppSession {
       signal.throwIfAborted();
       const pending = this.latest(snapshot);
       if (this.snapshots.aligned(pending) && this.fresh(page, issued)) break;
+      const remaining = this.snapshots.missing(pending);
       await this.snapshots.read(
         {
-          automation:
-            !this.state.automation || !pending || this.state.automation.catalogRevision < pending.catalog,
-          settings:
-            !this.state.settings ||
-            !pending ||
-            this.snapshots.settingsRevision < pending.settings ||
-            (page === 'settings' && this.snapshots.settingsRead < issued.settings),
-          status:
-            !this.state.status ||
-            !pending ||
-            this.snapshots.mutation < pending.mutation ||
-            ((page === 'dashboard' || page === 'settings') && this.snapshots.statusRead < issued.status),
-          interface: !this.state.interface || !pending || this.state.interface.revision < pending.appearance
+          automation: !pending || remaining.automation,
+          settings: !pending || remaining.settings || (page === 'settings' && this.snapshots.settingsRead < issued.settings),
+          status: !pending || remaining.status || (forceStatus && this.snapshots.statusRead < issued.status),
+          interface: !pending || remaining.interface
         },
         signal,
         pending
@@ -286,13 +267,14 @@ export class AppSession {
       // Navigation already aligned the first stream snapshot; reconnects still refresh live status.
       const full = (fresh && !initial) || observed.newStream || !current;
       initial = false;
+      const missing = this.snapshots.missing(current, true);
       const work = this.snapshots
         .read(
           {
-            automation: full || current!.catalog !== this.state.automation?.catalogRevision,
-            settings: full || current!.settings !== this.snapshots.settingsRevision,
-            status: full || current!.mutation !== this.snapshots.mutation,
-            interface: full || current!.appearance !== this.state.interface?.revision
+            automation: full || missing.automation,
+            settings: full || missing.settings,
+            status: full || missing.status,
+            interface: full || missing.interface
           },
           owner.signal,
           current

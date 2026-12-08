@@ -3,8 +3,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 test('tray reclaim transfers declared plugin fields to the matching editor scope', async () => {
-  const { EditorDraftStore } = await import('../src/app/editor-drafts.ts');
-  const { saveTrayDraft, restoreTrayDraft } = await import('../src/app/tray-drafts.ts');
+  const { EditorDraftStore, saveTrayDraft, restoreTrayDraft } = await import('../src/app/editor-drafts.ts');
   const instanceId = 'instance-a';
   globalThis.location = { hash: '#/plugin/game-checkin/tasks' };
   globalThis.history = { replaceState() {} };
@@ -13,7 +12,7 @@ test('tray reclaim transfers declared plugin fields to the matching editor scope
     editors: new EditorDraftStore(error => { throw error; }),
     client: { pendingWrites: 0, setExitBlocked() {} }
   });
-  const scope = (state, instance = instanceId) => state.editors.target(instance, 'application.navigation')
+  const scope = (state, instance = instanceId) => state.editors.target(instance, 'application.navigation', 'root')
     .child('extension/game-checkin').child('application.navigation').child('task');
   const before = store();
   const editor = scope(before);

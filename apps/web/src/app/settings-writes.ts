@@ -58,7 +58,6 @@ export class SettingsWrites<T extends object> {
     if (!equal(before, after)) {
       this.queued = { before: this.queued?.before ?? before, after };
       this.state.values = after;
-      this.state.error = '';
       this.start();
     }
     await this.settled();
@@ -67,8 +66,12 @@ export class SettingsWrites<T extends object> {
 
   private start(): void {
     if (this.work) return;
+    this.run(() => this.drain());
+  }
+
+  private run(action: () => Promise<void>): void {
     this.state.busy = true;
-    this.work = Promise.resolve().then(() => this.drain()).finally(() => {
+    this.work = Promise.resolve().then(action).finally(() => {
       this.work = undefined;
       this.state.busy = false;
     });
@@ -84,21 +87,16 @@ export class SettingsWrites<T extends object> {
       const change = this.queued;
       this.queued = undefined;
       try {
-        let current = this.port.current();
-        let values = rebaseSettings(current.values, change.before, change.after);
+        const current = this.port.current();
+        const values = rebaseSettings(current.values, change.before, change.after);
         if (equal(values, current.values)) continue;
-        let submitted = { id: createIdentity(), revision: current.revision, values };
-        this.state.pending = submitted;
         let saved: SettingsSnapshot<T>;
-        try { saved = await this.port.write(submitted); }
+        try { saved = await this.submit(current.revision, values); }
         catch (reason) {
           if (!(reason instanceof ControlFailure && reason.status === 409 &&
             reason.code === 'revision_conflict' && !reason.uncertain)) throw reason;
-          current = await this.port.read();
-          values = rebaseSettings(current.values, change.before, change.after);
-          submitted = { id: createIdentity(), revision: current.revision, values };
-          this.state.pending = submitted;
-          saved = await this.port.write(submitted);
+          const latest = await this.port.read();
+          saved = await this.submit(latest.revision, rebaseSettings(latest.values, change.before, change.after));
         }
         this.accept(saved);
       } catch (reason) {
@@ -117,6 +115,12 @@ export class SettingsWrites<T extends object> {
         break;
       }
     }
+  }
+
+  private submit(revision: number, values: T): Promise<SettingsSnapshot<T>> {
+    const submission = { id: createIdentity(), revision, values };
+    this.state.pending = submission;
+    return this.port.write(submission);
   }
 
   private accept(snapshot: SettingsSnapshot<T>): void {
@@ -152,8 +156,7 @@ export class SettingsWrites<T extends object> {
 
   async resume(): Promise<void> {
     if (this.work || !this.state.pending) return;
-    this.state.busy = true;
-    this.work = this.inspect().finally(() => { this.work = undefined; this.state.busy = false; });
+    this.run(() => this.inspect());
     await this.work;
   }
 }

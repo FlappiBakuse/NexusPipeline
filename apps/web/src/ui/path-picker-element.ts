@@ -58,7 +58,6 @@ export class PathPicker extends NexusElement {
     this.field.required = this.getAttribute('aria-required') === 'true';
     this.field.setAttribute('aria-invalid', this.getAttribute('aria-invalid') ?? 'false');
     this.field.placeholder = this.getAttribute('placeholder') || '';
-    this.field.setAttribute('aria-label', this.getAttribute('aria-label') ?? 'Path');
     this.actions.replaceChildren(
       ...(this.values.kinds as readonly string[]).map((kind) => {
         const button = document.createElement('button');
@@ -79,6 +78,6 @@ export class PathPicker extends NexusElement {
         return button;
       })
     );
-    this.describe(this.field);
+    this.describe(this.field, 'Path');
   }
 }

@@ -50,10 +50,6 @@ const decodeLimit = 64 * 1024 * 1024;
 let activeDecodes = 0, decodedBytes = 0;
 const decodeQueue: { bytes: number; signal: AbortSignal; enter(): void; cancel(): void }[] = [];
 
-export function decodeMetrics(): Readonly<{ active: number; estimatedBytes: number; queued: number }> {
-  return { active: activeDecodes, estimatedBytes: decodedBytes, queued: decodeQueue.length };
-}
-
 function reserveDecode(bytes: number, signal: AbortSignal): Promise<() => void> {
   signal.throwIfAborted();
   if (decodeQueue.length >= 256) return Promise.reject(new Error('image_decode_queue_limit'));

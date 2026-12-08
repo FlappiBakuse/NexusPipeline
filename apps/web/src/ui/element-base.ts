@@ -36,7 +36,7 @@ export abstract class NexusElement extends HTMLElement {
   connectedCallback(): void {
     if (this.connection) return;
     this.connection = new AbortController();
-    this.connect(this.connection.signal);
+    this.connect?.(this.connection.signal);
     observeLocale(this.ownerDocument, this.connection.signal, () => this.render());
     this.render();
   }
@@ -88,7 +88,8 @@ export abstract class NexusElement extends HTMLElement {
     );
   }
 
-  protected describe(control: HTMLElement): void {
+  protected describe(control: HTMLElement, defaultLabel?: string): void {
+    if (defaultLabel !== undefined) control.setAttribute('aria-label', this.getAttribute('aria-label') ?? defaultLabel);
     const ids = (this.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
     const find = (id: string): HTMLElement | null => {
       let tree = this.getRootNode() as Document | ShadowRoot;
@@ -104,7 +105,7 @@ export abstract class NexusElement extends HTMLElement {
       .filter((element): element is HTMLElement => element instanceof HTMLElement);
   }
 
-  protected abstract connect(signal: AbortSignal): void;
+  protected connect?(signal: AbortSignal): void;
   protected abstract render(): void;
 
   private readAttribute(key: string, value: string | null): void {

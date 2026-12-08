@@ -38,7 +38,6 @@ const summary = computed(() => historyRow({ runId: props.runId, finalAttempt: st
 const hasInvocations = computed(() => state.report.steps.some(step => step.invocations?.length));
 const showAttemptHeader = computed(() => !hasInvocations.value || props.multipleAttempts || props.ordinal > 1);
 const reportReady = computed(() => state.report.loaded || !!state.report.error);
-const indexing = computed(() => state.logs.indexing || state.images.indexing || state.report.indexing);
 let observer: IntersectionObserver | undefined;
 watch(root, (element) => {
   observer?.disconnect();
@@ -74,7 +73,6 @@ onBeforeUnmount(() => observer?.disconnect());
         <dd>{{ historyReason((state.report.facts || facts).reasonCode) }}</dd>
       </div>
     </dl>
-    <nexus-spinner v-if="indexing" :label="t('历史索引正在补齐')" />
     <template v-for="kind in (['report', 'logs', 'images'] as const)" :key="kind">
       <nexus-toast v-if="active && state[kind].error" tone="danger"
         :message.prop="t(kind === 'report' ? '运行详情' : kind === 'logs' ? '脚本日志' : '运行截图') + ' · ' + t(state[kind].error)" />

@@ -22,7 +22,6 @@ export class NexusBadgeElement extends NexusElement {
       '<slot><span></span></slot>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.dataset.tone = String(this.values.tone);
     this.root.querySelector('span')!.textContent = String(this.values.label);
@@ -92,7 +91,6 @@ export class NexusSpinnerElement extends NexusElement {
       '<span class="ring" aria-hidden="true"></span><span></span>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.dataset.size = String(this.values.size);
     this.setAttribute('role', 'status');
@@ -111,7 +109,6 @@ export class EmptyState extends NexusElement {
       '<slot name="icon"></slot><h3></h3><p></p><slot name="actions"></slot>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.dataset.tone = String(this.values.tone);
     this.root.querySelector('h3')!.textContent = String(this.values.title);
@@ -132,7 +129,6 @@ export class NexusIconElement extends NexusElement {
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"></svg>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     const name = String(this.values.name);
     this.root.querySelector('svg')!.innerHTML = iconPaths[name] ?? iconPaths.dashboard!;

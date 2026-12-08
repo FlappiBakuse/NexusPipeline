@@ -1,4 +1,4 @@
-import { arrayValue, booleanValue, integerValue, objectValue, stringValue } from '../control/client';
+import { arrayValue, integerValue, objectValue } from '../control/client';
 import { titleLocales } from '../control/extension-metadata';
 
 type AdapterAction = 'discover' | 'propose' | 'previewRepair' | 'applyRepair';
@@ -15,16 +15,8 @@ export interface AdapterTask {
   isEnabled: boolean;
 }
 export function adapterTasks(value: unknown): AdapterTask[] {
-  return arrayValue(value, (item) => {
-    const task = objectValue(item);
-    return {
-      taskId: stringValue(task.taskId),
-      title: stringValue(task.title),
-      titleLocales: titleLocales(task.titleLocales),
-      isSelected: booleanValue(task.isSelected),
-      isEnabled: booleanValue(task.isEnabled)
-    };
-  });
+  return arrayValue(value, item => objectValue(item) as unknown as AdapterTask)
+    .map(task => ({ ...task, titleLocales: titleLocales(task.titleLocales) }));
 }
 export interface AdapterResult {
   coverage?: { selected: number; projected: number; retrySafe: number; isComplete: boolean; hasBlockingDiagnostics: boolean };
@@ -95,29 +87,14 @@ export function adapterResult(
     result.hasChanges = row.hasChanges;
     return result;
   }
-  result.diagnostics = arrayValue(row.diagnostics, (value) => {
-    const entry = objectValue(value);
-    return { code: stringValue(entry.code), severity: stringValue(entry.severity) };
-  });
+  result.diagnostics = row.diagnostics as AdapterResult['diagnostics'];
   if (action === 'discover') {
-    const coverage = objectValue(row.coverage);
-    result.coverage = { selected: integerValue(coverage.selected), projected: integerValue(coverage.projected),
-      retrySafe: integerValue(coverage.retrySafe), isComplete: booleanValue(coverage.isComplete),
-      hasBlockingDiagnostics: booleanValue(coverage.hasBlockingDiagnostics) };
-    result.gamePathCheck = stringValue(row.gamePathCheck);
-  }
-  if (action === 'discover')
+    result.coverage = row.coverage as AdapterResult['coverage'];
+    result.gamePathCheck = row.gamePathCheck as string;
     result.tasks = adapterTasks(row.tasks);
-  else {
-    result.proposalDigest = stringValue(row.proposalDigest);
-    result.candidates = arrayValue(row.candidates, (value) => {
-      const item = objectValue(value);
-      return {
-        index: integerValue(item.index),
-        resourceId: stringValue(item.resourceId),
-        editCount: integerValue(item.editCount)
-      };
-    });
+  } else {
+    result.proposalDigest = row.proposalDigest as string;
+    result.candidates = row.candidates as AdapterCandidate[];
   }
   return result;
 }
@@ -158,7 +135,7 @@ interface ConfigurationResource {
   shape: 'missing' | 'file' | 'directory';
   fileCount: number;
   relativePath: string;
-  syntax: 'json' | 'jsonWithComments' | 'yaml' | 'opaque' | null;
+  syntax?: 'json' | 'jsonWithComments' | 'yaml' | 'opaque' | null;
 }
 export interface ConfigurationOverview {
   bindingId: string;
@@ -166,39 +143,9 @@ export interface ConfigurationOverview {
   scriptId: string;
   scriptRevision: number;
   kind: 'generic' | 'specialized';
-  extensionId: string | null;
+  extensionId?: string | null;
   resources: ConfigurationResource[];
 }
 export function configurationOverview(value: unknown): ConfigurationOverview {
-  const row = objectValue(value);
-  const kind = stringValue(row.kind);
-  if (kind !== 'generic' && kind !== 'specialized') throw new TypeError('configuration_kind_invalid');
-  return {
-    bindingId: stringValue(row.bindingId),
-    bindingRevision: integerValue(row.bindingRevision),
-    scriptId: stringValue(row.scriptId),
-    scriptRevision: integerValue(row.scriptRevision),
-    kind,
-    extensionId: row.extensionId == null ? null : stringValue(row.extensionId),
-    resources: arrayValue(row.resources, (item) => {
-      const resource = objectValue(item);
-      const shape = stringValue(resource.shape);
-      if (shape !== 'missing' && shape !== 'file' && shape !== 'directory')
-        throw new TypeError('configuration_shape_invalid');
-      const syntax = resource.syntax == null ? null : stringValue(resource.syntax);
-      if (syntax !== null && syntax !== 'json' && syntax !== 'jsonWithComments' && syntax !== 'yaml' && syntax !== 'opaque')
-        throw new TypeError('configuration_syntax_invalid');
-      return {
-        resourceId: stringValue(resource.resourceId),
-        declarationIndex: integerValue(resource.declarationIndex),
-        label: stringValue(resource.label),
-        revision: integerValue(resource.revision),
-        isSaved: booleanValue(resource.isSaved),
-        shape,
-        fileCount: integerValue(resource.fileCount),
-        relativePath: stringValue(resource.relativePath),
-        syntax
-      };
-    })
-  };
+  return objectValue(value) as unknown as ConfigurationOverview;
 }

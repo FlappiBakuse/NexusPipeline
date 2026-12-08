@@ -103,9 +103,8 @@ export class TextArea extends NexusElement {
     this.field.disabled = Boolean(this.values.disabled);
     if (this.values.maxLength === null) this.field.removeAttribute('maxlength');
     else this.field.maxLength = Number(this.values.maxLength);
-    this.field.setAttribute('aria-label', this.getAttribute('aria-label') ?? '');
     this.field.setAttribute('aria-invalid', this.getAttribute('aria-invalid') ?? 'false');
-    this.describe(this.field);
+    this.describe(this.field, '');
     const grip = this.root.querySelector<HTMLButtonElement>('.resize')!;
     grip.disabled = Boolean(this.values.disabled);
     grip.setAttribute(

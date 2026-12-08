@@ -312,19 +312,6 @@ export function boundedInteger(value: unknown, minimum: number, maximum: number)
     throw new TypeError('control_integer_invalid');
   return Number(value);
 }
-export function uuidValue(value: unknown): string {
-  const text = stringValue(value);
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(text))
-    throw new TypeError('control_identity_invalid');
-  return text;
-}
-export function dateValue(value: unknown): string {
-  const text = stringValue(value);
-  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(text) || !Number.isFinite(Date.parse(text)))
-    throw new TypeError('control_date_invalid');
-  return text;
-}
-
 export function transientReadFailure(error: unknown): boolean {
   return error instanceof ControlFailure && !error.uncertain &&
     (error.status === 0 && error.code === 'connection_lost' || [408, 429, 502, 503, 504].includes(error.status));

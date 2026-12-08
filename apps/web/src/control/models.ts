@@ -44,7 +44,6 @@ export interface StorageStatus {
   diagnostics: { fileName: string; line: number; code: string }[];
   database: { reason?: string | null; preservedDatabase?: string | null };
 }
-export const runtimeStorage = (value: unknown): StorageStatus => value as StorageStatus;
 const route = '/control/v1/runtime/storage';
 export type StorageResource = 'data' | 'config' | 'logs';
 

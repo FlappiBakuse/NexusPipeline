@@ -170,7 +170,6 @@ export const fieldMessages: Readonly<Record<string, string>> = {
   脚本优先: 'Script first',
   脚本名称: 'Script name',
   脚本启动参数: 'Script launch arguments',
-  脚本根目录: 'Script root',
   自动更新配置: 'Update configuration automatically',
   自动运行方式: 'Automatic run mode',
   自定义完成标志: 'Custom completion markers',

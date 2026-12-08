@@ -130,7 +130,6 @@ export class ActionGroup extends NexusElement {
       '<slot></slot>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.style.justifyContent =
       this.values.align === 'between'
@@ -151,7 +150,6 @@ export class EntityRow extends NexusElement {
       '<slot name="icon"></slot><div class="title"></div><div class="subtitle"></div><slot name="meta"></slot><slot name="actions"></slot>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.dataset.itemId = String(this.values.itemId);
     this.root.querySelector('.title')!.textContent = String(this.values.title);
@@ -168,7 +166,6 @@ export class PageHeader extends NexusElement {
       '<div><h1></h1><p></p></div><slot name="actions"></slot>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.root.querySelector('h1')!.textContent = String(this.values.title);
     this.root.querySelector('p')!.textContent = String(this.values.description);
@@ -243,7 +240,6 @@ export class SwitchList extends NexusElement {
       '<h3></h3><slot></slot>'
     );
   }
-  protected connect(_signal: AbortSignal): void {}
   protected render(): void {
     this.root.querySelector('h3')!.textContent = String(this.values.label);
   }
@@ -265,7 +261,6 @@ export class NexusCardElement extends NexusElement {
     );
   }
 
-  protected connect(_signal: AbortSignal): void {}
 
   protected render(): void {
     this.dataset.surface = String(this.values.surface);

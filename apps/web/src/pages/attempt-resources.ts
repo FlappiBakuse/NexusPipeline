@@ -1,6 +1,6 @@
 import { onBeforeUnmount, reactive, watch, type Ref } from 'vue';
 import type { RecordsStore } from '../app/store';
-import { ControlFailure, arrayValue, boundedInteger, objectValue, stringValue } from '../control/client';
+import { arrayValue, boundedInteger, objectValue, stringValue } from '../control/client';
 import { executionRun, type ActiveStep, type ActiveRun } from '../control/execution';
 import { historyImage, type AttemptFacts, type HistoryImage } from '../control/records';
 
@@ -8,36 +8,34 @@ export type HistoryLog = Record<string, unknown> & {
   key: { stepId: string; role: string; invocationOrdinal?: number };
 };
 type Kind = 'logs' | 'images' | 'report';
-type Status = { loaded: boolean; busy: boolean; requested: boolean; indexing: boolean; error: string };
+type Status = { loaded: boolean; busy: boolean; requested: boolean; error: string };
 type Catalog<T> = Status & { items: T[]; next: number | null };
 type Props = { store: RecordsStore; runId: string; attemptId: string; stepIds?: string[]; userId?: string; preparedReport?: ActiveRun };
-const status = (): Status => ({ loaded: false, busy: false, requested: true, indexing: false, error: '' });
+const kinds = ['logs', 'images', 'report'] as const;
+const status = (): Status => ({ loaded: false, busy: false, requested: true, error: '' });
 const catalog = <T>(): Catalog<T> => ({ ...status(), items: [], next: -1 });
 
 export function useAttemptResources(props: Props, active: Ref<boolean>) {
   const state = reactive({ logs: catalog<HistoryLog>(), images: catalog<HistoryImage>(),
     report: { ...status(), steps: [] as ActiveStep[], facts: undefined as AttemptFacts | undefined } });
   const owners: Partial<Record<Kind, AbortController>> = {};
-  const timers: Partial<Record<Kind, ReturnType<typeof setTimeout>>> = {};
   const base = () => '/control/v1/records/' + props.runId + '/attempts/' + props.attemptId;
   const scope = () => JSON.stringify([props.runId, props.attemptId, props.stepIds, props.userId,
     props.store.state.capabilities?.instanceId, props.store.state.capabilities?.hostVersion,
     props.store.state.capabilities?.capabilities]);
 
   function stop(kind: Kind): void {
-    clearTimeout(timers[kind]); delete timers[kind];
     owners[kind]?.abort(); delete owners[kind]; state[kind].busy = false;
   }
   function reset(): void {
-    for (const kind of ['logs', 'images', 'report'] as const) stop(kind);
+    kinds.forEach(stop);
     Object.assign(state.logs, catalog<HistoryLog>());
     Object.assign(state.images, catalog<HistoryImage>());
     Object.assign(state.report, { ...status(), steps: [], facts: undefined });
     if (active.value) startRequested();
   }
   function startRequested(): void {
-    for (const kind of ['logs', 'images', 'report'] as const)
-      if (state[kind].requested) void load(kind);
+    for (const kind of kinds) if (state[kind].requested) void load(kind);
   }
   async function load(kind: Kind): Promise<void> {
     const target = state[kind];
@@ -46,25 +44,19 @@ export function useAttemptResources(props: Props, active: Ref<boolean>) {
     if (kind !== 'report' && !props.store.can(kind === 'logs' ? 'records.logs.read' : 'records.images.read')) {
       target.loaded = true; target.requested = false; state[kind].next = null; return;
     }
-    clearTimeout(timers[kind]); delete timers[kind];
     const owner = new AbortController(); owners[kind] = owner;
     const expectedScope = scope();
     const current = () => active.value && owners[kind] === owner && scope() === expectedScope;
     const guard = () => { if (!current()) owner.abort(); owner.signal.throwIfAborted(); };
-    target.busy = true; target.requested = true; target.error = ''; target.indexing = false;
+    target.busy = true; target.requested = true; target.error = '';
     try {
       if (kind === 'report') await loadReport(owner.signal, guard);
       else await loadCatalog(kind, owner.signal, guard);
       guard();
       target.loaded = true; target.requested = false;
     } catch (reason) {
-      if (!current()) owner.abort();
-      if (owner.signal.aborted) return;
-      target.indexing = reason instanceof ControlFailure && reason.code === 'history_index_pending';
-      target.error = target.indexing ? '' : reason instanceof ControlFailure && reason.code === 'history_index_failed'
-        ? '历史索引补齐失败，请检查诊断后重启服务' : reason instanceof Error ? reason.message : String(reason);
-      // lint-allow: PERF_NO_FRONTEND_POLLING - retry pending indexing until the resource resolves or the active attempt closes
-      if (target.indexing && active.value) timers[kind] = setTimeout(() => void load(kind), 1500);
+      if (current() && !owner.signal.aborted)
+        target.error = reason instanceof Error ? reason.message : String(reason);
     } finally {
       if (owners[kind] === owner) { delete owners[kind]; target.busy = false; }
     }
@@ -110,8 +102,8 @@ export function useAttemptResources(props: Props, active: Ref<boolean>) {
   watch(scope, reset, { immediate: true });
   watch(active, visible => {
     if (visible) startRequested();
-    else for (const kind of ['logs', 'images', 'report'] as const) stop(kind);
+    else kinds.forEach(stop);
   }, { immediate: true });
-  onBeforeUnmount(() => { for (const kind of ['logs', 'images', 'report'] as const) stop(kind); });
+  onBeforeUnmount(() => kinds.forEach(stop));
   return { state, load };
 }

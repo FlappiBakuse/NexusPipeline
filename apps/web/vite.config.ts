@@ -12,7 +12,6 @@ export default defineConfig({
         strictExecutionOrder: true,
         codeSplitting: { groups: [
           { name: 'dependencies', test: /[\\/]node_modules[\\/]/, maxSize: 400_000 },
-          { name: 'control-schemas', test: /[\\/]schemas\.generated\.ts$/ },
           { name: 'pages', test: /[\\/]src[\\/]pages[\\/]/, includeDependenciesRecursively: false, maxSize: 400_000 }
         ] }
       }

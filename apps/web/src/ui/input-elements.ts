@@ -80,7 +80,6 @@ export class NumberInput extends NexusElement {
     this.field.required = this.getAttribute('aria-required') === 'true';
     this.field.readOnly = Boolean(this.values.readOnly);
     this.field.setAttribute('aria-invalid', this.getAttribute('aria-invalid') ?? 'false');
-    this.field.setAttribute('aria-label', this.getAttribute('aria-label') ?? '');
     this.root.querySelectorAll('button').forEach((button, index) => {
       const chinese = this.ownerDocument.documentElement.lang.startsWith('zh');
       button.setAttribute('aria-label', index ? (chinese ? '增加' : 'Increase') : (chinese ? '减少' : 'Decrease'));
@@ -92,7 +91,7 @@ export class NumberInput extends NexusElement {
             ? this.values.max !== null && Number(current) >= Number(this.values.max)
             : this.values.min !== null && Number(current) <= Number(this.values.min)));
     });
-    this.describe(this.field);
+    this.describe(this.field, '');
   }
   private clamp(value: number): number {
     if (this.values.min !== null) value = Math.max(value, Number(this.values.min));
@@ -206,8 +205,7 @@ export class NexusRangeElement extends NexusElement {
     const range = this.root.querySelector<HTMLElement>('.range')!;
     range.style.setProperty('--range-progress', Math.max(0, Math.min(100, progress)) + '%');
     range.style.setProperty('--range-unit', String(Math.max(0, Math.min(1, progress / 100))));
-    this.field.setAttribute('aria-label', this.getAttribute('aria-label') ?? '');
-    this.describe(this.field);
+    this.describe(this.field, '');
   }
   private update(name: string): void {
     const value = this.field.valueAsNumber;
@@ -353,7 +351,6 @@ export class NexusSwitchElement extends NexusElement {
   protected render(): void {
     this.button.disabled = Boolean(this.values.disabled);
     this.button.setAttribute('aria-checked', String(this.values.value));
-    this.button.setAttribute('aria-label', this.getAttribute('aria-label') ?? '');
-    this.describe(this.button);
+    this.describe(this.button, '');
   }
 }

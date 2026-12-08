@@ -84,7 +84,7 @@ async function savedPlan(value: ConfigurationOverview, current: AbortController,
     return { issue: '扩展未安装或未启用，专项配置不可用。' };
   if (!resources.length || resources.some(item => !item.isSaved || item.revision < 1 || item.shape === 'missing' || item.fileCount < 1))
     return { issue: missing };
-  if (resources.every(item => item.syntax === null)) return { issue: '请在项目配置编辑器中查看此项目的任务。' };
+  if (resources.every(item => item.syntax == null)) return { issue: '请在项目配置编辑器中查看此项目的任务。' };
   const verified = { overview: value, installedRevision: extension.installedRevision };
   const selection = adapterSelection(verified, createIdentity());
   void readAdapterDetails(props.store, extension, signal).then(metadata => {

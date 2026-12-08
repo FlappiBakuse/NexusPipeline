@@ -83,9 +83,8 @@ export class TextInput extends NexusElement {
     this.internals.setFormValue(value, this.values.type === 'password' ? null : value);
     this.internals.setValidity(this.input.validity, this.input.validationMessage, this.input);
     const labels = [...this.internals.labels].map((label) => label.textContent ?? '').join(' ');
-    this.input.setAttribute('aria-label', this.getAttribute('aria-label') ?? labels);
     this.input.setAttribute('aria-invalid', this.getAttribute('aria-invalid') ?? 'false');
-    this.describe(this.input);
+    this.describe(this.input, labels);
   }
 
   private userInput(): void {

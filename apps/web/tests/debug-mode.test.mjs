@@ -70,13 +70,12 @@ test('a settings event revokes the open debug session and clears its local notic
   }
 });
 
-test('decodes the hidden state and all authorized debug fields', () => {
+test('reads the hidden state and both supported sizes of authorized debug state', () => {
   assert.deepEqual(debugState({ debugEnabled: false }), { debugEnabled: false });
   assert.deepEqual(debugState(real), real);
   assert.deepEqual(debugState(simulated), simulated);
-  assert.throws(() => debugState({ ...simulated, historyScale: 1000 }), TypeError);
-  assert.throws(() => debugState({ ...simulated, backupSummary: { ...backup, accountCount: -1 } }), TypeError);
-  assert.throws(() => debugState({ ...simulated, runningSimulation: { ...simulated.runningSimulation, scene: 'start' } }), TypeError);
+  const heavy = { ...simulated, activeProfile: 'heavy', historyScale: 2000 };
+  assert.deepEqual(debugState(heavy), heavy);
 });
 
 test('gates the debug surfaces to enabled sessions on this machine', () => {

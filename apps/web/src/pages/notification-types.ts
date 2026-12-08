@@ -3,7 +3,7 @@ import type {
   ControlNotificationCommandConfiguration,
   ControlNotificationCommandInput
 } from '../control/wire.generated';
-import { arrayValue, integerValue, objectValue, stringValue } from '../control/client';
+import { arrayValue, integerValue, objectValue } from '../control/client';
 import { onBeforeUnmount, ref, watch } from 'vue';
 import type { ConfigurationStore } from '../app/store';
 
@@ -48,24 +48,7 @@ export const secretFields: SecretField[] = [
 ];
 
 export function notificationCatalog(value: unknown): NotificationCatalog {
-  const row = objectValue(value);
-  return {
-    revision: integerValue(row.revision),
-    maximumTasks: integerValue(row.maximumTasks),
-    tasks: arrayValue(row.tasks, (item) => {
-      const task = objectValue(item);
-      if (task.kind !== 'smtp' && task.kind !== 'webhook') throw new TypeError('notification_kind_invalid');
-      return {
-        id: stringValue(task.id),
-        revision: integerValue(task.revision),
-        name: stringValue(task.name),
-        remark: stringValue(task.remark),
-        kind: task.kind,
-        isEnabled: task.isEnabled === true,
-        configuration: objectValue(task.configuration) as unknown as ControlNotificationCommandConfiguration
-      };
-    })
-  };
+  return objectValue(value) as unknown as NotificationCatalog;
 }
 export function secretStates(value: unknown): SecretState[] {
   const row = objectValue(value);

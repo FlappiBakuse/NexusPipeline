@@ -82,16 +82,18 @@ export class HostSnapshots {
   }
 
   aligned(value: SnapshotRevisions | null): boolean {
-    return (
-      !!this.state.automation &&
-      (!value || this.state.automation.catalogRevision >= value.catalog) &&
-      !!this.state.settings &&
-      (!value || this.settingsRevision >= value.settings) &&
-      !!this.state.interface &&
-      (!value || this.state.interface.revision >= value.appearance) &&
-      !!this.state.status &&
-      (!value || this.statusMutation >= value.mutation)
-    );
+    return !Object.values(this.missing(value)).some(Boolean);
+  }
+
+  missing(target: SnapshotRevisions | null, exact = false): ReadPlan {
+    const behind = (current: number | undefined, expected: number | undefined): boolean =>
+      current === undefined || (expected !== undefined && (exact ? current !== expected : current < expected));
+    return {
+      automation: behind(this.state.automation?.catalogRevision, target?.catalog),
+      settings: behind(this.state.settings ? this.settingsRevision : undefined, target?.settings),
+      status: behind(this.state.status ? this.mutation : undefined, target?.mutation),
+      interface: behind(this.state.interface?.revision, target?.appearance)
+    };
   }
 
   observe(snapshot: EventSnapshot): { accepted: boolean; newStream: boolean } {
