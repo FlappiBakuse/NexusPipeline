@@ -42,8 +42,8 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
         var manager = ExecutionHookImages.Capture(managerPath, runtime: true, inputs: null);
         var directory = Path.GetDirectoryName(manager.Path)!;
         var files = manager.RuntimeFiles.Select(file => Path.GetFullPath(Path.Combine(directory, file.RelativePath))).Prepend(manager.Path);
-        var claims = PhysicalResourceAdmission.Merge(files.SelectMany(path => PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, true))
-            .Concat(PhysicalResourceAdmission.Read(directory, ResourceClaimMode.Reference, includeDescendants: false))
+        var claims = PathResourceClaims.Merge(files.SelectMany(path => PathResourceClaims.Read(path, ResourceClaimMode.Reference, true))
+            .Concat(PathResourceClaims.Read(directory, ResourceClaimMode.Reference, includeDescendants: false))
             .Concat(TargetResourceKeys.Android(normalized, ResourceClaimMode.Reference))
             .Append(new("runtime:payloads", ResourceClaimMode.Reference)));
         var admission = resources.TryAcquire(Guid.NewGuid(), claims).Lease ?? throw new IOException("execution_mumu_discovery_resources_unavailable");

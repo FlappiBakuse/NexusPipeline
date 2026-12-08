@@ -51,7 +51,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
             throw new ArgumentException("emulator_inventory_scope_invalid");
         var roots = selectedRoots.Select(PhysicalPathPolicy.NormalizeWithoutLinks).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (roots.Any(path => !Directory.Exists(path) || Path.GetDirectoryName(path) is null)) throw new IOException("emulator_inventory_root_invalid");
-        var claims = PhysicalResourceAdmission.Merge(roots.SelectMany(path => PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, false)));
+        var claims = PathResourceClaims.Merge(roots.SelectMany(path => PathResourceClaims.Read(path, ResourceClaimMode.Reference, false)));
         var resource = resources.TryAcquire(Guid.NewGuid(), claims).Lease ?? throw new IOException("emulator_inventory_resources_unavailable");
         var candidates = new HashSet<string>(installationCandidates ?? [], StringComparer.OrdinalIgnoreCase);
         return new(instance, lease, resource, roots, authorize, timeout, desktop, vendor, candidates, verifyFixture);

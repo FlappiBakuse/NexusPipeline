@@ -26,6 +26,14 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
         return Scan(PhysicalPathPolicy.NormalizeWithoutLinks(selectedRoot), cancellationToken, null);
     }
 
+    internal ArchivedFileTree CaptureArchive(string selectedRoot, RuntimePayloadStore blobs, CancellationToken cancellationToken)
+    {
+        RequireBudget(cancellationToken);
+        var root = PathGuard.Resolve(selectedRoot, selectedRoot);
+        var snapshot = Scan(root, cancellationToken, null, blobs);
+        return ArchivedFileTree.FromSnapshot(snapshot, PhysicalTreeIdentity.Capture(root, snapshot));
+    }
+
     internal FileTreeSnapshot CaptureProtected(string root, TreeReadLease.CaptureSources sources, CancellationToken cancellationToken)
     {
         RequireBudget(cancellationToken);
@@ -39,7 +47,8 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
             throw new ArgumentException("Invalid snapshot budget");
     }
 
-    private FileTreeSnapshot Scan(string root, CancellationToken cancellationToken, TreeReadLease.CaptureSources? sources)
+    private FileTreeSnapshot Scan(string root, CancellationToken cancellationToken, TreeReadLease.CaptureSources? sources,
+        RuntimePayloadStore? blobs = null)
     {
         FileAttributes attributes;
         try { attributes = File.GetAttributes(root); }
@@ -49,20 +58,21 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
         var result = new List<FileTreeEntry>();
         long total = 0;
         var shape = (attributes & FileAttributes.Directory) != 0 ? FileObjectKind.Directory : FileObjectKind.File;
-        ReadEntry(root, root, "", attributes, result, ref total, cancellationToken, sources);
+        ReadEntry(root, root, "", attributes, result, ref total, cancellationToken, sources, blobs);
         if (result.Select(entry => entry.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != result.Count)
             throw new IOException("snapshot_path_collision");
         return new(shape, Array.AsReadOnly(result.OrderBy(entry => Encoding.UTF8.GetBytes(entry.RelativePath), Utf8PathComparer.Instance).ToArray()));
     }
 
     private void ReadEntry(string root, string path, string relative, FileAttributes attributes,
-        List<FileTreeEntry> result, ref long total, CancellationToken cancellationToken, TreeReadLease.CaptureSources? sources)
+        List<FileTreeEntry> result, ref long total, CancellationToken cancellationToken,
+        TreeReadLease.CaptureSources? sources, RuntimePayloadStore? blobs)
     {
         if ((attributes & FileAttributes.Directory) == 0)
         {
             using var temporary = sources is null ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
             var source = temporary ?? sources!.OpenFile(path, relative);
-            result.Add(ReadFile(source, relative, ref total, cancellationToken, sources));
+            result.Add(ReadFile(source, relative, ref total, cancellationToken, sources, blobs));
             return;
         }
         sources?.HoldDirectory(path, relative);
@@ -72,24 +82,24 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (result.Count >= budget.MaximumEntries) throw new IOException("snapshot_entry_limit");
-            PhysicalPathPolicy.NormalizeWithoutLinks(child);
+            _ = PathGuard.Resolve(root, child);
             var childRelative = Path.GetRelativePath(root, child).Replace('\\', '/');
             ValidateRelativePath(childRelative);
-            ReadEntry(root, child, childRelative, File.GetAttributes(child), result, ref total, cancellationToken, sources);
+            ReadEntry(root, child, childRelative, File.GetAttributes(child), result, ref total, cancellationToken, sources, blobs);
         }
         if (Directory.GetLastWriteTimeUtc(path) != lastWrite) throw new IOException("snapshot_source_changed");
     }
 
     private FileTreeEntry ReadFile(FileStream source, string relative, ref long total, CancellationToken cancellationToken,
-        TreeReadLease.CaptureSources? sources)
+        TreeReadLease.CaptureSources? sources, RuntimePayloadStore? blobs)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var length = source.Length;
         total = checked(total + length);
         if (total > budget.MaximumTotalBytes) throw new IOException("snapshot_byte_limit");
-        if (sources?.Blobs is { } blobs)
+        if ((blobs ?? sources?.Blobs) is { } archive)
         {
-            var archived = blobs.CaptureFile(source, length, cancellationToken);
+            var archived = archive.CaptureFile(source, length, cancellationToken);
             return new(relative, FileObjectKind.File, length, archived.Sha256);
         }
 

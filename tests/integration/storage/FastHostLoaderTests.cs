@@ -227,7 +227,7 @@ public sealed class FastHostLoaderTests
         resource = script.AdapterResources.Single();
         var binding = definitions.Bindings.Single(item => item.Id == source.OtherBinding);
         File.WriteAllText(source.Configuration, """{"TaskEnabledList":{"mail":true},"TaskDefinitions":{"mail":"Mail"},"CompletionAction":"Exit"}""");
-        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(source.Instance, new())).Capture(source.Configuration, default).Snapshot;
+        var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(source.Configuration, new(source.Instance, new()), default).Snapshot;
         var store = new ProfileSnapshotService.Revisions(source.Instance, source.Database, new());
         var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
             AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);

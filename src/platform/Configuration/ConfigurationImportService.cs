@@ -70,9 +70,9 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, NexusSt
             requireSource?.Invoke();
             var resolved = Resolve(request, held, selectedSource); var targets = resolved.Targets;
             ConfigurationTargetPaths.Validate(instance, targets);
-            var physical = PhysicalResourceAdmission.Merge(targets.SelectMany(target =>
-                PhysicalResourceAdmission.Read(target.TargetPath, ResourceClaimMode.Reference, true)));
-            using var ownership = Acquire(request.OperationId, PhysicalResourceAdmission.Merge(physical.Concat(targets.Select(target =>
+            var physical = PathResourceClaims.Merge(targets.SelectMany(target =>
+                PathResourceClaims.Read(target.TargetPath, ResourceClaimMode.Reference, true)));
+            using var ownership = Acquire(request.OperationId, PathResourceClaims.Merge(physical.Concat(targets.Select(target =>
                 new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(target.Address), ResourceClaimMode.Mutation)))
                 .Concat(selectedSource is null ? [] : new[] { new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(new(request.BindingId, BindingConfigurationSource.ResourceId)), ResourceClaimMode.Mutation) })
                 .Append(new($"configuration:script:{resolved.ScriptId:D}", ResourceClaimMode.Reference))));

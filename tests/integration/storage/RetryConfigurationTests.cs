@@ -161,8 +161,7 @@ public sealed class RetryConfigurationTests
         try
         {
             File.WriteAllText(fixture.Source.Configuration, content);
-            tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(fixture.Source.Instance, new()))
-                .Capture(fixture.Source.Configuration, default).Snapshot;
+            tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(fixture.Source.Configuration, new(fixture.Source.Instance, new()), default).Snapshot;
         }
         finally { File.WriteAllBytes(fixture.Source.Configuration, original); }
         var binding = fixture.Source.Definitions.Read().Bindings.Single(item => item.Id == fixture.Source.OtherBinding);

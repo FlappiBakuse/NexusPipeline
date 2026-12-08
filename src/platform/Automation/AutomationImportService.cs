@@ -42,7 +42,9 @@ public sealed partial class AutomationImportService(RuntimeInstance instance, Co
         AutomationImportPreviewer.RequireSamePreview(preview, digest, previewDigest);
         cancellationToken.ThrowIfCancellationRequested();
         using var listings = SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, parsed.Definitions.Scripts);
-        foreach (var root in preview.Roots) tools.Held.Add(new PhysicalDirectoryLease(root.Path, root.Identity));
+        foreach (var root in preview.Roots)
+            if (!Directory.Exists(PathGuard.Resolve(root.Path, root.Path)) || PhysicalObjectIdentity.Read(root.Path) != root.Identity)
+                throw new IOException("automation_import_root_changed");
         var selected = selectedAttachmentFiles.ToDictionary(
             item => AutomationTemplateIdentity.AttachmentId(operationId, item.Key, parsed.IsScriptTemplate), item => item.Value);
         AutomationAttachmentFiles.Publish(instance, preview.Bundle.Attachments, selected, cancellationToken);

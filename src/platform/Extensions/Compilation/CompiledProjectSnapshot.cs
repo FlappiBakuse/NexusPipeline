@@ -154,7 +154,7 @@ internal sealed record CompiledProjectSnapshot(BlobReference Document, CompiledP
     internal static ArchivedFileTree ReadArchive(RuntimePayloadStore blobs, BlobReference reference)
     {
         var archive = ReadDocument<ArchivedFileTree>(blobs, reference);
-        RuntimeTreeTransfer.ValidateArchive(archive); return archive;
+        ArchivedFileTree.Validate(archive); return archive;
     }
 
     private static T ReadDocument<T>(RuntimePayloadStore blobs, BlobReference reference)

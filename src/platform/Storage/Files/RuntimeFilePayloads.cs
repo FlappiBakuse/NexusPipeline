@@ -12,21 +12,13 @@ internal sealed class RuntimeFilePayloads(string directory, string extension)
     {
         if (!reference.HasValidDigest() || reference != BlobReference.Content(reference.Sha256, reference.SizeBytes) ||
             reference.SizeBytes is < 0 or > 1_073_741_824) throw new IOException("runtime_file_payload_reference_invalid");
-        return PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(directory, reference.Sha256 + extension));
+        return PathGuard.Resolve(directory, reference.Sha256 + extension);
     }
 
     internal static FileStream OpenSource(string path)
     {
-        path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
-        if (!OperatingSystem.IsWindows())
-            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-        var input = PhysicalObjectIdentity.OpenContentRead(path);
-        try
-        {
-            _ = PhysicalObjectIdentity.ReadSingleLinkLength(input.SafeFileHandle);
-            return input;
-        }
-        catch { input.Dispose(); throw; }
+        path = PathGuard.Resolve(Path.GetDirectoryName(path)!, path);
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
     }
 
     internal FileStream? TryOpen(BlobReference reference, bool verifyDigest)
@@ -50,9 +42,8 @@ internal sealed class RuntimeFilePayloads(string directory, string extension)
         cancellation.ThrowIfCancellationRequested();
         if (length is < 0 or > 1_073_741_824 || expected is not null && expected.SizeBytes != length)
             throw new IOException("runtime_file_payload_size_invalid");
-        Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(directory));
-        using var parent = OperatingSystem.IsWindows() ? StableDirectoryLease.Acquire(directory) : null;
-        var staging = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+        Directory.CreateDirectory(PathGuard.Resolve(directory, directory));
+        var staging = PathGuard.Resolve(directory, Guid.NewGuid().ToString("N") + ".tmp");
         var created = false;
         try
         {
@@ -66,14 +57,14 @@ internal sealed class RuntimeFilePayloads(string directory, string extension)
             if (expected is not null && expected != reference) throw new IOException("runtime_file_payload_source_changed");
             var destination = PathFor(reference);
             cancellation.ThrowIfCancellationRequested();
-            try { File.Move(staging, destination); created = false; }
+            try { File.Move(PathGuard.Resolve(directory, staging), destination); created = false; }
             catch (IOException) when (File.Exists(destination))
             {
                 using var existing = TryOpen(reference, true) ?? throw new IOException("runtime_file_payload_missing");
             }
             return reference;
         }
-        finally { if (created) File.Delete(staging); }
+        finally { if (created) File.Delete(PathGuard.Resolve(directory, staging)); }
     }
 
     internal static string Copy(Stream source, Stream output, long length, CancellationToken cancellation)

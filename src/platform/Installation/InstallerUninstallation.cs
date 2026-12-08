@@ -105,9 +105,12 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
 
         void DeleteOwned(string path, InstallerFile file)
         {
-            if (File.Exists(path))
-                PhysicalObjectDeletion.DeleteVerified(new(path, intent.ManagerIdentity, file.Identity,
-                    NexusPipeline.Core.Configuration.FileObjectKind.File, file.SizeBytes, file.Sha256));
+            path = PathGuard.Resolve(paths.ManagerRoot, path);
+            if (!File.Exists(path)) return;
+            if (PhysicalObjectIdentity.Read(paths.ManagerRoot) != intent.ManagerIdentity)
+                throw InstallationIdentityCodec.Invalid();
+            RequireFile(path, file);
+            File.Delete(path);
         }
     }
 

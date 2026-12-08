@@ -112,7 +112,7 @@ public sealed partial class ConfigurationSwapTests
         void CopyBackup(string destination) => backups.StageOriginal(plan.JournalId, plan.TargetPath, destination);
 
         fixture.Swap.PrepareRestoration(prepared, fixture.Stopped, CopyBackup);
-        var restarted = new ScriptConfigSwapService(fixture.Scanner, fixture.Archive);
+        var restarted = new ScriptConfigSwapService(fixture.Scanner, fixture.Blobs);
         restarted.PrepareRestoration(prepared, fixture.Stopped, CopyBackup);
         restarted.RetireCandidate(prepared, fixture.Stopped);
         restarted.RestoreOriginal(prepared, fixture.Stopped);
@@ -148,11 +148,10 @@ public sealed partial class ConfigurationSwapTests
         Prepare(input, candidate, [255, 1, 0]);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
         var blobs = new RuntimePayloadStore(instance, contracts);
-        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
-            target, PhysicalObjectIdentity.Read(parent), archive.Capture(target, CancellationToken.None), archive.Capture(input, CancellationToken.None));
+            target, PhysicalObjectIdentity.Read(parent), scanner.CaptureArchive(target, blobs, CancellationToken.None), scanner.CaptureArchive(input, blobs, CancellationToken.None));
         return new(root, instance.RuntimeRoot, plan, new(instance.InstanceId, plan.JournalId, true, WriterState.Stopped),
-            scanner, archive, new(scanner, archive), new(instance, blobs));
+            scanner, blobs, new(scanner, blobs), new(instance, blobs));
     }
 
     private static void Prepare(string path, string shape, byte[] bytes)
@@ -164,7 +163,7 @@ public sealed partial class ConfigurationSwapTests
     }
 
     private sealed record Fixture(string Root, string RuntimeRoot, FrozenConfigurationExchange Plan, ConfigurationWriterObservation Stopped,
-        FileTreeScanner Scanner, RuntimeTreeTransfer Archive, ScriptConfigSwapService Swap, ConfigurationPlanCodec Plans)
+        FileTreeScanner Scanner, RuntimePayloadStore Blobs, ScriptConfigSwapService Swap, ConfigurationPlanCodec Plans)
     {
         internal BlobReference PersistPlan()
         {

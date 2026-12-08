@@ -158,7 +158,7 @@ internal sealed class ConfigurationRunFixture : IDisposable
 
     internal NexusPipeline.Platform.Serialization.Protocol.RunAttemptPlan Parent(PreparedConfigurationRun prepared) => prepared.Use(resources =>
     {
-        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Source.Blobs);
+        var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
         var parent = AttemptPlanSeed.Create(Source, Execution) with { OperationId = Owner.ToString("D") };
         return parent with
         {
@@ -166,7 +166,7 @@ internal sealed class ConfigurationRunFixture : IDisposable
                 { StepId = StepId, Plan = new() { RelativePath = item.Reference.RelativePath, SizeBytes = item.Reference.SizeBytes, Sha256 = item.Reference.Sha256 } }).ToArray(),
             InitialLogs = Source.Plan.Steps[0].LogTargets.Select(log => log.ScopePath).Select(path =>
             {
-                var before = archive.Capture(path, default);
+                var before = archiveScanner.CaptureArchive(path, Source.Blobs, default);
                 return new NexusPipeline.Platform.Serialization.Protocol.RunAttemptPlanInitialLogsItem
                 {
                     Path = path, ParentIdentity = Wire(PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!)), Before = new()

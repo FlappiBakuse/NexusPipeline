@@ -102,7 +102,7 @@ public sealed class ConfigurationImportTests
         var before = fixture.Fingerprint();
         using var held = reason == "logical" ? fixture.Resources.TryAcquire(Guid.NewGuid(),
             [new("automation:definitions", ResourceClaimMode.Mutation)]).Lease : reason == "physical" ?
-            fixture.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(fixture.First, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease : null;
+            fixture.Resources.TryAcquire(Guid.NewGuid(), PathResourceClaims.Read(fixture.First, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease : null;
         if (reason is "logical" or "physical") Assert.NotNull(held);
         var cancellation = reason == "cancelled" ? new CancellationToken(true) : default;
         if (reason == "cancelled") Assert.Throws<OperationCanceledException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow, cancellation, false, null, null));

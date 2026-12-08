@@ -84,15 +84,9 @@ internal static class ProviderPackageReader
 
     internal static FileStream OpenRead(string path, List<IDisposable> held)
     {
-        using var parent = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!, null);
-        var handle = parent.OpenFile(Path.GetFileName(path), write: false);
-        FileStream input;
-        try { input = new FileStream(handle, FileAccess.Read); }
-        catch { handle.Dispose(); throw; }
+        var input = File.OpenRead(PathGuard.Resolve(Path.GetDirectoryName(path)!, path));
         held.Add(input);
-        PhysicalObjectIdentity.RequireSingleLink(path);
-        if (PhysicalObjectIdentity.Read(input.SafeFileHandle) != PhysicalObjectIdentity.Read(path))
-            throw new IOException("execution_provider_package_identity_changed");
+        PhysicalObjectIdentity.RequireSingleLink(input.SafeFileHandle);
         return input;
     }
 

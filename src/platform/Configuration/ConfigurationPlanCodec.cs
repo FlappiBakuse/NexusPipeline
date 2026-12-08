@@ -176,8 +176,8 @@ public sealed class ConfigurationPlanCodec(RuntimeInstance instance, RuntimePayl
         var root = Path.GetPathRoot(target)!;
         if (target == root || target != plan.TargetPath || IsWithin(instance.RuntimeRoot, target) || IsWithin(target, instance.RuntimeRoot))
             throw new IOException("configuration_plan_target_invalid");
-        RuntimeTreeTransfer.ValidateArchive(plan.Before);
-        RuntimeTreeTransfer.ValidateArchive(plan.Candidate);
+        ArchivedFileTree.Validate(plan.Before);
+        ArchivedFileTree.Validate(plan.Candidate);
         if (plan.RunState is not null)
         {
             state ??= new RunStateCodec(instance, blobs).ReadStructure(plan.RunState);

@@ -53,8 +53,7 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDat
         var binding = bound ?? ConfigurationRunBinding.Read(instance, database, contracts, session, null);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new RuntimeTreeTransfer(scanner, blobs);
-        var swap = new ScriptConfigSwapService(scanner, archive);
+        var swap = new ScriptConfigSwapService(scanner, blobs);
         var revisions = new ProfileSnapshotService.Revisions(instance, database, contracts);
         var result = ImmutableArray.CreateBuilder<RunProgressItem>();
         foreach (var resource in session.Resources)
@@ -83,7 +82,7 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDat
                     throw new IOException("configuration_run_output_not_sealed");
                 var raw = workspace.Plan.Candidate;
                 using var backup = sealedOutput ? null : swap.HoldWritableWorkspace(workspace, false);
-                using var scene = sealedOutput ? null : archive.CaptureProtected(frozen.Plan.TargetPath, frozen.Plan.ParentIdentity, default, out raw);
+                using var scene = sealedOutput ? null : TreeReadLease.CaptureArchive(frozen.Plan.TargetPath, frozen.Plan.ParentIdentity, scanner, blobs, default, out raw);
                 ConfigurationOutputEvidence.Require(workspace, raw);
                 var normalized = new ConfigurationContentValidation(blobs).RequireTransformed(resource.OperationId, resource.Address,
                     frozen.State.Source.Revision, frozen.Plan.EditPolicy!, raw.Snapshot,

@@ -48,14 +48,12 @@ public static class ExecutionPlanResources
             foreach (var target in step.ConfigurationTargets) Add(target, ResourceClaimMode.Mutation);
             foreach (var log in step.LogTargets) Add(ExecutionLogSelectors.ClaimPath(plan, log.ScopePath), ResourceClaimMode.Mutation);
         }
-        using var directories = OperatingSystem.IsWindows()
-            ? DirectoryAttributeScope.HoldDirectories(paths.Keys.Select(path => Path.GetDirectoryName(path)!)) : null;
         var packageRoots = plan.Steps.Where(step => step.Provider is not null).Select(step => step.Provider!.PackageRoot)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var claims = new SortedDictionary<string, ResourceClaimMode>(StringComparer.Ordinal);
         foreach (var path in paths)
         {
-            foreach (var claim in PhysicalResourceAdmission.Read(path.Key, path.Value, includeDescendants: path.Value == ResourceClaimMode.Mutation || packageRoots.Contains(path.Key)))
+            foreach (var claim in PathResourceClaims.Read(path.Key, path.Value, includeDescendants: path.Value == ResourceClaimMode.Mutation || packageRoots.Contains(path.Key)))
             {
                 if (!claims.ContainsKey(claim.ResourceKey) || claim.Mode == ResourceClaimMode.Mutation) claims[claim.ResourceKey] = claim.Mode;
                 if (claims.Count > 4096) throw new IOException("execution_resource_claim_limit");
@@ -106,15 +104,15 @@ public static class ExecutionPlanResources
         foreach (var claim in plan.PhysicalClaims)
         {
             if (claim is null || claim.ResourceKey.Length > 512 ||
-                !(claim.ResourceKey.StartsWith("filesystem:entry:", StringComparison.Ordinal) ||
-                    claim.ResourceKey.StartsWith("filesystem:object:", StringComparison.Ordinal)) ||
+                (!claim.ResourceKey.StartsWith(PathResourceClaims.Prefix, StringComparison.Ordinal) ||
+                    claim.ResourceKey.Length != PathResourceClaims.Prefix.Length + 64) ||
                 claim.ResourceKey.Any(char.IsControl) || StringComparer.Ordinal.Compare(prior, claim.ResourceKey) >= 0 ||
                 claim.Mode is not ("reference" or "mutation")) throw new IOException("execution_physical_claims_invalid");
             prior = claim.ResourceKey;
             claims.Add(new(claim.ResourceKey, claim.Mode == "reference" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation));
         }
         if (plan.PhysicalClaims.Count is < 1 or > 4096) throw new IOException("execution_physical_claims_invalid");
-        var result = PhysicalResourceAdmission.Merge(claims);
+        var result = PathResourceClaims.Merge(claims);
         if (result.Length > 4096) throw new IOException("execution_resource_claim_limit");
         return result;
     }

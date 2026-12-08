@@ -17,18 +17,9 @@ internal static class ConfigurationFileTree
         if (OwnedDirectoryTree.Attributes(root) is not { } attributes) return [];
         var files = new List<ConfigurationFileFact>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var handles = new List<IDisposable>();
         long total = 0;
-        try
-        {
-            if (OperatingSystem.IsWindows()) handles.Add(StableDirectoryLease.Acquire(Path.GetDirectoryName(root)!));
-            Visit(root, "", attributes, copyTo);
-            return files.OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToArray();
-        }
-        finally
-        {
-            for (var index = handles.Count - 1; index >= 0; index--) handles[index].Dispose();
-        }
+        Visit(root, "", attributes, copyTo);
+        return files.OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToArray();
 
         void Visit(string path, string relative, FileAttributes flags, string? destination)
         {
@@ -56,7 +47,6 @@ internal static class ConfigurationFileTree
                 return;
             }
 
-            if (OperatingSystem.IsWindows()) handles.Add(StableDirectoryLease.OpenEntry(path, out _));
             var lastWriteDirectory = Directory.GetLastWriteTimeUtc(path);
             if (destination is not null) Directory.CreateDirectory(destination);
             files.Add(new(relative, FileObjectKind.Directory, 0, 0));
@@ -65,7 +55,9 @@ internal static class ConfigurationFileTree
                 var name = Path.GetFileName(child);
                 var key = relative.Length == 0 ? name : relative + "/" + name;
                 PhysicalPathPolicy.ValidateRelativePath(key);
-                Visit(child, key, File.GetAttributes(child), destination is null ? null : Path.Combine(destination, name));
+                var source = PathGuard.Resolve(root, child);
+                Visit(source, key, File.GetAttributes(source),
+                    destination is null ? null : PathGuard.Resolve(copyTo!, Path.Combine(destination, name)));
             }
             if (lastWriteDirectory != Directory.GetLastWriteTimeUtc(path)) throw new IOException("configuration_directory_changed");
             if (destination is not null) Directory.SetLastWriteTimeUtc(destination, lastWriteDirectory);

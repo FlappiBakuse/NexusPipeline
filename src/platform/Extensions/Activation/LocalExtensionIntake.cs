@@ -188,7 +188,6 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
     {
         var parent = PhysicalObjectIdentity.Read(roots.ExtensionPayloadRoot);
         var identity = PhysicalObjectIdentity.Read(path);
-        using var owned = InstalledDirectoryMoveHandle.Acquire(path, identity);
         var before = ExtensionInstalledRows.ReadIds(database, installedOnly: true).ToHashSet(StringComparer.Ordinal);
         using (TreeReadLease.Capture(path, parent, new(SnapshotBudget.Default), stopping, "extension.local.bundle", out _, null))
         {
@@ -207,7 +206,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
             };
             await installBundle(path, channel).ConfigureAwait(false);
         }
-        MoveProcessed(path, parent, identity, FileObjectKind.Directory, owned.Handle);
+        MoveProcessed(path, parent, identity, FileObjectKind.Directory);
         foreach (var id in ExtensionInstalledRows.ReadIds(database, installedOnly: true).Where(id => !before.Contains(id)))
         {
             var record = Original(id);
@@ -360,30 +359,32 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
             var sourceParent = PhysicalObjectIdentity.Read(roots.ExtensionPayloadRoot);
             if (input.Tree is { } tree)
             {
-                using var root = InstalledDirectoryMoveHandle.Acquire(input.Path, input.ObjectIdentity);
                 using (TreeReadLease.Acquire(input.Path, sourceParent, tree)) { }
-                MoveProcessed(input.Path, sourceParent, input.ObjectIdentity, FileObjectKind.Directory, root.Handle);
+                MoveProcessed(input.Path, sourceParent, input.ObjectIdentity, FileObjectKind.Directory);
             }
             else
             {
-                using var parent = PhysicalDirectoryHandle.Open(roots.ExtensionPayloadRoot, sourceParent);
-                using var file = parent.OpenOwnedFile(Path.GetFileName(input.Path));
-                using var content = new FileStream(file, FileAccess.Read);
-                if (input.ObjectIdentity != PhysicalObjectIdentity.Read(file) || content.Length != input.Entry.ArtifactBytes ||
+                using var content = new FileStream(PathGuard.Resolve(roots.ExtensionPayloadRoot, input.Path),
+                    FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (input.ObjectIdentity != PhysicalObjectIdentity.Read(content.SafeFileHandle) || content.Length != input.Entry.ArtifactBytes ||
                     Convert.ToHexStringLower(SHA256.HashData(content)) != input.Entry.ArtifactSha256) return;
-                MoveProcessed(input.Path, sourceParent, input.ObjectIdentity, FileObjectKind.File, file);
+                MoveProcessed(input.Path, sourceParent, input.ObjectIdentity, FileObjectKind.File);
             }
         }
         catch (Exception error) when (InvalidInput(error)) { }
     }
 
-    private void MoveProcessed(string path, PhysicalObjectIdentity parent, PhysicalObjectIdentity identity,
-        FileObjectKind kind, Microsoft.Win32.SafeHandles.SafeFileHandle owned)
+    private void MoveProcessed(string path, PhysicalObjectIdentity parent, PhysicalObjectIdentity identity, FileObjectKind kind)
     {
-        var processed = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(roots.ExtensionPayloadRoot, ".processed"));
+        var root = roots.ExtensionPayloadRoot;
+        path = PathGuard.Resolve(root, path);
+        if (PhysicalObjectIdentity.Read(root) != parent || PhysicalObjectIdentity.Read(path) != identity)
+            throw new IOException("extension_local_input_changed");
+        var processed = PathGuard.Resolve(root, ".processed");
         Directory.CreateDirectory(processed);
-        var destination = Path.Combine(processed, $"{Guid.NewGuid():N}-{Path.GetFileName(path)}");
-        PhysicalObjectMove.MoveVerified(new(path, parent, identity, destination, PhysicalObjectIdentity.Read(processed), kind), owned);
+        var destination = PathGuard.Resolve(processed, $"{Guid.NewGuid():N}-{Path.GetFileName(path)}");
+        if (kind == FileObjectKind.Directory) Directory.Move(path, destination);
+        else File.Move(path, destination);
     }
 
     private static LocalExtensionInput? FindArchive(LocalExtensionInput input, ExtensionCatalogEntry entry,

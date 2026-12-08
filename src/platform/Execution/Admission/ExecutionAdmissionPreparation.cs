@@ -76,10 +76,11 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
     {
         var wire = total.Plan.ReadWire(); var attemptId = (retry?.Frozen.NextAttemptId ?? Guid.NewGuid()).ToString("D");
         var journalId = retry?.Frozen.NextJournalId ?? Guid.NewGuid();
-        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(instance, contracts));
+        var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
+        var archiveBlobs = new RuntimePayloadStore(instance, contracts);
         var logs = wire.Steps.SelectMany(step => step.LogTargets).Select(log => log.ScopePath).Distinct(StringComparer.OrdinalIgnoreCase).Select(path =>
         {
-            var before = archive.Capture(path, default);
+            var before = archiveScanner.CaptureArchive(path, archiveBlobs, default);
             var claimPath = before.Snapshot.Shape == FileObjectKind.Missing ? ExecutionLogSelectors.ClaimPath(wire, path) : path;
             var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(claimPath)!);
             var guard = TreeReadLease.Acquire(claimPath, parent, before); guards.Add(guard); held.Add(guard);

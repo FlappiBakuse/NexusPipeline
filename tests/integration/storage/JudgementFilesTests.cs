@@ -12,16 +12,15 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class JudgementFilesTests
 {
-    [Fact(DisplayName = "An Opened Directory Capability Rejects A Real Junction Introduced Before Its Next Relative Open")]
+    [Fact(DisplayName = "Path Guard Rejects A Junction Below The Selected Root")]
     public void RejectsIntroducedJunctions()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "judgement-file-kernel-" + Guid.NewGuid().ToString("N"));
         var selected = Path.Combine(root, "selected"); var outside = Path.Combine(root, "outside");
         Directory.CreateDirectory(Path.Combine(selected, "local")); Directory.CreateDirectory(outside);
-        using var scope = PhysicalDirectoryHandle.Open(selected, null);
-        using var local = scope.AcquireDirectory("local");
+        Assert.Equal(Path.Combine(selected, "local"), PathGuard.Resolve(selected, "local"));
         ControlledJunction.Create(Path.Combine(selected, "linked"), outside);
-        Assert.Throws<IOException>(() => scope.AcquireDirectory("linked"));
+        Assert.Throws<IOException>(() => PathGuard.Resolve(selected, "linked"));
     }
 
     [Fact(DisplayName = "Actual Javascript File Functions Read Declared Scopes Write Script Files And Keep Configuration Bytes Read Only")]

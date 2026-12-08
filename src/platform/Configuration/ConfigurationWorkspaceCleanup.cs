@@ -120,15 +120,16 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Nexu
         if (participants.GetArrayLength() == 0) return true;
         var workspacePath = participants[0].GetProperty("identity").GetProperty("workPath").GetString()
             ?? throw new IOException("configuration_cleanup_workspace_unbound");
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(workspacePath);
+        var path = PathGuard.Resolve(workspacePath, workspacePath);
         if (!Directory.Exists(path)) return true;
         var binding = ConfigurationJournalBinding.ReadForRestoration(instance, document, contracts, database, null, false);
         var prepared = binding.Prepared ?? throw new IOException("configuration_cleanup_workspace_unbound");
         if (path != prepared.WorkPath) throw new IOException("configuration_cleanup_workspace_unbound");
-        using var root = resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(path, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease;
+        using var root = resources.TryAcquire(Guid.NewGuid(), PathResourceClaims.Read(path, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease;
         if (root is null) return false;
         if (!Eligible(null, journalId).Contains(journalId) ||
-            PhysicalObjectIdentity.Read(path) != prepared.WorkIdentity)
+            PhysicalObjectIdentity.Read(path) != prepared.WorkIdentity ||
+            PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!) != prepared.Plan.ParentIdentity)
             throw new IOException("configuration_cleanup_workspace_unbound");
         StepWritersEvidence.RequireConfigurationStopped(instance, database, contracts, journalId, null);
         var stopped = new OperationWriterStore(database).ObserveForCurrentExecutor(journalId, null);
@@ -137,13 +138,17 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Nexu
         var planned = HasReceipt(instance, binding);
         var deletes = Inventory(prepared, planned);
         PublishReceipt(instance, binding);
-        foreach (var deletion in deletes) PhysicalObjectDeletion.DeleteVerified(deletion);
-        PhysicalObjectDeletion.DeleteVerified(new(path, prepared.Plan.ParentIdentity, prepared.WorkIdentity,
-            FileObjectKind.Directory, 0, null));
+        foreach (var (entry, kind) in deletes)
+        {
+            var target = PathGuard.Resolve(path, entry);
+            if (kind == FileObjectKind.Directory) Directory.Delete(target);
+            else File.Delete(target);
+        }
+        Directory.Delete(PathGuard.Resolve(path, path));
         return true;
     }
 
-    private IReadOnlyList<FileObjectDeletion> Inventory(PreparedConfigurationExchange prepared, bool planned)
+    private IReadOnlyList<(string Path, FileObjectKind Kind)> Inventory(PreparedConfigurationExchange prepared, bool planned)
     {
         var path = prepared.WorkPath;
         var members = Directory.GetFileSystemEntries(path);
@@ -159,14 +164,8 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Nexu
             actual.Entries.Any(entry => !known.TryGetValue(entry.RelativePath, out var exact) || entry != exact) ||
             PhysicalTreeIdentity.Capture(candidate, actual).Any(item => !identities.TryGetValue(item.RelativePath, out var exact) || item.Identity != exact))
             throw new IOException("configuration_cleanup_candidate_unverified");
-        return actual.Entries.OrderByDescending(item => item.RelativePath.Length).Select(item =>
-        {
-            var relative = item.RelativePath;
-            var slash = relative.LastIndexOf('/');
-            var parentIdentity = relative.Length == 0 ? prepared.WorkIdentity : identities[slash < 0 ? "" : relative[..slash]];
-            var target = relative.Length == 0 ? candidate : Path.Combine(candidate, relative.Replace('/', Path.DirectorySeparatorChar));
-            return new FileObjectDeletion(target, parentIdentity, identities[relative], item.Kind, item.SizeBytes, item.Sha256);
-        }).ToArray();
+        return actual.Entries.OrderByDescending(item => item.RelativePath.Length)
+            .Select(item => (PathGuard.Resolve(candidate, item.RelativePath.Length == 0 ? "." : item.RelativePath), item.Kind)).ToArray();
     }
 
     private IReadOnlyList<Guid> Eligible(Guid? after, Guid? exact)

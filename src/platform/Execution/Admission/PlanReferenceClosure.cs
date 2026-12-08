@@ -65,7 +65,7 @@ internal sealed class PlanReferenceClosure(RuntimeInstance instance, ContractRea
         {
             var objects = Array.AsReadOnly(log.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
             var tree = FileTreeProtocol.FromWire(log.Before, objects);
-            RuntimeTreeTransfer.ValidateArchive(tree);
+            ArchivedFileTree.Validate(tree);
             contents.AddRange(tree.Contents);
         }
         var hasState = new OperationStateStore(instance, contracts).Exists(registered.JournalId);

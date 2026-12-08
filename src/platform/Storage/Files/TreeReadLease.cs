@@ -46,6 +46,18 @@ internal sealed class TreeReadLease : IDisposable
 
     internal sealed record CapturedTree(FileTreeSnapshot Snapshot, IReadOnlyList<PhysicalTreeObject> Objects);
 
+    internal static TreeReadLease CaptureArchive(string target, PhysicalObjectIdentity parentIdentity,
+        FileTreeScanner scanner, RuntimePayloadStore blobs, CancellationToken cancellation, out ArchivedFileTree archive)
+    {
+        var read = Capture(target, parentIdentity, scanner, cancellation, "configuration.capture.hash", out var captured, blobs);
+        try
+        {
+            archive = ArchivedFileTree.FromSnapshot(captured.Snapshot, captured.Objects);
+            return read;
+        }
+        catch { read.Dispose(); throw; }
+    }
+
     internal sealed class CaptureSources(List<IDisposable> held, string hashMeasurement, RuntimePayloadStore? blobs)
     {
         internal string HashMeasurement { get; } = hashMeasurement;
@@ -63,7 +75,7 @@ internal sealed class TreeReadLease : IDisposable
             var source = PhysicalObjectIdentity.OpenContentRead(path);
             held.Add(source);
             Identities.Add(relative, PhysicalObjectIdentity.Read(source.SafeFileHandle));
-            _ = PhysicalObjectIdentity.ReadSingleLinkLength(source.SafeFileHandle);
+            PhysicalObjectIdentity.RequireSingleLink(source.SafeFileHandle);
             return source;
         }
     }
@@ -73,7 +85,7 @@ internal sealed class TreeReadLease : IDisposable
 
     internal static TreeReadLease AcquireMetadata(string target, PhysicalObjectIdentity parentIdentity, ArchivedFileTree before)
     {
-        RuntimeTreeTransfer.ValidateArchive(before);
+        ArchivedFileTree.Validate(before);
         return AcquireSnapshot(target, parentIdentity, before.Snapshot, before.OriginalObjects, application: false, verifyContents: false);
     }
 
@@ -86,7 +98,7 @@ internal sealed class TreeReadLease : IDisposable
 
     private static TreeReadLease AcquireCore(string target, PhysicalObjectIdentity parentIdentity, ArchivedFileTree before, bool application)
     {
-        RuntimeTreeTransfer.ValidateArchive(before);
+        ArchivedFileTree.Validate(before);
         if (application) ApplicationTree.Validate(before.Snapshot, complete: false);
         return AcquireSnapshot(target, parentIdentity, before.Snapshot, before.OriginalObjects, application, true);
     }
@@ -169,8 +181,10 @@ internal sealed class TreeReadLease : IDisposable
     private bool MatchesEntry(string path, FileTreeEntry expected, PhysicalObjectIdentity identity)
     {
         using var handle = PhysicalObjectIdentity.OpenRead(path, FileShare.ReadWrite | FileShare.Delete);
-        return PhysicalObjectIdentity.Read(handle) == identity && (expected.Kind != FileObjectKind.File ||
-            (_requireSingleLinks ? PhysicalObjectIdentity.ReadSingleLinkLength(handle) : new FileInfo(path).Length) == expected.SizeBytes);
+        if (PhysicalObjectIdentity.Read(handle) != identity) return false;
+        if (expected.Kind != FileObjectKind.File) return true;
+        if (_requireSingleLinks) PhysicalObjectIdentity.RequireSingleLink(handle);
+        return new FileInfo(path).Length == expected.SizeBytes;
     }
 
     public void Dispose()

@@ -92,7 +92,7 @@ internal sealed class SelectedProjectSource : IDisposable
         _path = PhysicalPathPolicy.NormalizeWithoutLinks(_root.Path);
         if (!Directory.Exists(_path)) throw Changed();
         _identity = PhysicalObjectIdentity.Read(_path);
-        var claims = PhysicalResourceAdmission.Read(_path, ResourceClaimMode.Reference, includeDescendants: false)
+        var claims = PathResourceClaims.Read(_path, ResourceClaimMode.Reference, includeDescendants: false)
             .Concat([new ResourceClaim("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new("extension:" + extensionId, ResourceClaimMode.Reference)]);
         _resources = ProjectReadLease.Acquire(resources, claims, actualRoot);
@@ -238,7 +238,7 @@ internal sealed class SelectedProjectSource : IDisposable
         var path = Resolve(relative); var scanner = new FileTreeScanner(SnapshotBudget.Default);
         var before = scanner.CaptureArchive(path, cancellation);
         if (before.Shape == FileObjectKind.Missing || _archives.Values.Sum(item => item.Archive.Snapshot.Entries.Sum(entry => entry.SizeBytes)) + before.Entries.Sum(item => item.SizeBytes) > 1_073_741_824) throw Limit();
-        var claims = PhysicalResourceAdmission.ReadTree(path, before); var held = new List<IDisposable>();
+        var claims = PathResourceClaims.ReadTree(path, before); var held = new List<IDisposable>();
         try
         {
             foreach (var batch in claims.Chunk(4096))
@@ -248,16 +248,16 @@ internal sealed class SelectedProjectSource : IDisposable
             TreeReadLease tree;
             if (persist)
             {
-                tree = new RuntimeTreeTransfer(scanner, _blobs).CaptureProtected(path, parent, cancellation, out archive);
+                tree = TreeReadLease.CaptureArchive(path, parent, scanner, _blobs, cancellation, out archive);
             }
             else
             {
-                archive = new RuntimeTreeTransfer(scanner, _blobs).Inspect(path, cancellation);
+                archive = ArchivedFileTree.FromSnapshot(before, PhysicalTreeIdentity.Capture(path, before));
                 tree = TreeReadLease.Acquire(path, parent, archive);
             }
             held.Add(tree);
             if (archive.Snapshot.Shape != before.Shape || !archive.Snapshot.Entries.SequenceEqual(before.Entries) ||
-                !PhysicalResourceAdmission.ReadTree(path, archive.Snapshot).SequenceEqual(claims)) throw Changed();
+                !PathResourceClaims.ReadTree(path, archive.Snapshot).SequenceEqual(claims)) throw Changed();
             if (persist)
                 foreach (var content in archive.Contents) { cancellation.ThrowIfCancellationRequested(); held.Add(_blobs.OpenVerified(content)); }
             var result = new SourceResourceArchive(relative, archive);
@@ -364,7 +364,7 @@ internal sealed class SelectedProjectSource : IDisposable
     private static void Validate(string relative, bool root)
     { ArgumentNullException.ThrowIfNull(relative); if (!(root && relative.Length == 0)) PhysicalPathPolicy.ValidateRelativePath(relative); }
     private ProjectReadLease HoldPhysical(string path) =>
-        ProjectReadLease.Acquire(_manager, PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, includeDescendants: false), _actualRoot);
+        ProjectReadLease.Acquire(_manager, PathResourceClaims.Read(path, ResourceClaimMode.Reference, includeDescendants: false), _actualRoot);
     private static string DefinitionsDigest(AutomationBinding? binding, AutomationScript script, AutomationRoot root) =>
         Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new { binding, script, root }, null)));
     private static IOException Changed() => new("project_source_changed");
@@ -392,7 +392,7 @@ internal sealed class ProjectReadLease : IDisposable
 
     internal static ProjectReadLease Acquire(ResourceLeaseManager resources, IEnumerable<ResourceClaim> claims, ResourceOperationLease? parent)
     {
-        var requested = PhysicalResourceAdmission.Merge(claims).ToArray();
+        var requested = PathResourceClaims.Merge(claims).ToArray();
         if (requested.Length is < 1 or > 4096 || requested.Any(item => item.Mode != ResourceClaimMode.Reference))
             throw new ArgumentException("project_read_claims_invalid");
         ResourceOperationBorrow? borrowed = null; ResourceOperationLease? additional = null;

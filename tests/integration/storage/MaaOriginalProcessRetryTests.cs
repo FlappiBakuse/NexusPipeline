@@ -94,7 +94,7 @@ public sealed class MaaOriginalProcessRetryTests
             for (var index = 0; index < paths.Length; index++)
             {
                 var resource = script.AdapterResources[index];
-                var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(Path.Combine(directory, paths[index]), default).Snapshot;
+                var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(Path.Combine(directory, paths[index]), blobs, default).Snapshot;
                 var revision = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                     AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
                 revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), subject, revision), revision, DateTimeOffset.UtcNow);

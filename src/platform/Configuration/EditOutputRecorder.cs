@@ -85,8 +85,8 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         if (!recovering) new ActiveRunBackups(instance, lease).RequireStoppedScene(journalId, prepared.Plan.TargetPath);
         var observed = new ConfigurationWriterObservation(instance.InstanceId, journalId, true, WriterState.Stopped);
         var scanner = new FileTreeScanner(SnapshotBudget.Default); var blobs = new RuntimePayloadStore(instance, contracts);
-        var archive = new RuntimeTreeTransfer(scanner, blobs); var swap = new ScriptConfigSwapService(scanner, archive);
-        using var scene = HoldOutput(prepared, observed, swap, archive, recovering, matchesStoppedScene, out var output);
+        var swap = new ScriptConfigSwapService(scanner, blobs);
+        using var scene = HoldOutput(prepared, observed, swap, scanner, blobs, recovering, matchesStoppedScene, out var output);
         if (scene is null) return null;
         observer?.Reached(ConfigurationOutputBoundary.ContentArchived, journalId);
         var codec = new EditOutputCodec(instance, contracts, blobs);
@@ -117,7 +117,7 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
     }
 
     private static TreeReadLease? HoldOutput(PreparedConfigurationExchange prepared, ConfigurationWriterObservation observed,
-        ScriptConfigSwapService swap, RuntimeTreeTransfer archive, bool recovering, Func<string, bool>? matchesStoppedScene,
+        ScriptConfigSwapService swap, FileTreeScanner scanner, RuntimePayloadStore blobs, bool recovering, Func<string, bool>? matchesStoppedScene,
         out ArchivedFileTree output)
     {
         TreeReadLease? scene = null;
@@ -125,7 +125,7 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         {
             swap.VerifyEditableScene(prepared, observed);
             var plan = prepared.Plan;
-            scene = archive.CaptureProtected(plan.TargetPath, plan.ParentIdentity, default, out output);
+            scene = TreeReadLease.CaptureArchive(plan.TargetPath, plan.ParentIdentity, scanner, blobs, default, out output);
             if (matchesStoppedScene?.Invoke(plan.TargetPath) == false) throw new IOException("configuration_backup_scene_changed");
             if (recovering) ConfigurationOutputEvidence.Require(prepared, output);
             return scene;

@@ -112,10 +112,10 @@ internal static class ProviderLauncherReferences
         if (step.Provider?.Launcher is null || package.Declaration.Launcher is null ||
             step.Provider.ExtensionId != prepared.ExtensionId || step.Provider.ActivationId != prepared.ActivationId.ToString("D"))
             throw new IOException("execution_provider_launcher_authority_unbound");
-        var claims = PhysicalResourceAdmission.Read(package.Root, ResourceClaimMode.Reference, includeDescendants: true)
-            .Concat(PhysicalResourceAdmission.Read(package.ArchivePath, ResourceClaimMode.Reference, includeDescendants: false))
+        var claims = PathResourceClaims.Read(package.Root, ResourceClaimMode.Reference, includeDescendants: true)
+            .Concat(PathResourceClaims.Read(package.ArchivePath, ResourceClaimMode.Reference, includeDescendants: false))
             .Append(new ResourceClaim("extension:" + prepared.ExtensionId, ResourceClaimMode.Reference));
-        return PhysicalResourceAdmission.Merge(claims);
+        return PathResourceClaims.Merge(claims);
     });
 
     internal static void RequireSubset(ExecutionPlan total, IReadOnlyList<ResourceClaim> references, string extensionId)
@@ -132,8 +132,8 @@ internal static class ProviderLauncherReferences
     internal static void RequireCanRetain(ExecutionPlanStep step, IReadOnlyDictionary<string, ResourceClaimMode> physical)
     {
         if (step.Provider?.Launcher is null) return;
-        foreach (var claim in PhysicalResourceAdmission.Read(step.Provider.PackageRoot, ResourceClaimMode.Reference, includeDescendants: true)
-            .Concat(PhysicalResourceAdmission.Read(step.Provider.PackageArchive.Path, ResourceClaimMode.Reference, includeDescendants: false)))
+        foreach (var claim in PathResourceClaims.Read(step.Provider.PackageRoot, ResourceClaimMode.Reference, includeDescendants: true)
+            .Concat(PathResourceClaims.Read(step.Provider.PackageArchive.Path, ResourceClaimMode.Reference, includeDescendants: false)))
             if (!physical.TryGetValue(claim.ResourceKey, out var mode) || mode != ResourceClaimMode.Reference)
                 throw new IOException("execution_provider_launcher_reference_unavailable");
     }

@@ -20,7 +20,7 @@ public sealed partial class NativeConfigEditorSession
         var plans = new List<PreparedConfigurationPlan>();
         var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
         var blobs = new RuntimePayloadStore(_instance, _contracts);
-        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
+        var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
         try
         {
             foreach (var target in request.Targets)
@@ -33,7 +33,7 @@ public sealed partial class NativeConfigEditorSession
                     ConfigurationRevisionPolicy.RequireCurrentContract(saved, target.Contract);
                     revisions.FreezeProfileContent(saved, default);
                 }
-                var before = archive.Capture(targetPath, default);
+                var before = archiveScanner.CaptureArchive(targetPath, blobs, default);
                 var tree = initialize is null ? saved?.Tree ?? before.Snapshot : initialize(target, before.Snapshot);
                 if (target.WritePolicy?.Adapter is { } rule)
                     tree = ApplyAdapter(sessionId, target.Address, target.ExpectedRevision, tree, rule, "editPrepare");
@@ -42,7 +42,7 @@ public sealed partial class NativeConfigEditorSession
                 var plan = new FrozenConfigurationExchange(_instance.InstanceId, sessionId, Guid.NewGuid(), JournalKind.ConfigEdit,
                     targetPath, PhysicalObjectIdentity.Read(Path.GetDirectoryName(targetPath)!), before, candidate)
                     { EditPolicy = target.WritePolicy, Editor = request.Editor,
-                        PhysicalClaims = PhysicalResourceAdmission.Read(target.TargetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true) };
+                        PhysicalClaims = PathResourceClaims.Read(target.TargetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true) };
                 plans.Add(new ConfigurationPlanCodec(_instance, blobs).Freeze(plan));
             }
             return new(plans);

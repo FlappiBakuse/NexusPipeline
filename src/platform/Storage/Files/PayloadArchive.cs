@@ -143,7 +143,7 @@ internal sealed class PayloadArchive : IDisposable
                 Comparer<byte[]>.Create((left, right) => left.AsSpan().SequenceCompareTo(right))).ToArray();
         var result = new ArchivedFileTree(new(FileObjectKind.Directory, Array.AsReadOnly(tree)), [],
             Array.AsReadOnly(contents.Distinct().ToArray()));
-        RuntimeTreeTransfer.ValidateArchive(result); return result;
+        ArchivedFileTree.Validate(result); return result;
     }
 
     private static string ReadEntry(ZipArchiveEntry entry, Stream? destination, long maximumBytes, Func<IOException> rejection, CancellationToken cancellation)

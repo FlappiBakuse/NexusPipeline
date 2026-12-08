@@ -74,8 +74,8 @@ public sealed class RuntimePayloadStore
     internal void WriteFile(BlobReference reference, string path, CancellationToken cancellation)
     {
         using Stream input = _files.TryOpen(reference, verifyDigest: false) ?? OpenVerified(reference);
-        using var parent = OperatingSystem.IsWindows() ? StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!) : null;
-        path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
+        var parent = Path.GetDirectoryName(path)!;
+        path = PathGuard.Resolve(parent, path);
         using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan);
         try
         {
@@ -85,7 +85,47 @@ public sealed class RuntimePayloadStore
         catch
         {
             output.Dispose();
-            File.Delete(path);
+            File.Delete(PathGuard.Resolve(parent, path));
+            throw;
+        }
+    }
+
+    internal void RestoreTree(ArchivedFileTree archive, string requestedDestination, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        archive = archive with { Snapshot = archive.Snapshot with { Entries = Array.AsReadOnly(archive.Snapshot.Entries.ToArray()) },
+            Contents = Array.AsReadOnly(archive.Contents.ToArray()) };
+        var destination = PathGuard.Resolve(requestedDestination, requestedDestination);
+        if (OwnedDirectoryTree.Attributes(destination) is not null) throw new IOException("file_tree_destination_not_empty");
+        ArchivedFileTree.Validate(archive);
+        var contents = archive.Contents.ToDictionary(blob => blob.Sha256, StringComparer.Ordinal);
+        if (archive.Snapshot.Shape == FileObjectKind.Missing) return;
+        if (archive.Snapshot.Shape == FileObjectKind.File)
+        {
+            WriteFile(contents[archive.Snapshot.Entries[0].Sha256!], destination, cancellationToken);
+            return;
+        }
+        ExclusiveDirectory.Create(destination);
+        var identity = PhysicalObjectIdentity.Read(destination);
+        try
+        {
+            foreach (var entry in archive.Snapshot.Entries.Where(entry => entry.RelativePath.Length != 0)
+                .OrderBy(entry => entry.RelativePath.Count(character => character == '/')))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var path = PathGuard.Resolve(destination, entry.RelativePath);
+                if (entry.Kind == FileObjectKind.Directory) ExclusiveDirectory.Create(path);
+                else WriteFile(contents[entry.Sha256!], path, cancellationToken);
+            }
+        }
+        catch (Exception error)
+        {
+            var cleanup = new CleanupFailures();
+            cleanup.Attempt(() =>
+            {
+                if (PhysicalObjectIdentity.Read(destination) == identity) OwnedDirectoryTree.DeleteDirectory(destination);
+            });
+            cleanup.Preserve(error);
             throw;
         }
     }

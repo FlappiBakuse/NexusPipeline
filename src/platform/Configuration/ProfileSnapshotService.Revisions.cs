@@ -34,7 +34,7 @@ public sealed partial class ProfileSnapshotService
         public PreparedConfigurationRevision Prepare(ConfigurationRevisionChange change)
         {
             change = ConfigurationRevisionPolicy.Freeze(change);
-            RuntimeTreeTransfer.ValidateArchive(new(change.Tree, [], change.Tree.Entries.Where(entry => entry.Kind == FileObjectKind.File)
+            ArchivedFileTree.Validate(new(change.Tree, [], change.Tree.Entries.Where(entry => entry.Kind == FileObjectKind.File)
                 .Select(entry => new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)).Distinct().ToArray()));
             var held = new List<IDisposable>();
             try

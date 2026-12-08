@@ -39,7 +39,7 @@ internal sealed class ConfigurationBatchFixture
     internal ConfigurationRevisionChange CaptureTree(string resource, string path, long expectedRevision = 0)
     {
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var tree = new RuntimeTreeTransfer(scanner, new(Instance, new())).Capture(path, default);
+        var tree = scanner.CaptureArchive(path, new(Instance, new()), default);
         return new(new(Binding, resource), expectedRevision, 1, new(1, new('a', 64), null, false), tree.Snapshot, ConfigurationUpdateKind.Manual);
     }
 

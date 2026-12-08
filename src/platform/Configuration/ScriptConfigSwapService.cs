@@ -8,7 +8,7 @@ public sealed record ConfigurationWriterObservation(Guid InstanceId, Guid Journa
 public sealed record PreparedConfigurationExchange(FrozenConfigurationExchange Plan, string WorkPath,
     PhysicalObjectIdentity WorkIdentity, IReadOnlyList<PhysicalTreeObject> CandidateObjects);
 
-public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTreeTransfer archive)
+public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimePayloadStore blobs)
 {
     public PreparedConfigurationExchange Prepare(FrozenConfigurationExchange plan, ConfigurationWriterObservation writers, CancellationToken cancellationToken)
     {
@@ -20,7 +20,7 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTree
         ExclusiveDirectory.Create(work);
         var identity = PhysicalObjectIdentity.Read(work);
         var candidate = Path.Combine(work, "candidate");
-        archive.MaterializeNew(plan.Candidate, candidate, cancellationToken);
+        blobs.RestoreTree(plan.Candidate, candidate, cancellationToken);
         var objects = PhysicalTreeIdentity.Capture(candidate, plan.Candidate.Snapshot);
         return new(plan, work, identity, objects);
     }
@@ -35,8 +35,7 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTree
         VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
         RequireMissing(backup);
         if (plan.Before.Snapshot.Shape == FileObjectKind.Missing) return;
-        MoveConfiguration(new(plan.TargetPath, plan.ParentIdentity, plan.Before.OriginalIdentity!,
-            backup, prepared.WorkIdentity, plan.Before.Snapshot.Shape));
+        MoveConfiguration(plan, plan.TargetPath, backup, plan.Before.Snapshot.Shape);
         VerifyTree(backup, plan.Before.Snapshot, plan.Before.OriginalObjects);
     }
 
@@ -51,9 +50,7 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTree
         RequireMissing(plan.TargetPath);
         VerifyTree(candidate, plan.Candidate.Snapshot, prepared.CandidateObjects);
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
-        var identity = prepared.CandidateObjects.Single(item => item.RelativePath.Length == 0).Identity;
-        MoveConfiguration(new(candidate, prepared.WorkIdentity, identity,
-            plan.TargetPath, plan.ParentIdentity, plan.Candidate.Snapshot.Shape));
+        MoveConfiguration(plan, candidate, plan.TargetPath, plan.Candidate.Snapshot.Shape);
         VerifyTree(plan.TargetPath, plan.Candidate.Snapshot, prepared.CandidateObjects);
     }
 
@@ -69,9 +66,7 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTree
         VerifyTree(plan.TargetPath, plan.Candidate.Snapshot, prepared.CandidateObjects);
         RequireMissing(spent);
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
-        var identity = prepared.CandidateObjects.Single(item => item.RelativePath.Length == 0).Identity;
-        MoveConfiguration(new(plan.TargetPath, plan.ParentIdentity, identity,
-            spent, prepared.WorkIdentity, plan.Candidate.Snapshot.Shape));
+        MoveConfiguration(plan, plan.TargetPath, spent, plan.Candidate.Snapshot.Shape);
         VerifyTree(spent, plan.Candidate.Snapshot, prepared.CandidateObjects);
     }
 
@@ -87,17 +82,13 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTree
         if (!IsMissing(staged))
         {
             RequireMissing(backup);
-            PhysicalObjectIdentity identity;
-            using (HoldOriginalContent(staged, prepared.WorkIdentity, plan.Before.Snapshot, out var captured))
-                identity = captured.Objects[0].Identity;
-            MoveConfiguration(new(staged, prepared.WorkIdentity, identity,
-                plan.TargetPath, plan.ParentIdentity, plan.Before.Snapshot.Shape));
+            using (HoldOriginalContent(staged, prepared.WorkIdentity, plan.Before.Snapshot, out _)) { }
+            MoveConfiguration(plan, staged, plan.TargetPath, plan.Before.Snapshot.Shape);
             return;
         }
         VerifyTree(backup, plan.Before.Snapshot, plan.Before.OriginalObjects);
         if (plan.Before.Snapshot.Shape == FileObjectKind.Missing) return;
-        MoveConfiguration(new(backup, prepared.WorkIdentity, plan.Before.OriginalIdentity!,
-            plan.TargetPath, plan.ParentIdentity, plan.Before.Snapshot.Shape));
+        MoveConfiguration(plan, backup, plan.TargetPath, plan.Before.Snapshot.Shape);
         VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
     }
 
@@ -203,9 +194,14 @@ public sealed class ScriptConfigSwapService(FileTreeScanner scanner, RuntimeTree
             "configuration_original_lost" : null;
     }
 
-    private static void MoveConfiguration(FileObjectMove move) => ConfigurationFileTree.RetrySharing(() =>
+    private static void MoveConfiguration(FrozenConfigurationExchange plan, string source, string destination,
+        FileObjectKind shape) => ConfigurationFileTree.RetrySharing(() =>
     {
-        PhysicalObjectMove.MoveVerified(move, null);
+        var root = Path.GetDirectoryName(plan.TargetPath)!;
+        source = PathGuard.Resolve(root, source);
+        destination = PathGuard.Resolve(root, destination);
+        if (shape == FileObjectKind.Directory) Directory.Move(source, destination);
+        else File.Move(source, destination);
         return true;
     });
 

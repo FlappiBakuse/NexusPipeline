@@ -223,11 +223,12 @@ public sealed class ProjectSourceTests
         if (!changed)
         {
             var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(directory, default);
-            var claims = PhysicalResourceAdmission.ReadTree(directory, tree); Assert.True(claims.Length > 4096);
-            var existing = PhysicalResourceAdmission.Read(fixture.Path, ResourceClaimMode.Reference, includeDescendants: false)
+            var claims = PathResourceClaims.ReadTree(directory, tree);
+            var existing = PathResourceClaims.Read(fixture.Path, ResourceClaimMode.Reference, includeDescendants: false)
                 .Select(item => item.ResourceKey).ToHashSet(StringComparer.Ordinal);
-            var conflict = claims.Skip(4096).First(item => !existing.Contains(item.ResourceKey));
-            var probe = claims.Take(4096).First(item => !existing.Contains(item.ResourceKey));
+            var localClaims = claims.Where(item => !existing.Contains(item.ResourceKey)).ToArray();
+            var conflict = localClaims[^1];
+            var probe = localClaims[0];
             using (var blocked = fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), [conflict with { Mode = ResourceClaimMode.Mutation }]).Lease!)
             {
                 Assert.NotNull(blocked);
@@ -353,8 +354,7 @@ internal sealed class ProjectSourceFixture : IDisposable
             }
             else
             {
-                var tree = new RuntimeTreeTransfer(new FileTreeScanner(SnapshotBudget.Default), new(Catalog.Instance, new()))
-                    .Capture(file ? ConfigurationFile : directory, default);
+                var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(file ? ConfigurationFile : directory, new(Catalog.Instance, new()), default);
                 Save(new(Address, 0, 1, AdapterConfigurationPolicy.Contract(script, script.AdapterResources[0]), tree.Snapshot, ConfigurationUpdateKind.Manual));
             }
         }

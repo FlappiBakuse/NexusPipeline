@@ -37,7 +37,7 @@ public sealed class EditorControlTests
         string resourceId; long resourceRevision;
         if (specialized)
         {
-            var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(source.Instance, new())).Capture(source.Configuration, default).Snapshot;
+            var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(source.Configuration, new(source.Instance, new()), default).Snapshot;
             var change = new ConfigurationRevisionChange(new(source.BindingA, declaration.ResourceId), 0, 1,
                 AdapterConfigurationPolicy.Contract(script, declaration), tree, ConfigurationUpdateKind.Manual);
             new ProfileSnapshotService.Revisions(source.Instance, source.Database, new()).Commit(

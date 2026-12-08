@@ -55,7 +55,7 @@ internal sealed class ProjectProgramSubset : IDisposable
             _held.Add(tree);
             _trees.Add(tree);
             if (captured.Snapshot.Shape == FileObjectKind.Missing) throw Changed();
-            var claims = PhysicalResourceAdmission.ReadTree(path, captured.Snapshot);
+            var claims = PathResourceClaims.ReadTree(path, captured.Snapshot);
             foreach (var batch in claims.Chunk(4096)) _held.Add(ProjectReadLease.Acquire(manager, batch, actualRoot));
             var capturedIdentities = captured.Objects.ToDictionary(item => item.RelativePath, item => item.Identity);
             foreach (var entry in captured.Snapshot.Entries)

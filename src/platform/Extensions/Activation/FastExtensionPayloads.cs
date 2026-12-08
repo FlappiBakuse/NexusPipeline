@@ -45,10 +45,9 @@ internal static class FastExtensionPayloads
     internal static IReadOnlyDictionary<string, FastExtensionPayload> Read(string root, ContractReader contracts)
     {
         root = PhysicalPathPolicy.NormalizeWithoutLinks(root);
-        using var directory = StableDirectoryLease.Acquire(root);
-        var indexPath = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root, "index.json"));
-        using var input = PhysicalObjectIdentity.OpenContentRead(indexPath);
-        if (PhysicalObjectIdentity.ReadSingleLinkLength(input.SafeFileHandle) is < 1 or > StrictJson.MaximumBytes)
+        var indexPath = PathGuard.Resolve(root, "index.json");
+        using var input = File.OpenRead(indexPath);
+        if (input.Length is < 1 or > StrictJson.MaximumBytes)
             throw Invalid();
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);
@@ -89,7 +88,8 @@ internal static class FastExtensionPayloads
             member.Path != file.RelativePath || member.SizeBytes != file.SizeBytes || member.Sha256 != file.Sha256) ||
             !members.TryGetValue("manifest.json", out var declaration) || declaration.Path != "manifest.json" ||
             declaration.SizeBytes is < 1 or > 262144) throw Invalid();
-        var manifestBytes = File.ReadAllBytes(Path.Combine(root, "manifest.json"));
+        var manifestBytes = File.ReadAllBytes(PathGuard.Resolve(root, "manifest.json"));
+        if (manifestBytes.LongLength != declaration.SizeBytes || Digest(manifestBytes) != declaration.Sha256) throw Invalid();
         var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(manifestBytes, extension.ExtensionId);
         var contents = files.Select(file => new BlobReference($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!))
             .Distinct().ToArray();

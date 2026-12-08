@@ -1,6 +1,4 @@
-using System.ComponentModel;
 using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Storage.Recovery;
 using System.Runtime.ExceptionServices;
 
 namespace NexusPipeline.Platform.Storage;
@@ -9,104 +7,12 @@ public sealed record ArchivedFileTree(FileTreeSnapshot Snapshot, IReadOnlyList<P
     IReadOnlyList<BlobReference> Contents)
 {
     public PhysicalObjectIdentity? OriginalIdentity => OriginalObjects.SingleOrDefault(item => item.RelativePath.Length == 0)?.Identity;
-}
 
-public sealed class RuntimeTreeTransfer(FileTreeScanner scanner, RuntimePayloadStore blobs)
-{
-    internal string? InspectRestorationSource(ArchivedFileTree archive)
-    {
-        var missing = false;
-        foreach (var content in archive.Contents)
-        {
-            try { blobs.Verify(content); }
-            catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException ||
-                error.InnerException is Win32Exception { NativeErrorCode: 2 or 3 }) { missing = true; }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { return "configuration_backup_unverified"; }
-        }
-        return missing ? "configuration_original_lost" : null;
-    }
+    internal static ArchivedFileTree FromSnapshot(FileTreeSnapshot snapshot, IReadOnlyList<PhysicalTreeObject> objects) =>
+        new(snapshot, objects, Array.AsReadOnly(snapshot.Entries.Where(entry => entry.Kind == FileObjectKind.File)
+            .Select(entry => BlobReference.Content(entry.Sha256!, entry.SizeBytes)).Distinct().ToArray()));
 
-    internal RuntimePayloadStore Payloads => blobs;
-
-    public ArchivedFileTree Capture(string requestedSource, CancellationToken cancellationToken)
-    {
-        var source = PhysicalPathPolicy.NormalizeWithoutLinks(requestedSource);
-        cancellationToken.ThrowIfCancellationRequested();
-        try { _ = File.GetAttributes(source); }
-        catch (FileNotFoundException) { return new(new(FileObjectKind.Missing, []), [], []); }
-        catch (DirectoryNotFoundException) { return new(new(FileObjectKind.Missing, []), [], []); }
-        var parent = Path.GetDirectoryName(source) ?? throw new IOException("file_tree_archive_root_invalid");
-        using var held = CaptureProtected(source, PhysicalObjectIdentity.Read(parent), cancellationToken, out var archive);
-        return archive;
-    }
-
-    internal TreeReadLease CaptureProtected(string source, PhysicalObjectIdentity parentIdentity,
-        CancellationToken cancellationToken, out ArchivedFileTree archive)
-    {
-        var lease = TreeReadLease.Capture(source, parentIdentity, scanner, cancellationToken, "configuration.capture.hash", out var captured, blobs);
-        try
-        {
-            var contents = captured.Snapshot.Entries.Where(entry => entry.Kind == FileObjectKind.File)
-                .Select(entry => new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)).Distinct().ToArray();
-            archive = new(captured.Snapshot, captured.Objects, Array.AsReadOnly(contents));
-            return lease;
-        }
-        catch { lease.Dispose(); throw; }
-    }
-
-    internal ArchivedFileTree Inspect(string requestedSource, CancellationToken cancellation)
-    {
-        var source = PhysicalPathPolicy.NormalizeWithoutLinks(requestedSource);
-        var snapshot = scanner.CaptureArchive(source, cancellation);
-        return new(snapshot, PhysicalTreeIdentity.Capture(source, snapshot), snapshot.Entries
-            .Where(item => item.Kind == FileObjectKind.File).Select(item =>
-                new BlobReference($"blobs/content/{item.Sha256}.bin", item.SizeBytes, item.Sha256!)).Distinct().ToArray());
-    }
-
-    public PhysicalObjectIdentity? MaterializeNew(ArchivedFileTree archive, string requestedDestination, CancellationToken cancellationToken)
-
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        archive = archive with { Snapshot = archive.Snapshot with { Entries = Array.AsReadOnly(archive.Snapshot.Entries.ToArray()) },
-            Contents = Array.AsReadOnly(archive.Contents.ToArray()) };
-        var destination = PhysicalPathPolicy.NormalizeWithoutLinks(requestedDestination);
-        if (OwnedDirectoryTree.Attributes(destination) is not null) throw new IOException("file_tree_destination_not_empty");
-        ValidateArchive(archive);
-        var contents = archive.Contents.ToDictionary(blob => blob.Sha256, StringComparer.Ordinal);
-        if (archive.Snapshot.Shape == FileObjectKind.Missing) return null;
-        if (archive.Snapshot.Shape == FileObjectKind.File)
-        {
-            blobs.WriteFile(contents[archive.Snapshot.Entries[0].Sha256!], destination, cancellationToken);
-            return PhysicalObjectIdentity.Read(destination);
-        }
-        ExclusiveDirectory.Create(destination);
-        var identity = PhysicalObjectIdentity.Read(destination);
-        try
-        {
-            foreach (var entry in archive.Snapshot.Entries.Where(entry => entry.RelativePath.Length != 0)
-                .OrderBy(entry => entry.RelativePath.Count(character => character == '/')))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(destination, entry.RelativePath));
-                if (entry.Kind == FileObjectKind.Directory) ExclusiveDirectory.Create(path);
-                else blobs.WriteFile(contents[entry.Sha256!], path, cancellationToken);
-            }
-            return identity;
-        }
-        catch (Exception error)
-        {
-            var cleanup = new CleanupFailures();
-            cleanup.Attempt(() =>
-            {
-                if (PhysicalObjectIdentity.Read(destination) == identity) OwnedDirectoryTree.DeleteDirectory(destination);
-            });
-            cleanup.Preserve(error);
-            throw;
-        }
-    }
-
-    internal static void ValidateArchive(ArchivedFileTree archive)
+    internal static void Validate(ArchivedFileTree archive)
     {
         var snapshot = archive.Snapshot;
         var entries = new Dictionary<string, FileTreeEntry>(StringComparer.OrdinalIgnoreCase);
@@ -152,7 +58,6 @@ public sealed class RuntimeTreeTransfer(FileTreeScanner scanner, RuntimePayloadS
         if (contents.Keys.Any(digest => !referenced.Contains(digest)))
             throw new IOException("file_tree_archive_unreferenced_content");
     }
-
 }
 
 internal sealed class CleanupFailures

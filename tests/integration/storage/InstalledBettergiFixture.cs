@@ -61,7 +61,7 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
         resource = script.AdapterResources.Single();
         var binding = definitions.Bindings.Single(item => item.Id == Source.OtherBinding);
         File.WriteAllText(Source.Configuration, "{\"TaskEnabledList\":{\"mail\":true},\"TaskDefinitions\":{\"mail\":\"领取邮件\"},\"CompletionAction\":\"Exit\"}");
-        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new())).Capture(Source.Configuration, default).Snapshot;
+        var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(Source.Configuration, new(Source.Instance, new()), default).Snapshot;
         Address = new(Source.OtherBinding, resource.ResourceId);
         var saved = new ConfigurationRevisionChange(Address, 0, binding.Revision, AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
         new ProfileSnapshotService.Revisions(Source.Instance, Source.Database, new()).Commit(

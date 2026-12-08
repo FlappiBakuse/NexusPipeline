@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Installation;
@@ -58,9 +57,9 @@ internal static class InstallerRuntimeRemoval
         var identity = InstallationIdentityCodec.Unseal(intent.Installation, intent.Root);
         var source = Runtime(intent.Root); var retired = Retired(intent.Root);
         if (Exists(source))
-            PhysicalObjectMove.MoveVerified(new(source, identity.RootIdentity, identity.RuntimeIdentity,
-                retired, identity.RootIdentity, FileObjectKind.Directory), null);
+            Directory.Move(PathGuard.Resolve(intent.Root, source), PathGuard.Resolve(intent.Root, retired));
         if (!Exists(retired)) return;
+        RequireRoot(retired, identity.RuntimeIdentity);
         OwnedDirectoryTree.DeleteDirectory(retired);
         Verify(intent, removed: true);
     }

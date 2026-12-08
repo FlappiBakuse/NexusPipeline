@@ -24,7 +24,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
             var blobs = new RuntimePayloadStore(instance, contracts);
             var plans = new ConfigurationPlanCodec(instance, blobs);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            var swap = new ScriptConfigSwapService(scanner, new(scanner, blobs));
+            var swap = new ScriptConfigSwapService(scanner, blobs);
             var journals = new OperationStateStore(instance, contracts);
             foreach (var (stepId, reference) in references)
             {
@@ -67,7 +67,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, Nexus
             var registry = new OperationRecoveryStore(database);
             var journals = new OperationStateStore(instance, contracts);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            var swap = new ScriptConfigSwapService(scanner, new(scanner, new(instance, contracts)));
+            var swap = new ScriptConfigSwapService(scanner, new(instance, contracts));
             foreach (var resource in resources)
                 HoldResource(held, registry.FindJournal(resource.JournalId), journals, swap, resource, installed, null);
             return held;

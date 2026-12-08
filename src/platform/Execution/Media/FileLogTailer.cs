@@ -240,19 +240,15 @@ internal sealed class FileLogTailer : IDisposable
     private static FileStream Open(string path)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        _ = PhysicalPathPolicy.NormalizeWithoutLinks(path);
-        using var lease = StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!);
-        using var directory = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!, null);
-        var handle = directory.OpenReadFile(Path.GetFileName(path));
+        path = PathGuard.Resolve(Path.GetDirectoryName(path)!, path);
+        // An external writer can append or replace the file between samples.
+        var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
         try
         {
-            var identity = PhysicalObjectIdentity.Read(handle);
-            PhysicalObjectIdentity.RequireSingleLink(path);
-            if (PhysicalObjectIdentity.Read(path) != identity) throw new IOException("execution_log_identity_changed");
-            // Another process mutates this same handle's file between samples; cached bytes would conceal rewrites.
-            return new(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
+            PhysicalObjectIdentity.RequireSingleLink(input.SafeFileHandle);
+            return input;
         }
-        catch { handle.Dispose(); throw; }
+        catch { input.Dispose(); throw; }
     }
 
 

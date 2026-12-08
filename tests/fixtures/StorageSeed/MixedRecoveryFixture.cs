@@ -39,8 +39,8 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
     {
         var target = Path.Combine(Attempt.Root, "configuration-" + ordinal);
         File.WriteAllBytes(target, [20, (byte)ordinal]);
-        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Attempt.Source.Blobs);
-        var before = archive.Capture(target, default);
+        var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
+        var before = archiveScanner.CaptureArchive(target, Attempt.Source.Blobs, default);
         var plan = new FrozenConfigurationExchange(Attempt.Instance.InstanceId, Guid.NewGuid(), Id(ordinal), kind, target,
             PhysicalObjectIdentity.Read(Attempt.Root), before, before);
         using var prepared = new ConfigurationPlanCodec(Attempt.Instance, Attempt.Source.Blobs).Freeze(plan);

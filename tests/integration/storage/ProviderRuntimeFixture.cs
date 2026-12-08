@@ -83,8 +83,9 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
             try
             {
                 File.WriteAllText(Source.Configuration, "{\"fixture\":true}");
-                var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new()));
-                var tree = archive.Capture(Source.Configuration, default).Snapshot;
+                var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
+                var archiveBlobs = new RuntimePayloadStore(Source.Instance, new());
+                var tree = archiveScanner.CaptureArchive(Source.Configuration, archiveBlobs, default).Snapshot;
                 var contract = invalidContract ? GenericConfigurationPolicy.Contract(path) :
                     ProviderConfigurationPolicy.Contract("provider-fixture", "main", new("provider-main", 0, 1));
                 var change = new ConfigurationRevisionChange(Address, 0, binding.Revision, contract, tree, ConfigurationUpdateKind.Manual);

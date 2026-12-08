@@ -34,7 +34,7 @@ public sealed class RetryBettergiTests
         var resource = Assert.Single(script.AdapterResources);
         var contracts = new ContractReader();
         var blobs = new RuntimePayloadStore(source.Instance, contracts);
-        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(fixture.Configuration, default).Snapshot;
+        var tree = new FileTreeScanner(SnapshotBudget.Default).CaptureArchive(fixture.Configuration, blobs, default).Snapshot;
         var revisions = new ProfileSnapshotService.Revisions(source.Instance, source.Database, contracts);
         foreach (var item in added)
         {

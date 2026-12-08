@@ -183,13 +183,14 @@ public sealed partial class NativeConfigEditorSession : IDisposable
             ConfigurationTargetPaths.Validate(_instance, request.Targets);
             using var image = HoldImage(request.Editor);
             using var cwd = StableDirectoryLease.Acquire(request.Editor.WorkingDirectory);
-            state.Files = PhysicalResourceAdmission.Prepare(request.Targets.Select(target => target.TargetPath));
+            var fileClaims = PathResourceClaims.Merge(request.Targets.SelectMany(target =>
+                PathResourceClaims.Read(target.TargetPath, ResourceClaimMode.Mutation, includeDescendants: true)));
             var catalog = new AutomationDefinitionStore(_database).Read();
             var bindingId = request.Targets[0].Address.BindingId;
             var binding = request.DraftBinding is { } draft ? DraftBindingOwner.Resolve(catalog, bindingId, draft) :
                 catalog.Bindings.SingleOrDefault(item => item.Id == bindingId) ?? throw new ConfigurationException("configuration_binding_missing");
-            var claims = PhysicalResourceAdmission.Merge(state.Files.Claims
-                .Concat(request.Editor.ExclusiveProgram ? PhysicalResourceAdmission.Read(request.Editor.ExecutablePath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true) : [])
+            var claims = PathResourceClaims.Merge(fileClaims
+                .Concat(request.Editor.ExclusiveProgram ? PathResourceClaims.Read(request.Editor.ExecutablePath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true) : [])
                 .Concat(request.Editor.ExclusiveProgramInUserSession ? [ExclusiveProgramAdmission.UserSessionClaim(request.Editor.ExecutablePath)] : [])
                 .Concat(request.Targets.Select(target =>
                     new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(target.Address), ResourceClaimMode.Mutation)))
@@ -201,7 +202,7 @@ public sealed partial class NativeConfigEditorSession : IDisposable
             if (request.Editor.ExclusiveProgram)
                 ExclusiveProgramAdmission.RequireStopped(request.Editor.ExecutablePath, request.Editor.ExclusiveProgramInUserSession);
             using var prepared = Prepare(sessionId, request, initialize);
-            if (!PhysicalResourceAdmission.Merge(prepared.Plans.SelectMany(plan => plan.Plan.PhysicalClaims)).SequenceEqual(state.Files.Claims))
+            if (!PathResourceClaims.Merge(prepared.Plans.SelectMany(plan => plan.Plan.PhysicalClaims)).SequenceEqual(fileClaims))
                 throw new IOException("configuration_file_admission_changed");
             var accepted = RegisterEdit(state, operation, request, prepared.Plans, acceptedAt); acceptedHere = true;
             state.Binding = owner;
@@ -660,7 +661,6 @@ public sealed partial class NativeConfigEditorSession : IDisposable
     {
         internal SemaphoreSlim Gate { get; } = new(1, 1);
         internal ResourceOperationLease? Lease;
-        internal PhysicalResourceAdmission? Files;
         internal ConfigurationWriterProcess? Editor;
         internal StoppedConfigurationEditor? Stopped;
         internal BindingWorkspace? Binding;
@@ -675,7 +675,6 @@ public sealed partial class NativeConfigEditorSession : IDisposable
         internal void Release()
         {
             Editor?.Dispose(); Editor = null;
-            Files?.Dispose(); Files = null;
             Lease?.Dispose(); Lease = null;
         }
     }

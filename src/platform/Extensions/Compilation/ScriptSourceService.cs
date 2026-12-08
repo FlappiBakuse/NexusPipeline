@@ -331,7 +331,7 @@ internal sealed class ScriptSourceDirectory : IDisposable
         RunIo(() => PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar))));
 
     private void Hold(string path) => held.Add(ProjectReadLease.Acquire(resources,
-        RunIo(() => PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, includeDescendants: false)), owner));
+        RunIo(() => PathResourceClaims.Read(path, ResourceClaimMode.Reference, includeDescendants: false)), owner));
 
     private void Check()
     {

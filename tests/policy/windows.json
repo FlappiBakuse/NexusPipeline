@@ -21,7 +21,7 @@
     "NexusPipeline.WindowsTests.HttpProbeTests",
     "NexusPipeline.WindowsTests.NativePeerTests",
     "NexusPipeline.WindowsTests.OutputCaptureTests",
-    "NexusPipeline.WindowsTests.PhysicalPathTests",
+    "NexusPipeline.WindowsTests.ExplorerPathTests",
     "NexusPipeline.WindowsTests.PreviewJobTests",
     "NexusPipeline.WindowsTests.ImageIdentityTests",
     "NexusPipeline.WindowsTests.ProcessOutputTests",

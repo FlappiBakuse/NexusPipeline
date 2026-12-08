@@ -109,6 +109,6 @@ public sealed class RunCompletionService
                 throw new IOException("configuration_hold_claims_unbound");
             claims.Add(new(key, ResourceClaimMode.Mutation));
         }
-        return PhysicalResourceAdmission.Merge(claims);
+        return PathResourceClaims.Merge(claims);
     }
 }

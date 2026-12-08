@@ -91,13 +91,14 @@ internal sealed class PlanBuilderFixture : IDisposable
     {
         var catalog = Definitions.Read();
         var store = new ProfileSnapshotService.Revisions(Instance, Database, new());
-        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Instance, new()));
+        var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
+        var archiveBlobs = new RuntimePayloadStore(Instance, new());
         var scripts = catalog.Scripts.ToDictionary(script => script.Id);
         var roots = catalog.Roots.ToDictionary(root => root.Id);
         foreach (var binding in catalog.Bindings.Where(binding => scripts[binding.ScriptId].Kind == AutomationKind.Generic))
             foreach (var path in scripts[binding.ScriptId].ConfigurationPaths)
             {
-                var tree = archive.Capture(Path.Combine(roots[path.RootId].Path, path.RelativePath), default).Snapshot;
+                var tree = archiveScanner.CaptureArchive(Path.Combine(roots[path.RootId].Path, path.RelativePath), archiveBlobs, default).Snapshot;
                 var change = new ConfigurationRevisionChange(new(binding.Id, GenericConfigurationPolicy.ResourceId(path)), 0, binding.Revision,
                     GenericConfigurationPolicy.Contract(path), tree, ConfigurationUpdateKind.Manual);
                 store.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "builder-fixture", change), change, CreatedAt);

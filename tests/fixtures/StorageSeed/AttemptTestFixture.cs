@@ -35,13 +35,13 @@ internal sealed record AttemptTestFixture(ExecutionPlanFixture Source, NexusStat
         using var total = source.Codec.Freeze(source.Plan);
         var plan = AttemptPlanSeed.Create(source, total);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new RuntimeTreeTransfer(scanner, source.Blobs);
         var target = source.Plan.Steps[0].ConfigurationTargets.Single();
         var candidate = Path.Combine(source.Root, "candidate");
         Directory.CreateDirectory(candidate);
         File.WriteAllBytes(Path.Combine(candidate, "settings.bin"), [9, 10, 11]);
         var configuration = new FrozenConfigurationExchange(source.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
-            target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), archive.Capture(target, default), archive.Capture(candidate, default));
+            target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), scanner.CaptureArchive(target, source.Blobs, default),
+            scanner.CaptureArchive(candidate, source.Blobs, default));
         var step = source.Plan.Steps[0];
         var saved = new ConfigurationRevision(new(Guid.Parse(step.BindingId!), "main"), configurationRevision,
             Guid.Parse(step.UserId!), Guid.Parse(step.ScriptId), new(1, new('c', 64), null, false), configuration.Candidate.Snapshot);
@@ -50,7 +50,7 @@ internal sealed record AttemptTestFixture(ExecutionPlanFixture Source, NexusStat
         configuration = configuration with { RunState = state.Reference };
         using var prepared = new ConfigurationPlanCodec(source.Instance, source.Blobs).Freeze(configuration);
         var log = source.Plan.Steps[0].LogTargets.Single().ScopePath;
-        var beforeLog = archive.Capture(log, default);
+        var beforeLog = scanner.CaptureArchive(log, source.Blobs, default);
         plan = plan with
         {
             ConfigurationPlans = [new() { StepId = step.StepId, Plan = new() { RelativePath = prepared.Reference.RelativePath, SizeBytes = prepared.Reference.SizeBytes, Sha256 = prepared.Reference.Sha256 } }],

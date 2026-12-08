@@ -28,7 +28,7 @@ internal static class ProviderWorkspaceOutput
         if (PhysicalObjectIdentity.Read(path) != new PhysicalObjectIdentity(grant.OutputIdentity.VolumeSerial, grant.OutputIdentity.FileId)) throw Invalid();
         RequireTree(path, cancellation);
         var blobs = new RuntimePayloadStore(instance, contracts);
-        var tree = new RuntimeTreeTransfer(new(new(256, MaximumBytes)), blobs).Capture(path, cancellation);
+        var tree = new FileTreeScanner(new(256, MaximumBytes)).CaptureArchive(path, blobs, cancellation);
         var document = new ProviderOutputArchive(Format, 1, binding, closure, tree);
         Validate(instance, database, contracts, document, binding, closure, verifyContents: true);
         foreach (var reference in tree.Contents) hold(reference);
@@ -53,7 +53,7 @@ internal static class ProviderWorkspaceOutput
         if (document.Format != Format || document.Version != 1 || document.Binding != binding ||
             document.Closure != closure || document.Tree is null || document.Tree.Snapshot.Shape != FileObjectKind.Directory ||
             document.Tree.Snapshot.Entries.Count > 256 || document.Tree.Snapshot.Entries.Sum(entry => entry.SizeBytes) > MaximumBytes) throw Invalid();
-        RuntimeTreeTransfer.ValidateArchive(document.Tree);
+        ArchivedFileTree.Validate(document.Tree);
         if (closure != new StepEvidenceReader(instance, database, contracts).ClosureReference(binding) ||
             new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
                 binding.WriterId, binding.JobName, binding.SessionId, null) is not { WasExecuted: true }) throw Invalid();

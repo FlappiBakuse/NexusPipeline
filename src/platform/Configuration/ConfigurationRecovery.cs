@@ -120,7 +120,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         _plan = _binding.Plan;
         _prepared = _binding.Prepared;
         _scanner = new(SnapshotBudget.Default);
-        _swap = new(_scanner, new(_scanner, new RuntimePayloadStore(instance, contracts)));
+        _swap = new(_scanner, new RuntimePayloadStore(instance, contracts));
     }
 
     internal static void Materialize(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid journalId)

@@ -70,7 +70,7 @@ public sealed class ConfigurationRunStore
                 RunInitialSources.RequireInside(_database, connection, transaction, state, initial[resource.Address]);
                 var child = new OperationIdentity(resource.Plan.OperationId, operation.SubjectId, resource.Reference.Sha256, "configuration.run.resource");
                 if (!OperationRows.Accept(connection, transaction, child, acceptedAt).IsNew) throw new IOException("configuration_run_child_already_accepted");
-                var claims = PhysicalResourceAdmission.Merge(resource.Plan.PhysicalClaims.Concat([
+                var claims = PathResourceClaims.Merge(resource.Plan.PhysicalClaims.Concat([
                     new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                     new($"configuration:script:{binding.ScriptId:D}", ResourceClaimMode.Mutation),
                     new(ProfileSnapshotService.Revisions.ResourceKey(resource.Address), ResourceClaimMode.Mutation)]));

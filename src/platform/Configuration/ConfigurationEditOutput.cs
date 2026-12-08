@@ -16,7 +16,7 @@ internal static class ConfigurationOutputEvidence
         var plan = source.Plan;
         var policy = plan.EditPolicy ?? throw new IOException("configuration_editor_write_policy_required");
         var objects = output.OriginalObjects;
-        RuntimeTreeTransfer.ValidateArchive(output); var canonical = FileTreePolicy.Freeze(output.Snapshot);
+        ArchivedFileTree.Validate(output); var canonical = FileTreePolicy.Freeze(output.Snapshot);
         var originalIdentities = plan.Before.OriginalObjects.Select(item => item.Identity).ToHashSet();
         if (!canonical.Entries.SequenceEqual(output.Snapshot.Entries) || objects.Count != canonical.Entries.Count ||
             !objects.Select(item => item.RelativePath).SequenceEqual(canonical.Entries.Select(item => item.RelativePath)) ||

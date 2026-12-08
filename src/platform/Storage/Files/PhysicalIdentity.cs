@@ -75,14 +75,6 @@ public sealed record PhysicalObjectIdentity(string VolumeSerial, string FileId)
         if (info.Directory == 0 && info.NumberOfLinks != 1) throw new IOException("configuration_multiple_links_rejected");
     }
 
-    internal static long ReadSingleLinkLength(SafeFileHandle handle)
-    {
-        var info = ReadStandard(handle);
-        if (info.Directory != 0) throw new IOException("file_tree_lease_original_changed");
-        if (info.NumberOfLinks != 1) throw new IOException("configuration_multiple_links_rejected");
-        return info.EndOfFile;
-    }
-
     private static FileStandardInformation ReadStandard(SafeFileHandle handle)
     {
         if (!ReadStandard(handle, 1, out var info, (uint)Marshal.SizeOf<FileStandardInformation>()))

@@ -120,7 +120,7 @@ public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader co
             if (PhysicalPathPolicy.NormalizeSyntax(log.Path) != log.Path || !actual.Add(log.Path)) throw new IOException("run_attempt_log_unbound");
             var objects = Array.AsReadOnly(log.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
             var tree = FileTreeProtocol.FromWire(log.Before, objects);
-            RuntimeTreeTransfer.ValidateArchive(tree);
+            ArchivedFileTree.Validate(tree);
             foreach (var target in total.Steps.SelectMany(step => step.LogTargets).Where(target => target.ScopePath == log.Path))
                 if (target.Selector == "file" && tree.Snapshot.Shape == FileObjectKind.Directory ||
                     target.Selector != "file" && tree.Snapshot.Shape == FileObjectKind.File ||

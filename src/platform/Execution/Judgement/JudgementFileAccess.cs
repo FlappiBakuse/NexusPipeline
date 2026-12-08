@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
-using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution.Judgement;
@@ -10,7 +9,6 @@ internal sealed class JudgementFileAccess
 {
     internal const int MaximumFileBytes = 2 * 1024 * 1024;
     private readonly string _scriptDirectory;
-    private readonly PhysicalObjectIdentity _scriptIdentity;
     private readonly string[] _configurationTargets;
     private readonly CancellationToken _cancellation;
     private readonly bool _enabled;
@@ -18,7 +16,7 @@ internal sealed class JudgementFileAccess
 
     internal JudgementFileAccess(JudgementSettings settings, JsonElement input, CancellationToken cancellation)
     {
-        _scriptDirectory = settings.WorkingDirectory; _scriptIdentity = settings.WorkingDirectoryIdentity; _cancellation = cancellation;
+        _scriptDirectory = settings.WorkingDirectory; _cancellation = cancellation;
         _enabled = input.TryGetProperty("format", out var format) && format.GetString() == "nexus.execution.judgement-input" &&
             input.TryGetProperty("scriptDir", out var directory) && directory.GetString() == _scriptDirectory &&
             input.TryGetProperty("configurations", out var configurations) && configurations.ValueKind == JsonValueKind.Array &&
@@ -34,11 +32,13 @@ internal sealed class JudgementFileAccess
         try
         {
             _cancellation.ThrowIfCancellationRequested();
-            var path = ResolveRead(requested);
-            if (!Within(_scriptDirectory, path) && !_configurationTargets.Any(root => Within(root, path))) return null;
-            using var parent = StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!);
-            using var directory = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!, null);
-            using var input = Open(directory, path, write: false);
+            if (!Path.IsPathFullyQualified(requested)) PhysicalPathPolicy.ValidateRelativePath(requested);
+            var path = Path.GetFullPath(requested, _scriptDirectory);
+            var root = Within(_scriptDirectory, path) ? _scriptDirectory : _configurationTargets.FirstOrDefault(root => Within(root, path));
+            if (root is null) return null;
+            path = PathGuard.Resolve(root, path);
+            using var input = File.OpenRead(path);
+            PhysicalObjectIdentity.RequireSingleLink(input.SafeFileHandle);
             if (input.Length > MaximumFileBytes) return null;
             using var reader = new StreamReader(input, JudgementJson.Utf8, detectEncodingFromByteOrderMarks: true);
             var text = reader.ReadToEnd(); _cancellation.ThrowIfCancellationRequested(); return text;
@@ -49,74 +49,39 @@ internal sealed class JudgementFileAccess
     internal bool WriteText(string relative, string text)
     {
         if (!_enabled) return false;
-        var held = new List<IDisposable>();
         try
         {
             _cancellation.ThrowIfCancellationRequested();
             if (JudgementJson.Utf8.GetByteCount(text) > MaximumFileBytes) return false;
             PhysicalPathPolicy.ValidateRelativePath(relative);
             if (relative.Split('/').Length > 128) return false;
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.GetFullPath(Path.Combine(_scriptDirectory, relative)));
-            if (!Within(_scriptDirectory, path) || path.Equals(_scriptDirectory, StringComparison.OrdinalIgnoreCase)) return false;
-            held.Add(StableDirectoryLease.Acquire(_scriptDirectory));
+            var path = PathGuard.Resolve(_scriptDirectory, relative);
+            if (path.Equals(_scriptDirectory, StringComparison.OrdinalIgnoreCase)) return false;
+            RequireWritable(path);
             var parent = Path.GetDirectoryName(path)!;
             var components = Path.GetRelativePath(_scriptDirectory, parent).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
-            var current = _scriptDirectory; var directory = PhysicalDirectoryHandle.Open(current, _scriptIdentity); held.Add(directory);
+            var current = _scriptDirectory;
             foreach (var component in components.Where(component => component != "."))
             {
-                _cancellation.ThrowIfCancellationRequested(); current = Path.Combine(current, component);
-                if (!Directory.Exists(current)) RequireWritable(current);
-                directory = directory.AcquireDirectory(component); held.Add(directory);
+                _cancellation.ThrowIfCancellationRequested();
+                current = PathGuard.Resolve(_scriptDirectory, Path.Combine(current, component));
+                if (Directory.Exists(current)) continue;
+                RequireWritable(current);
+                Directory.CreateDirectory(current);
             }
-            RequireWritable(path);
-            using var output = Open(directory, path, write: true);
-            RequireWritable(path);
-            var bytes = JudgementJson.Utf8.GetBytes(text); _cancellation.ThrowIfCancellationRequested();
-            output.SetLength(0);
-            for (var offset = 0; offset < bytes.Length; offset += 65536)
-            {
-                _cancellation.ThrowIfCancellationRequested(); output.Write(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset)));
-            }
-            output.Flush();
+            var bytes = JudgementJson.Utf8.GetBytes(text);
+            _cancellation.ThrowIfCancellationRequested();
+            AtomicFile.Write(_scriptDirectory, path, bytes);
             return true;
         }
         catch (Exception error) when (Unavailable(error)) { return false; }
-        finally
-        {
-            for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose();
-        }
-    }
-
-    private string ResolveRead(string requested)
-    {
-        if (!Path.IsPathFullyQualified(requested)) PhysicalPathPolicy.ValidateRelativePath(requested);
-        return PhysicalPathPolicy.NormalizeWithoutLinks(Path.GetFullPath(Path.IsPathFullyQualified(requested) ? requested : Path.Combine(_scriptDirectory, requested)));
     }
 
     private void RequireWritable(string path)
     {
-        var target = PhysicalResourceAdmission.Read(path, ResourceClaimMode.Mutation, includeDescendants: false);
-        foreach (var readOnly in _configurationTargets)
-        {
-            var protectedClaims = PhysicalResourceAdmission.Read(readOnly, ResourceClaimMode.Mutation, includeDescendants: false);
-            if (target.Any(candidate => protectedClaims.Any(protectedClaim => candidate.ResourceKey == protectedClaim.ResourceKey &&
-                (candidate.Mode == ResourceClaimMode.Mutation || protectedClaim.Mode == ResourceClaimMode.Mutation))))
-                throw new IOException("judgement_configuration_write_rejected");
-        }
-    }
-
-    private static FileStream Open(PhysicalDirectoryHandle directory, string path, bool write)
-    {
-        var handle = directory.OpenFile(Path.GetFileName(path), write);
-        FileStream? stream = null;
-        try
-        {
-            var identity = PhysicalObjectIdentity.Read(handle);
-            stream = new(handle, write ? FileAccess.ReadWrite : FileAccess.Read);
-            if (identity != PhysicalObjectIdentity.Read(path)) throw new IOException("judgement_file_identity_changed");
-            PhysicalObjectIdentity.RequireSingleLink(path); return stream;
-        }
-        catch { if (stream is null) handle.Dispose(); else stream.Dispose(); throw; }
+        if (_configurationTargets.Any(root => Within(root, path) || Within(path, root)))
+            throw new IOException("judgement_configuration_write_rejected");
+        if (File.Exists(path)) PhysicalObjectIdentity.RequireSingleLink(path);
     }
 
     private static bool Within(string root, string path) => path.Equals(root, StringComparison.OrdinalIgnoreCase) ||

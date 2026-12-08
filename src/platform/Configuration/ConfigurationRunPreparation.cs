@@ -35,7 +35,7 @@ public sealed class ConfigurationRunPreparation
         request = RunRequestPolicy.Freeze(request);
         var step = RequireStep(execution.ReadWire(), stepId, request, null);
         ConfigurationTargetPaths.Validate(_instance, request.Resources.Select(item => item.Target).ToArray());
-        return Claims(step, request, request.Resources.SelectMany(item => PhysicalResourceAdmission.Read(item.Target.TargetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
+        return Claims(step, request, request.Resources.SelectMany(item => PathResourceClaims.Read(item.Target.TargetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
     }
 
     public PreparedConfigurationRun Prepare(ResourceOperationLease rootLease, Guid ownerOperationId, FrozenExecutionPlan execution,
@@ -65,14 +65,15 @@ public sealed class ConfigurationRunPreparation
         var held = new List<IDisposable>(); var plans = new List<PreparedConfigurationPlan>();
         try
         {
-            var files = PhysicalResourceAdmission.Prepare(request.Resources.Select(item => item.Target.TargetPath)); held.Add(files);
-            var borrow = rootLease.Borrow(_resources, ownerOperationId, Claims(step, request, files.Claims)); held.Add(borrow);
+            var fileClaims = PathResourceClaims.Merge(request.Resources.SelectMany(item =>
+                PathResourceClaims.Read(item.Target.TargetPath, ResourceClaimMode.Mutation, includeDescendants: true)));
+            var borrow = rootLease.Borrow(_resources, ownerOperationId, Claims(step, request, fileClaims)); held.Add(borrow);
             return borrow.Use(() =>
             {
                 VerifySourceAuthority();
                 var blobs = new RuntimePayloadStore(_instance, _contracts);
                 var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
-                var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
+                var scanner = new FileTreeScanner(SnapshotBudget.Default);
                 foreach (var resource in request.Resources)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -94,16 +95,16 @@ public sealed class ConfigurationRunPreparation
                     var selected = new ConfigurationTaskTransformation(blobs).Select(resource.OperationId, source, captured, cancellationToken, inputTree);
                     var targetPath = ConfigurationTargetPaths.Canonical(resource.Target.TargetPath);
                     var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(targetPath)!);
-                    using var original = archive.CaptureProtected(targetPath, parent, cancellationToken, out var before);
+                    using var original = TreeReadLease.CaptureArchive(targetPath, parent, scanner, blobs, cancellationToken, out var before);
                     var candidate = new ArchivedFileTree(selected, [], selected.Entries.Where(entry => entry.Kind == FileObjectKind.File)
                         .Select(entry => new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)).Distinct().ToArray());
                     var childPlan = new ConfigurationPlanCodec(_instance, blobs).Freeze(new(_instance.InstanceId, resource.OperationId,
                         resource.JournalId, JournalKind.ConfigExchange, targetPath, parent, before, candidate)
-                        { RunState = state.Reference, EditPolicy = resource.Target.WritePolicy, PhysicalClaims = PhysicalResourceAdmission.Read(targetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true) });
+                        { RunState = state.Reference, EditPolicy = resource.Target.WritePolicy, PhysicalClaims = PathResourceClaims.Read(targetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true) });
                     plans.Add(childPlan); held.Add(childPlan);
                 }
-                var observed = PhysicalResourceAdmission.Merge(request.Resources.SelectMany(item => PhysicalResourceAdmission.Read(item.Target.TargetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
-                if (!observed.SequenceEqual(files.Claims)) throw new IOException("configuration_file_admission_changed");
+                var observed = PathResourceClaims.Merge(request.Resources.SelectMany(item => PathResourceClaims.Read(item.Target.TargetPath, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
+                if (!observed.SequenceEqual(fileClaims)) throw new IOException("configuration_file_admission_changed");
                 VerifySourceAuthority();
                 if (historical is null)
                     foreach (var resource in request.Resources) RequireSource(revisions.Read(resource.Target.Address)!, step, resource.Target);
@@ -191,7 +192,7 @@ public sealed class ConfigurationRunPreparation
     }
 
     private static ImmutableArray<ResourceClaim> Claims(ExecutionPlanStep step, ConfigurationRunRequest request, IEnumerable<ResourceClaim> physical) =>
-        PhysicalResourceAdmission.Merge(physical.Concat(request.Resources.Select(item => new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(item.Target.Address), ResourceClaimMode.Mutation)))
+        PathResourceClaims.Merge(physical.Concat(request.Resources.Select(item => new ResourceClaim(ProfileSnapshotService.Revisions.ResourceKey(item.Target.Address), ResourceClaimMode.Mutation)))
             .Concat([new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new($"configuration:script:{step.ScriptId}", ResourceClaimMode.Mutation)]));
 }
