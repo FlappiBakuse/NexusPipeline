@@ -10,7 +10,7 @@ import time
 import zipfile
 
 from build_product import build_environment
-from contract_checks import check_contracts
+from source_checks import check_contracts
 from contract_codegen import public_contract_files
 from sdk_workspace import records, synchronize
 from source_snapshot import digest, source_files, write_json, ordinary_path

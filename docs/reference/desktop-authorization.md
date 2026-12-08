@@ -23,7 +23,7 @@ Host 的 `desktop` 入口负责拉起固定载荷中的唯一 Electron 壳，并
 插件使用桌面能力须将已鉴权的 frontend client grant 与当前原生桌面会话绑定，仅登记主进程的真实 TCP 连接可建立绑定，且客户端 ID 须与 grant 完全一致。Electron 主 frame 先验签再发布绑定；文档换代、退出或 grant 退役即撤销资格。
 
 - **只读与交互分离**：`Desktop.ReadClientAsync` 仅查询 `IsBound` 与 `CanCapture`，不授予交互权限；`RequireClientAsync` 则要求当前注册的 Desktop 操作、原 client 与两端生命周期全部有效（普通调用、自报 `IsLocal` 或全局桌面在线状态均不能替代）。`Desktop.CaptureAsync` 另需声明 `desktopAccess: ["interactive-login"]` 与明确的 `loginOrigins`（不借用后台网络源权限），且 `CanCapture` 依赖原生主进程近期的采集协议确认。
-- **受控登录壳与数据边界**：Host 冻结允许来源、Cookie/Storage/被动 JSON 选择器、完成谓词与可选登录点击规则（点击规则仅在已登记 HTTPS 起始页主文档运行，最多等 30 秒，由桌面执行固定 DOM 匹配点击）。登录壳主 frame 提供前进、后退、刷新、取消与完成，与官方页面分离装载；用户点击完成后才采样并验证候选，秘密结果仅以可销毁内存草稿返回，禁止普通 JSON 序列化。预检与 Core 共用上限：单值 32,768 UTF-16 代码单元、合计 65,536、最多 28 项、JSON 深度 16、拒绝重复键（桌面限额由 `tooling/browser_login_contract.py` 从 Core 生成）。
+- **受控登录壳与数据边界**：Host 冻结允许来源、Cookie/Storage/被动 JSON 选择器、完成谓词与可选登录点击规则（点击规则仅在已登记 HTTPS 起始页主文档运行，最多等 30 秒，由桌面执行固定 DOM 匹配点击）。登录壳主 frame 提供前进、后退、刷新、取消与完成，与官方页面分离装载；用户点击完成后才采样并验证候选，秘密结果仅以可销毁内存草稿返回，禁止普通 JSON 序列化。预检与 Core 共用上限：单值 32,768 UTF-16 代码单元、合计 65,536、最多 28 项、JSON 深度 16、拒绝重复键（桌面限额由 `tooling/contract_codegen.py` 从 Core 生成）。
 - **隔离清理与超时**：每次采集使用独立内存分区，须待主窗口与受控弹窗关闭、网络结束且存储缓存清理完毕后才确认结果。原请求、client 或激活退役后拒绝迟到候选，并保持 SDK 借用直至原生清理确认或进程确切退出；清理超时报告 `browser_login_cleanup_unconfirmed`，保留未释放声明并拒绝迟到秘密。Desktop 插件 HTTP 上限 6 分钟、采集等待上限 5 分钟（普通业务调用维持 30 秒），取消信号同步传播至采集 owner。
 
 ## 退出与维护许可

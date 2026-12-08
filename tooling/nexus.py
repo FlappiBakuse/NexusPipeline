@@ -8,11 +8,10 @@ sys.dont_write_bytecode = True
 
 from build_product import build_product
 from desktop_bundle import bundle_desktop
-from source_checks import check_source
+from source_checks import check_contracts, check_source
 from source_lint import check_text, source_names
 from version_guard import emit as emit_versions, inspect as inspect_versions
 from source_snapshot import export_source
-from contract_checks import check_contracts
 from test_runner import run_tests
 from dependency_locks import update_locks
 from storage_experiment import run_experiment

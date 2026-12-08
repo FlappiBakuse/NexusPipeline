@@ -2,8 +2,8 @@
   "files": [
     {
       "path": "apps/desktop/browser-login-limits.generated.cjs",
-      "generator": "tooling/browser_login_contract.py",
-      "verifyCommand": ["python", "-B", "tooling/browser_login_contract.py", "--check"],
+      "generator": "tooling/contract_codegen.py",
+      "verifyCommand": ["python", "-B", "tooling/contract_codegen.py", "--check"],
       "reason": "Desktop login prechecks use the authoritative Core value length, aggregate and JSON depth limits."
     },
     {
