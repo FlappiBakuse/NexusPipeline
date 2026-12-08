@@ -16,6 +16,10 @@ internal static class ProcessOutputFixture
             if (checkpoint > 0) await Console.OpenStandardOutput().WriteAsync("done\n"u8.ToArray());
             return 0;
         }
+        if (args is ["bettergi-restart", var restartConfiguration, var restartLog])
+            return await BetterGiRetryOutput.RunAsync(restartConfiguration, restartLog);
+        if (args is ["bettergi-mail-failed", var mailConfiguration, var mailLog])
+            return await BetterGiOutput.RunAsync(mailConfiguration, mailLog);
         if (args is not [var mode, var marker]) return 2;
         if (mode is "family-root" or "family-child")
         {
