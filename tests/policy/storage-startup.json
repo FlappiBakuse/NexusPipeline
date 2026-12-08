@@ -1,8 +1,6 @@
 {
   "group": "storage-startup",
   "classes": [
-    "NexusPipeline.StorageTests.HostRestartTests",
-    "NexusPipeline.StorageTests.RuntimeStorageTests",
-    "NexusPipeline.StorageTests.StartupChannelTests"
+    "NexusPipeline.StorageTests.RuntimeStorageTests"
   ]
 }

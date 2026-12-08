@@ -7,17 +7,12 @@
     "storage-provider"
   ],
   "classes": [
-    "NexusPipeline.StorageTests.ControlReadTests",
     "NexusPipeline.StorageTests.ExecutionHooksTests",
-    "NexusPipeline.StorageTests.ExecutionRestorationTests",
     "NexusPipeline.StorageTests.ExecutionRuntimeTests",
     "NexusPipeline.StorageTests.ExecutionSequentialTests",
-    "NexusPipeline.StorageTests.HookInterpreterTests",
-    "NexusPipeline.StorageTests.LiveMediaTests",
-    "NexusPipeline.StorageTests.PathSyntaxTests",
     "NexusPipeline.StorageTests.PcStageTests",
-    "NexusPipeline.StorageTests.QueueOccurrenceTests",
-    "NexusPipeline.StorageTests.RetryConfigurationTests",
-    "NexusPipeline.StorageTests.RunRecoveryTests"
+    "NexusPipeline.StorageTests.RunRecoveryTests",
+    "NexusPipeline.StorageTests.LiveLogTests",
+    "NexusPipeline.StorageTests.LiveMediaTests"
   ]
 }

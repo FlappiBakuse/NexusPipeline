@@ -1,7 +1,7 @@
 {
   "group": "storage-config-output",
   "classes": [
-    "NexusPipeline.StorageTests.ExecutionRestorationTests",
-    "NexusPipeline.StorageTests.RunControllerTests"
+    "NexusPipeline.StorageTests.RunControllerTests",
+    "NexusPipeline.StorageTests.RunRecoveryTests"
   ]
 }

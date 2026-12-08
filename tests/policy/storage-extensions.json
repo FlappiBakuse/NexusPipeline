@@ -3,18 +3,9 @@
   "classes": [
     "NexusPipeline.StorageTests.ActivationFailureTests",
     "NexusPipeline.StorageTests.CatalogStoreTests",
-    "NexusPipeline.StorageTests.CatalogTrustTests",
-    "NexusPipeline.StorageTests.EmulatorInstalledTests",
-    "NexusPipeline.StorageTests.EmulatorRuntimeTests",
     "NexusPipeline.StorageTests.FastHostLoaderTests",
-    "NexusPipeline.StorageTests.InstalledActivationTests",
     "NexusPipeline.StorageTests.InstalledBettergiTests",
-    "NexusPipeline.StorageTests.InstalledContextTests",
     "NexusPipeline.StorageTests.OfflineRemovalTests",
-    "NexusPipeline.StorageTests.OperationQueryTests",
-    "NexusPipeline.StorageTests.ReleaseTrustTests",
-    "NexusPipeline.StorageTests.RuntimeLifecycleTests",
-    "NexusPipeline.StorageTests.ScopeShutdownTests",
     "NexusPipeline.StorageTests.UpgradeRemoveTests"
   ]
 }

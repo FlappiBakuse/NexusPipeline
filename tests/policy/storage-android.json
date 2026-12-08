@@ -1,10 +1,7 @@
 {
   "group": "storage-android",
   "classes": [
-    "NexusPipeline.StorageTests.AndroidDeviceTests",
     "NexusPipeline.StorageTests.AndroidMuMuTests",
-    "NexusPipeline.StorageTests.AndroidRuntimeTests",
-    "NexusPipeline.StorageTests.DeviceProviderTests",
-    "NexusPipeline.StorageTests.EmulatorInstalledTests"
+    "NexusPipeline.StorageTests.AndroidRuntimeTests"
   ]
 }

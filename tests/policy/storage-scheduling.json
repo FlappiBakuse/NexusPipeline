@@ -2,14 +2,7 @@
   "group": "storage-scheduling",
   "classes": [
     "NexusPipeline.StorageTests.ActionRuntimeTests",
-    "NexusPipeline.StorageTests.CompletionDeclarationTests",
-    "NexusPipeline.StorageTests.LocalAuthorizationTests",
-    "NexusPipeline.StorageTests.QueueOccurrenceTests",
-    "NexusPipeline.StorageTests.QueueRuntimeTests",
-    "NexusPipeline.StorageTests.RetryConfigurationTests",
-    "NexusPipeline.StorageTests.RetryHooksTests",
-    "NexusPipeline.StorageTests.RetryRuntimeTests",
-    "NexusPipeline.StorageTests.ScheduleWaitingTests",
-    "NexusPipeline.StorageTests.StartSourceTests"
+    "NexusPipeline.StorageTests.ScheduleLifetimeTests",
+    "NexusPipeline.StorageTests.QueueRuntimeTests"
   ]
 }

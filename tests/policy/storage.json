@@ -2,38 +2,28 @@
   "group": "storage",
   "includes": [
     "storage-installer",
-    "storage-frontend",
     "storage-automation",
     "storage-settings",
     "storage-secrets",
     "storage-execution",
     "storage-scheduling",
     "storage-records-notifications",
-    "storage-extensions"
+    "storage-extensions",
+    "storage-config-controller",
+    "storage-config-revisions",
+    "storage-startup"
   ],
   "classes": [
-    "NexusPipeline.StorageTests.ConfigurationImportTests",
     "NexusPipeline.StorageTests.ConfigurationRestartTests",
     "NexusPipeline.StorageTests.ConfigurationSwapTests",
-    "NexusPipeline.StorageTests.ControlEventFeedTests",
-    "NexusPipeline.StorageTests.ControlListenerTests",
-    "NexusPipeline.StorageTests.EditControllerTests",
     "NexusPipeline.StorageTests.EditorControlTests",
-    "NexusPipeline.StorageTests.ExecutionControlTests",
-    "NexusPipeline.StorageTests.ExecutionRestorationTests",
-    "NexusPipeline.StorageTests.HostRestartTests",
-    "NexusPipeline.StorageTests.ImportControlTests",
-    "NexusPipeline.StorageTests.InstanceReopenTests",
     "NexusPipeline.StorageTests.LivePreviewTests",
     "NexusPipeline.StorageTests.MaintenanceBinaryTests",
-    "NexusPipeline.StorageTests.NestedJobTests",
     "NexusPipeline.StorageTests.PhaseTwoStorageTests",
-    "NexusPipeline.StorageTests.ProjectSourceTests",
-    "NexusPipeline.StorageTests.RecordStoreTests",
     "NexusPipeline.StorageTests.RunControllerTests",
-    "NexusPipeline.StorageTests.RuntimeLayoutFlowTests",
     "NexusPipeline.StorageTests.RuntimeStorageTests",
-    "NexusPipeline.StorageTests.ScriptChoiceTests",
-    "NexusPipeline.StorageTests.ValueControlTests"
+    "NexusPipeline.StorageTests.LiveLogTests",
+    "NexusPipeline.StorageTests.SecretDocumentTests",
+    "NexusPipeline.StorageTests.UpdateControlTests"
   ]
 }

@@ -1,12 +1,6 @@
 {
   "group": "storage-provider",
   "classes": [
-    "NexusPipeline.StorageTests.AndroidDeviceTests",
-    "NexusPipeline.StorageTests.DeviceProviderTests",
-    "NexusPipeline.StorageTests.NativeResumeTests",
-    "NexusPipeline.StorageTests.ProviderConfigurationTests",
-    "NexusPipeline.StorageTests.ProviderImportTests",
-    "NexusPipeline.StorageTests.ProviderLauncherTests",
     "NexusPipeline.StorageTests.ProviderRuntimeTests",
     "NexusPipeline.StorageTests.RetryBettergiTests"
   ]

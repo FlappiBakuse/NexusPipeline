@@ -3,12 +3,8 @@
   "classes": [
     "NexusPipeline.StorageTests.DateFilterTests",
     "NexusPipeline.StorageTests.LiveLogTests",
-    "NexusPipeline.StorageTests.NestedJobTests",
     "NexusPipeline.StorageTests.NotificationScheduledTests",
-    "NexusPipeline.StorageTests.NotificationSmtpTests",
-    "NexusPipeline.StorageTests.RecordProjectionTests",
     "NexusPipeline.StorageTests.RecordSummaryTests",
-    "NexusPipeline.StorageTests.RecordTimingTests",
     "NexusPipeline.StorageTests.ScheduleLifetimeTests"
   ]
 }

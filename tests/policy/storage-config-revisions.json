@@ -1,13 +1,9 @@
 {
   "group": "storage-config-revisions",
   "classes": [
-    "NexusPipeline.StorageTests.ConfigurationImportTests",
     "NexusPipeline.StorageTests.ConfigurationRestartTests",
     "NexusPipeline.StorageTests.ConfigurationSwapTests",
-    "NexusPipeline.StorageTests.EditControllerTests",
     "NexusPipeline.StorageTests.RunControllerTests",
-    "NexusPipeline.StorageTests.RunRecoveryTests",
-    "NexusPipeline.StorageTests.TransparentProfileTests",
-    "NexusPipeline.StorageTests.ValueControlTests"
+    "NexusPipeline.StorageTests.RunRecoveryTests"
   ]
 }

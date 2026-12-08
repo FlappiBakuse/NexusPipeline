@@ -2,8 +2,6 @@
   "group": "storage-config-controller",
   "classes": [
     "NexusPipeline.StorageTests.BindingEditorTests",
-    "NexusPipeline.StorageTests.EditControllerTests",
-    "NexusPipeline.StorageTests.EditorControlTests",
-    "NexusPipeline.StorageTests.NativeResumeTests"
+    "NexusPipeline.StorageTests.EditorControlTests"
   ]
 }

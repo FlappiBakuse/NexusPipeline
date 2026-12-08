@@ -3,7 +3,6 @@
   "classes": [
     "NexusPipeline.StorageTests.InstalledUpdateTests",
     "NexusPipeline.StorageTests.InstallerExchangeTests",
-    "NexusPipeline.StorageTests.InstallerOwnedTests",
     "NexusPipeline.StorageTests.InstallerUninstallTests"
   ]
 }

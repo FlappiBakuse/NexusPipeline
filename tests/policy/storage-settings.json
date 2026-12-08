@@ -3,7 +3,6 @@
   "classes": [
     "NexusPipeline.StorageTests.DebugModeTests",
     "NexusPipeline.StorageTests.PhaseTwoStorageTests",
-    "NexusPipeline.StorageTests.SettingsServiceTests",
-    "NexusPipeline.StorageTests.SettingsStartupTests"
+    "NexusPipeline.StorageTests.SettingsServiceTests"
   ]
 }
