@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using NexusPipeline.Core.Configuration;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -7,10 +7,10 @@ internal sealed class DatabaseCopy
 {
     private readonly string _root;
     private readonly PhysicalObjectIdentity _identity;
-    private readonly FileObjectDeletion[] _files;
+    private readonly Dictionary<string, ConfigFingerprint> _files;
     private readonly PhysicalObjectIdentity _parent;
 
-    private DatabaseCopy(string root, PhysicalObjectIdentity identity, FileObjectDeletion[] files)
+    private DatabaseCopy(string root, PhysicalObjectIdentity identity, Dictionary<string, ConfigFingerprint> files)
     {
         _root = root; _identity = identity; _files = files;
         _parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(root)!);
@@ -18,41 +18,34 @@ internal sealed class DatabaseCopy
 
     internal static DatabaseCopy Capture(string root, PhysicalObjectIdentity identity)
     {
-        using var lease = StableDirectoryLease.Acquire(root);
+        root = PathGuard.Resolve(root, root);
         if (PhysicalObjectIdentity.Read(root) != identity) throw new IOException("inspection_copy_replaced");
-        var files = Directory.EnumerateFileSystemEntries(root).Select(path =>
+        var files = Directory.EnumerateFileSystemEntries(root).ToDictionary(path => path, path =>
         {
+            path = PathGuard.Resolve(root, path);
             if (!Known(path) || !File.Exists(path)) throw new IOException("inspection_copy_unknown_entry");
-            PhysicalObjectIdentity.RequireSingleLink(path);
             using var input = File.OpenRead(path);
-            return new FileObjectDeletion(path, identity, PhysicalObjectIdentity.Read(input.SafeFileHandle),
-                FileObjectKind.File, input.Length, Convert.ToHexStringLower(SHA256.HashData(input)));
-        }).ToArray();
+            var length = input.Length;
+            return new ConfigFingerprint(length, ConfigFingerprint.HashFile(input, length, default, null));
+        }, StringComparer.OrdinalIgnoreCase);
         Console.Error.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { kind = "startup.database-copy-capture",
-            digestReadBytes = files.Sum(file => file.SizeBytes) }));
+            digestReadBytes = files.Values.Sum(file => file.Length) }));
         return new(root, identity, files);
     }
 
     internal void Discard()
     {
         using var timing = StartupProfile.Measure("database.discard");
-        using (var lease = StableDirectoryLease.Acquire(_root))
-        {
-            if (PhysicalObjectIdentity.Read(_root) != _identity) throw new IOException("inspection_copy_replaced");
-            var actual = Directory.EnumerateFileSystemEntries(_root).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (actual.Any(path => !Known(path)) || _files.Any(file => !actual.Contains(file.Path)))
-                throw new IOException("inspection_copy_unknown_entry");
-            // Capture verifies the whole group once; compare the original members before deleting any file.
-            var final = Capture(_root, _identity);
-            var current = final._files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-            foreach (var file in _files)
-                if (!current.TryGetValue(file.Path, out var observed) || observed != file)
-                    throw new IOException("inspection_copy_changed");
-            foreach (var file in final._files) PhysicalObjectDeletion.DeleteInspectionCopy(file);
-            Console.Error.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { kind = "startup.database-copy-delete",
-                digestReadBytes = final._files.Sum(file => file.SizeBytes) }));
-        }
-        PhysicalObjectDeletion.DeleteVerified(new(_root, _parent, _identity, FileObjectKind.Directory, 0, null));
+        var parent = Path.GetDirectoryName(_root)!;
+        if (PhysicalObjectIdentity.Read(parent) != _parent) throw new IOException("inspection_copy_replaced");
+        // Capture verifies the whole group before any file is removed.
+        var current = Capture(_root, _identity)._files;
+        if (_files.Count != current.Count || _files.Any(file => !current.TryGetValue(file.Key, out var observed) || observed != file.Value))
+            throw new IOException("inspection_copy_changed");
+        foreach (var file in current.Keys) File.Delete(PathGuard.Resolve(_root, file));
+        Console.Error.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { kind = "startup.database-copy-delete",
+            digestReadBytes = current.Values.Sum(file => file.Length) }));
+        Directory.Delete(PathGuard.Resolve(parent, _root));
     }
 
     private static bool Known(string path) => Path.GetFileName(path) == DatabaseLayout.FileName;
