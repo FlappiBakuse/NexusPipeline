@@ -24,7 +24,7 @@ internal sealed class FileLogFixture : IAsyncDisposable
     internal AcceptedExecutionAdmission Accepted { get; }
     internal StepWriterScope Scope { get; }
     internal ConfigurationWriterProcess? Writer { get; }
-    internal ConfigurationRunController? Controller { get; }
+    internal ScriptConfigRunSession? Controller { get; }
     internal StepEvidenceCollector Collector { get; private set; } = null!;
     internal StepEvidenceBinding Binding { get; private set; } = null!;
     internal StepJudgementWorker? Worker { get; private set; }

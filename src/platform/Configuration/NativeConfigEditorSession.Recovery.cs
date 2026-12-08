@@ -14,32 +14,18 @@ public sealed partial class NativeConfigEditorSession
         lease.VerifyHeld(instance);
         try
         {
-            if (!database.Recovery.RequiresConfirmation) new ActiveRunBackups(instance, lease).ReconcileCompleted();
-            var store = new ConfigurationEditStore(instance, database, contracts);
-            var journals = new OperationRecoveryStore(database);
-            foreach (var (sessionId, subject) in OpenSessions(database))
+            if (!database.Recovery.RequiresConfirmation)
             {
-                var session = store.Read(sessionId, subject)!;
-                if (!session.IsDraft && session.Phase != ConfigurationEditPhase.Prepared && !IsBindingProfile(session) ||
-                    session.Resources.Any(resource =>
-                    journals.FindJournal(resource.JournalId) is not { Phase: JournalPhase.Committed })) continue;
-                var cancel = new ConfigurationEditCancel(sessionId, session.Revision);
-                store.Cancel(ConfigurationEditStore.CancelIdentity(Guid.NewGuid(), subject, cancel), cancel, DateTimeOffset.UtcNow);
+                new ActiveRunBackups(instance, lease).ReconcileCompleted();
+                database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, """
+                    UPDATE main.operations AS o SET status='completed'
+                    WHERE status='accepted' AND operation_kind IN ('configuration.edit.begin','configuration.edit.begin-draft')
+                        AND NOT EXISTS (SELECT 1 FROM main.operation_journals j WHERE j.operation_id=o.operation_id AND j.phase<>'committed')
+                        AND NOT EXISTS (SELECT 1 FROM main.active_backups b WHERE b.run_id=o.operation_id);
+                    """), durable: false);
             }
             ConfigurationRecoveryHolds.Publish(database, index, payloadRoots);
         }
         catch { index.BlockUnknown("configuration_edit_reconciliation_required"); throw; }
-    }
-
-    private static IReadOnlyList<(Guid Id, string Subject)> OpenSessions(NexusStateDatabase database)
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT s.session_id,o.subject_id FROM main.configuration_edit_sessions s JOIN main.operations o ON o.operation_id=s.session_id WHERE s.phase IN (0,1) LIMIT 4097;";
-        var sessions = new List<(Guid, string)>();
-        using var row = command.ExecuteReader();
-        while (row.Read()) sessions.Add((Guid.Parse(row.GetString(0)), row.GetString(1)));
-        if (sessions.Count > 4096) throw new IOException("configuration_edit_inventory_limit");
-        return sessions;
     }
 }

@@ -1,6 +1,7 @@
 using NexusPipeline.Platform.Composition;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
@@ -13,6 +14,44 @@ namespace NexusPipeline.Platform.Configuration;
 
 public sealed partial class ProfileSnapshotService(RuntimeInstance instance)
 {
+    private sealed record ConfigurationSnapshotDocument(string Format, int Version, FileTreeSnapshot Tree);
+
+    private static readonly JsonSerializerOptions SnapshotJson = new(JsonSerializerDefaults.Web)
+        { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
+
+    internal static BlobReference WriteSnapshot(RuntimePayloadStore blobs, FileTreeSnapshot tree) => blobs.PersistPlan(EncodeSnapshot(FileTreePolicy.Freeze(tree)));
+
+    internal static FileTreeSnapshot ReadSnapshot(RuntimePayloadStore blobs, BlobReference manifest, List<IDisposable>? held = null)
+    {
+        if (manifest.SizeBytes is < 1 or > StrictJson.MaximumBytes || manifest.RelativePath != $"blobs/plans/{manifest.Sha256}.json")
+            throw new IOException("configuration_snapshot_reference_invalid");
+        var input = blobs.OpenVerified(manifest);
+        held?.Add(input);
+        try
+        {
+            return DecodeSnapshot(input);
+        }
+        catch (Exception error) when (error is ConfigurationException or JsonException or ArgumentException)
+        { throw new IOException("configuration_snapshot_invalid", error); }
+        finally { if (held is null) input.Dispose(); }
+    }
+
+    private static FileTreeSnapshot DecodeSnapshot(Stream input)
+    {
+        var bytes = new byte[checked((int)input.Length)];
+        input.ReadExactly(bytes);
+        using var document = StrictJson.Parse(bytes);
+        var value = document.Deserialize<ConfigurationSnapshotDocument>(SnapshotJson);
+        if (value is null || value.Format != "nexus.configuration.snapshot" || value.Version != 1)
+            throw new IOException("configuration_snapshot_format_unknown");
+        var tree = FileTreePolicy.Freeze(value.Tree);
+        if (!EncodeSnapshot(tree).AsSpan().SequenceEqual(bytes)) throw new IOException("configuration_snapshot_encoding_unknown");
+        return tree;
+    }
+
+    private static byte[] EncodeSnapshot(FileTreeSnapshot tree) =>
+        JsonSerializer.SerializeToUtf8Bytes(new ConfigurationSnapshotDocument("nexus.configuration.snapshot", 1, tree), SnapshotJson);
+
     private const int MaximumManifestBytes = 8 * 1024 * 1024;
     private readonly RuntimeLayout _layout = new(instance);
     private readonly object _gate = new();
@@ -235,7 +274,7 @@ public sealed partial class ProfileSnapshotService(RuntimeInstance instance)
             bindings = database.AutomationConfig.Read(connection, null).Catalog.Bindings.ToDictionary(binding => binding.Id);
         }
         catch (Exception error) when (IsProfileFailure(error)) { failed(".manifests", error.Message); return; }
-        var codec = new ConfigurationSnapshotCodec(new(instance, new ContractReader()));
+        var blobs = new RuntimePayloadStore(instance, new());
         foreach (var bindingDirectory in Directory.EnumerateDirectories(ManifestRoot))
         foreach (var resource in EnumerateResources(bindingDirectory))
         {
@@ -254,7 +293,7 @@ public sealed partial class ProfileSnapshotService(RuntimeInstance instance)
                     item.Version.Contract, item.Tree);
                 database.Write((connection, transaction) =>
                 {
-                    ConfigurationRevisionRows.Insert(connection, transaction, revision, codec.Write(item.Tree));
+                    ConfigurationRevisionRows.Insert(connection, transaction, revision, WriteSnapshot(blobs, item.Tree));
                     WriteRow(connection, transaction, item);
                     return 0;
                 }, durable: true);

@@ -10,24 +10,6 @@ namespace NexusPipeline.Platform.Configuration;
 
 internal sealed class WriterAdmissionStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
-    internal void RequireEditorAdmission(Guid operationId)
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_edit_sessions WHERE session_id=$operation AND phase IN (0,1) AND writer_gate=0);";
-        command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        if ((long)command.ExecuteScalar()! != 1) throw new IOException("configuration_editor_start_closed");
-    }
-
-    internal void CloseEditorAdmission(Guid operationId) => database.Write((connection, transaction) =>
-    {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "UPDATE main.configuration_edit_sessions SET writer_gate=1 WHERE session_id=$operation AND phase IN (0,1);";
-        command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        if (command.ExecuteNonQuery() != 1) throw new IOException("configuration_editor_close_unbound");
-        return true;
-    }, false);
-
     internal void RequireRunAdmission(Guid operationId)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);

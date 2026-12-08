@@ -150,8 +150,8 @@ internal static class ApplicationHost
             instanceLease, resources, payloadRoots, extensions.Activator, null, null, null);
         services.Admission.ConfigureEmulators(emulators);
         builder.Services.AddSingleton<ITaskAdapterPort>(taskAdapters);
-        var execution = services.Consumer;
-        var savedConfiguration = new ConfigurationValueService(runtime.Database, new(instance, runtime.Database, contracts),
+        var execution = services.Queue;
+        var savedConfiguration = new ValueService(runtime.Database, new(instance, runtime.Database, contracts),
             instanceLease, resources, providers);
         var configurationValues = new NexusPipeline.Host.Control.Configuration.ConfigurationValueUseCases(savedConfiguration);
         var importService = new ConfigurationImportService(instance, runtime.Database, contracts, instanceLease, resources, providers: providers);
@@ -307,9 +307,8 @@ internal static class ApplicationHost
         var extensionFrontend = new ExtensionFrontendControl(controlAuthority, extensions.Activator); extensionFrontend.Map(app);
         if (desktop is not null) new NativeFrontendControl(controlAuthority, extensionFrontend.Clients, desktop, nativeClients).Map(app);
         if (desktop is not null) new DesktopLoginControl(controlAuthority, desktop, browserLogins, contracts).Map(app);
-        var bindingEditor = new BindingEditorService(instance, runtime.Database, contracts, resources, configurationEdits,
-            new ScriptSourceService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator));
-        new NativeConfigurationControl(controlAuthority, bindingEditor, configurationEdits).Map(app);
+        var editorSources = new ScriptSourceService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator);
+        new NativeConfigurationControl(controlAuthority, editorSources, configurationEdits).Map(app);
         new ConfigurationImportControl(controlAuthority, configurationImports).Map(app);
         await using var mediaControl = new NexusPipeline.Host.Control.Media.MediaUseCases(instance.InstanceId, services.LiveMedia);
         new MediaControl(controlAuthority, mediaControl, contracts).Map(app);

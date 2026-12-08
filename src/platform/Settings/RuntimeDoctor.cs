@@ -72,7 +72,10 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
                 !recovery.IsReady ? "unverified" : recovery.Isolations.Count != 0 ? "isolated" :
                 recovery.ResourceHolds.Count != 0 ? "pending" : "ready", queues, waiting, extensionCount, managed, data, tail)
             {
-                OpenConfigurationCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.configuration_edit_sessions WHERE phase IN (0,1);"),
+                OpenConfigurationCount = Count(connection, transaction, """
+                    SELECT COUNT(*) FROM main.operations WHERE status='accepted'
+                        AND operation_kind IN ('configuration.edit.begin','configuration.edit.begin-draft');
+                    """),
                 PendingExtensionCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.operations WHERE operation_kind='extension.apply' AND status='accepted';"),
                 PendingUpdateCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.operations WHERE operation_kind='maintenance.update' AND status='accepted';"),
                 Extensions = ReadExtensions(connection, transaction, installed)

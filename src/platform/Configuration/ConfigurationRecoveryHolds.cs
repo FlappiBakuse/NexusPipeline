@@ -32,7 +32,8 @@ public static class ConfigurationRecoveryHolds
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT session_id,session_id,NULL FROM main.configuration_edit_sessions WHERE phase IN (0,1) " +
+            command.CommandText = "SELECT operation_id,operation_id,NULL FROM main.operations WHERE status='accepted' " +
+                "AND operation_kind IN ('configuration.edit.begin','configuration.edit.begin-draft') " +
                 "UNION ALL SELECT session_id,owner_operation_id,parent_journal_id FROM main.configuration_run_sessions WHERE phase IN (0,1) LIMIT 4097;";
             using var rows = command.ExecuteReader();
             while (rows.Read()) groups.Add((rows.GetGuid(0), rows.GetGuid(1), rows.IsDBNull(2) ? null : rows.GetGuid(2)));

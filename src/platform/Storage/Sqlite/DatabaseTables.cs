@@ -45,7 +45,6 @@ internal static class DatabaseTables
         ["config_profiles"] = DatabaseDomain.Configuration,
         ["active_backups"] = DatabaseDomain.Configuration,
         ["active_backup_items"] = DatabaseDomain.Configuration,
-        ["configuration_edit_sessions"] = DatabaseDomain.Configuration,
         ["configuration_run_sessions"] = DatabaseDomain.Configuration,
         ["configuration_run_resources"] = DatabaseDomain.Configuration,
         ["execution_provider_launcher_roots"] = DatabaseDomain.Runtime,

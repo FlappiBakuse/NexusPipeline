@@ -54,8 +54,9 @@ public sealed class OperationWriterStore(NexusStateDatabase database)
             command.Transaction = transaction;
             command.CommandText = "INSERT INTO main.journal_writer_jobs SELECT $journal,$writer,$job,$session WHERE EXISTS " +
                 "(SELECT 1 FROM main.operation_journals WHERE journal_id=$journal AND (phase='prepared' OR $grouped=1 AND phase='applied')) AND NOT EXISTS " +
-                "(SELECT 1 FROM main.configuration_edit_sessions s JOIN main.operation_journals j ON j.operation_id=s.session_id WHERE j.journal_id=$journal AND s.writer_gate=1) AND NOT EXISTS " +
-                "(SELECT 1 FROM main.configuration_edit_sessions s JOIN main.operation_journals j ON j.operation_id=s.session_id JOIN main.journal_writer_jobs b ON b.journal_id=j.journal_id WHERE j.journal_id=$journal) AND NOT EXISTS " +
+                "(SELECT 1 FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id " +
+                "WHERE j.journal_id=$journal AND j.operation_kind='configEdit' AND (o.status<>'accepted' OR EXISTS " +
+                "(SELECT 1 FROM main.journal_writer_jobs b WHERE b.journal_id=j.journal_id))) AND NOT EXISTS " +
                 "(SELECT 1 FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s ON s.session_id=r.session_id WHERE r.journal_id=$journal AND s.writer_gate=1) AND NOT EXISTS " +
                 "(SELECT 1 FROM main.configuration_run_resources r JOIN main.journal_writer_jobs b ON b.journal_id=r.journal_id WHERE r.journal_id=$journal AND $grouped=0) AND NOT EXISTS " +
                 "(SELECT 1 FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id WHERE j.journal_id=$journal AND o.operation_kind='execution.start');";

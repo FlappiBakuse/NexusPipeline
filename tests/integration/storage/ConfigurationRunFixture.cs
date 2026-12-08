@@ -185,13 +185,13 @@ internal sealed class ConfigurationRunFixture : IDisposable
         new RunAttemptAcceptance(Source.Instance, new(), Source.Database, null).Accept(new(Owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
     internal void Install(Guid journalId)
     {
-        new ConfigurationEditExchange(Source.Instance, Source.Database, new()).Install(journalId, default);
+        ConfigurationRecoverySession.Install(Source.Instance, Source.Database, new(), journalId, default);
         _installed.Add(journalId);
     }
     internal void Restore()
     {
         foreach (var id in _installed)
-            Assert.Equal(ConfigurationRecoveryResult.Restored, new ConfigurationEditExchange(Source.Instance, Source.Database, new()).Restore(id));
+            Assert.Equal(ConfigurationRecoveryResult.Restored, ConfigurationRecoverySession.Restore(Source.Instance, Source.Database, new(), id));
         _installed.Clear(); VerifyOriginal();
     }
     internal void SaveAgain()

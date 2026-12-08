@@ -159,14 +159,14 @@ internal sealed class PreparedHookResult
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly StoppedConfigurationEditor? _stopped;
     internal StepEvidenceBinding Binding { get; }
     internal string Role { get; }
     private readonly BlobReference _artifact;
 
     private PreparedHookResult(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, string role, BlobReference artifact, ConfigurationWriterProcess? writer, StoppedConfigurationEditor? stopped, ConfigurationRunController? controller)
+        StepEvidenceBinding binding, string role, BlobReference artifact, ConfigurationWriterProcess? writer, StoppedConfigurationEditor? stopped, ScriptConfigRunSession? controller)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
         Binding = binding; Role = role; _artifact = artifact; _writer = writer; _stopped = stopped; _controller = controller;
@@ -188,7 +188,7 @@ internal sealed class PreparedHookResult
     }
 
     internal static PreparedHookResult Live(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, string role, RawOutputReference raw, ConfigurationRunController controller, StoppedConfigurationEditor stopped)
+        StepEvidenceBinding binding, string role, RawOutputReference raw, ScriptConfigRunSession controller, StoppedConfigurationEditor stopped)
     {
         lease.VerifyHeld(instance);
         return controller.UseStepEvidence<PreparedHookResult>(binding, stopped, (root, code) =>

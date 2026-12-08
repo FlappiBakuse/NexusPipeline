@@ -53,7 +53,6 @@ public sealed class BindingEditorTests
 
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, resources, contracts,
             fixture.Installation.Roots, fixture.Installation.Activator);
-        var editor = new BindingEditorService(source.Instance, source.Database, contracts, resources, controller, sources);
         var request = new BindingEditorSelection(Guid.NewGuid(), binding.Id, draft ? 0 : 1, script.Revision, null)
         {
             Draft = draft ? new(binding.UserId, script.Id, script.Revision) : null
@@ -61,24 +60,24 @@ public sealed class BindingEditorTests
         try
         {
             if (exitsBeforeSave) File.WriteAllText(empty, "");
-            var offered = await editor.OpenAsync("editor", request, () => { }, default);
+            var offered = await controller.OpenBindingAsync(sources, "editor", request, () => { }, default);
             Assert.Null(offered.Session);
             Assert.Equal(2, offered.Options.Count);
             if (exitsBeforeSave) File.Delete(empty);
             var selected = request with { CandidateId = offered.Options[0].Id };
-            var session = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor", selected, () => { }, default)).Session);
+            var session = Assert.IsType<ConfigurationEditStatus>((await controller.OpenBindingAsync(sources, "editor", selected, () => { }, default)).Session);
             var pid = await WaitEditorAsync(directory);
             var revised = selected with { ExpectedScriptRevision = script.Revision + 1,
                 Draft = selected.Draft is { } owner ? owner with { ScriptRevision = script.Revision + 1 } : null };
-            await Assert.ThrowsAsync<OperationConflictException>(() => editor.OpenAsync("editor", revised, () => { }, default));
-            var original = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor", selected, () => { }, default)).Session);
+            await Assert.ThrowsAsync<OperationConflictException>(() => controller.OpenBindingAsync(sources, "editor", revised, () => { }, default));
+            var original = Assert.IsType<ConfigurationEditStatus>((await controller.OpenBindingAsync(sources, "editor", selected, () => { }, default)).Session);
             Assert.Equal(session.SessionId, original.SessionId);
             Assert.Equal(session.Revision, original.Revision);
             Assert.False(original.IsNew);
             Assert.Equal(pid, await WaitEditorAsync(directory));
             Assert.True(File.Exists(first));
             Assert.False(File.Exists(second));
-            var attached = await editor.OpenAsync("editor", request with { SessionId = Guid.NewGuid() }, () => { }, default);
+            var attached = await controller.OpenBindingAsync(sources, "editor", request with { SessionId = Guid.NewGuid() }, () => { }, default);
             Assert.Equal(session.SessionId, attached.Session?.SessionId);
             File.WriteAllText(replacement, "{\"Name\":\"C\"}");
             var rejected = await controller.SaveBindingAsync(Guid.NewGuid(), "editor", session.SessionId, session.Revision, null, DateTimeOffset.UtcNow);
@@ -97,7 +96,7 @@ public sealed class BindingEditorTests
                 Assert.DoesNotContain(source.Definitions.Read().Bindings, item => item.Id == binding.Id);
                 Assert.Empty(new ProfileSnapshotService.Revisions(source.Instance, source.Database, contracts).ReadCurrentRevisions(binding.Id));
                 File.Delete(Path.Combine(directory, "nexus-editor-started"));
-                var staged = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor", request with {
+                var staged = Assert.IsType<ConfigurationEditStatus>((await controller.OpenBindingAsync(sources, "editor", request with {
                     SessionId = Guid.NewGuid(), DraftCandidateId = operation
                 }, () => { }, default)).Session);
                 await WaitEditorAsync(directory);
@@ -122,7 +121,7 @@ public sealed class BindingEditorTests
 
 
             File.Delete(Path.Combine(directory, "nexus-editor-started"));
-            var reopened = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor",
+            var reopened = Assert.IsType<ConfigurationEditStatus>((await controller.OpenBindingAsync(sources, "editor",
                 request with { SessionId = Guid.NewGuid() }, () => { }, default)).Session);
             await WaitEditorAsync(directory);
             Assert.Equal("{\"Name\":\"C\"}", File.ReadAllText(replacement));
@@ -186,7 +185,6 @@ public sealed class BindingEditorTests
 
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, resources, contracts,
             fixture.Installation.Roots, fixture.Installation.Activator);
-        var editor = new BindingEditorService(source.Instance, source.Database, contracts, resources, controller, sources);
         var owner = new DraftBindingIdentity(binding.UserId, script.Id, script.Revision);
         var request = new BindingEditorSelection(Guid.NewGuid(), binding.Id, 0, script.Revision, null) { Draft = owner };
         var siblingDirectory = Directory.CreateDirectory(Path.Combine(source.Root, "another-bettergi")).FullName;
@@ -199,7 +197,7 @@ public sealed class BindingEditorTests
                 try
                 {
                     await WaitEditorAsync(siblingDirectory);
-                    var occupied = await Assert.ThrowsAsync<IOException>(() => editor.OpenAsync("editor", request, () => { }, default));
+                    var occupied = await Assert.ThrowsAsync<IOException>(() => controller.OpenBindingAsync(sources, "editor", request, () => { }, default));
                     Assert.Equal("upstream_program_already_running", occupied.Message);
                     Assert.Equal(profile, File.ReadAllText(selected));
                     Assert.DoesNotContain(source.Definitions.Read().Bindings, item => item.Id == binding.Id);
@@ -210,7 +208,7 @@ public sealed class BindingEditorTests
                     await sibling.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
                 }
             }
-            var session = Assert.IsType<ConfigurationEditStatus>((await editor.OpenAsync("editor", request, () => { }, default)).Session);
+            var session = Assert.IsType<ConfigurationEditStatus>((await controller.OpenBindingAsync(sources, "editor", request, () => { }, default)).Session);
             await WaitEditorAsync(directory);
             var candidate = Assert.IsType<Guid>((await controller.SaveBindingAsync(Guid.NewGuid(), "editor", session.SessionId,
                 session.Revision, null, DateTimeOffset.UtcNow)).DraftCandidate);

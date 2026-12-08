@@ -45,7 +45,7 @@ internal sealed class CompletionActionFixture : IAsyncDisposable
             Completion = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Lifecycle, Base.Resources, Base.Index,
                 finality, Approval, Exit, Power, Clock);
             Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox,
-                terminalObserver: observeCompletion ? Completion : null, liveMedia: null, configurationFactory: null);
+                terminalObserver: observeCompletion ? Completion : null, liveMedia: null, restorationObserver: null);
             Accepted = Base.Service.Start(Guid.NewGuid(), "completion-fixture", Source.Request(new QueueTarget(Source.QueueId)), DateTimeOffset.UtcNow);
         }
         catch { _source.Dispose(); throw; }

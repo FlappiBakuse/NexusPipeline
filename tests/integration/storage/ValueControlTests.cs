@@ -31,7 +31,7 @@ public sealed class ValueControlTests
     public void ReadsSavedDocument()
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
-        var service = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources);
+        var service = new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources);
         var resource = Assert.Single(service.Read(source.BindingA));
         var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision, -1, 50).Items);
         var before = fixture.Counts();
@@ -52,7 +52,7 @@ public sealed class ValueControlTests
     public async Task ReplaysSavedEdits()
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
-        var service = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources);
+        var service = new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources);
         var resource = Assert.Single(service.Read(source.BindingA));
         var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision, -1, 50).Items); var live = File.ReadAllBytes(source.Configuration);
         var operation = Guid.NewGuid();
@@ -108,7 +108,7 @@ public sealed class ValueControlTests
     public void RejectsUndeclaredResources()
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
-        var service = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources);
+        var service = new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources);
         var resource = Assert.Single(service.Read(source.BindingA)); var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision, -1, 50).Items);
         var patch = new ConfigurationPatchReader(new ContractReader()).Read(Bytes(Guid.NewGuid(), resource.ResourceId, file.Sha256, true, false));
         var before = fixture.Counts(); var live = File.ReadAllBytes(source.Configuration);

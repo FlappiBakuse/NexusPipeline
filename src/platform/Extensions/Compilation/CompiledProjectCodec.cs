@@ -83,11 +83,10 @@ internal static class CompiledProjectCodec
             resourceBytes = checked(resourceBytes + archive.Snapshot.Entries.Sum(item => item.SizeBytes));
             if (resourceBytes > 1_073_741_824) throw Invalid();
         }
-        var configurations = new ConfigurationSnapshotCodec(blobs);
         foreach (var mount in value.Configurations)
         {
             PhysicalPathPolicy.ValidateRelativePath(mount.Configuration.Path);
-            references.AddRange(configurations.Read(mount.Snapshot, null).Entries.Where(item => item.Kind == FileObjectKind.File)
+            references.AddRange(ProfileSnapshotService.ReadSnapshot(blobs, mount.Snapshot).Entries.Where(item => item.Kind == FileObjectKind.File)
                 .Select(item => new BlobReference($"blobs/content/{item.Sha256}.bin", item.SizeBytes, item.Sha256!)));
         }
         foreach (var item in value.SourceFiles.Select(item => item.Content).Concat(value.ConfigurationFiles.Select(item => item.Content)))

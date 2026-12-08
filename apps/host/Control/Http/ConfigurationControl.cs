@@ -72,7 +72,7 @@ internal sealed class ConfigurationValueControl
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class ConfigurationReadControl(ControlAuthentication authority, ConfigurationValueService reader)
+internal sealed class ConfigurationReadControl(ControlAuthentication authority, ValueService reader)
 {
     internal void Map(WebApplication app)
     {

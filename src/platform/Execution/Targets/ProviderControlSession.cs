@@ -31,7 +31,7 @@ internal sealed class ProviderControlSession : IDisposable
     private readonly ExecutionProviderRegistry.PreparedExecutionProvider _authority;
     private readonly ExecutionTimeBudget _budget;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly ExecutionProviderSession _identity;
     private readonly ProviderProtocolState _protocol;
     private readonly NamedPipeServerStream _pipe;
@@ -58,7 +58,7 @@ internal sealed class ProviderControlSession : IDisposable
 
     internal ProviderControlSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, ExecutionProviderRegistry.PreparedExecutionProvider authority,
-        ExecutionTimeBudget budget, ConfigurationWriterProcess? writer, ConfigurationRunController? controller, AttemptWriterState? preparedState)
+        ExecutionTimeBudget budget, ConfigurationWriterProcess? writer, ScriptConfigRunSession? controller, AttemptWriterState? preparedState)
     {
         if ((writer is null) == (controller is null)) throw new IOException("execution_provider_native_owner_required");
         lease.VerifyHeld(instance);

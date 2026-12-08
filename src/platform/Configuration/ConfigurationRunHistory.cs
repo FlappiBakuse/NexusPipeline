@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Configuration;
@@ -11,7 +12,7 @@ internal static class ConfigurationRunHistory
         "configuration_sync_capture_rejected", "configuration_sync_unchanged"];
 
     internal static void Verify(SqliteConnection connection, SqliteTransaction transaction, ConfigurationRunStatus session, string subject,
-        IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> sources, ConfigurationSnapshotCodec snapshots)
+        IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> sources, RuntimePayloadStore snapshots)
     {
         var (initial, final) = RunProgressStore.ReadReceipts(connection, transaction, session.SessionId);
         var executed = RunStopEvidence.HasExecutedWriter(connection, transaction, session);
@@ -33,7 +34,7 @@ internal static class ConfigurationRunHistory
 
     private static void VerifyOperation(SqliteConnection connection, SqliteTransaction transaction, ConfigurationRunStatus session, string subject,
         RunSyncReceipt receipt, bool finish, bool executed, IDictionary<ConfigurationAddress, long> revisions,
-        IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> sources, ConfigurationSnapshotCodec snapshots)
+        IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> sources, RuntimePayloadStore snapshots)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT subject_id,operation_kind,status,request_digest FROM main.operations WHERE operation_id=$operation;";

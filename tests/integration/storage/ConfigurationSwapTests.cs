@@ -33,7 +33,7 @@ public sealed partial class ConfigurationSwapTests
         Directory.CreateDirectory(new RuntimeLayout(instance).Backups);
         var backups = new ActiveRunBackups(instance, lease);
         var owner = Guid.NewGuid();
-        backups.Preserve(owner, [new(new(Guid.NewGuid(), "fixture"), plan, reference)]);
+        backups.Preserve(owner, [new(plan.JournalId, plan.TargetPath, plan.Before.Snapshot.Shape)]);
         var prepared = fixture.Swap.Prepare(plan, fixture.Stopped, CancellationToken.None);
         fixture.Swap.PreserveOriginal(prepared, fixture.Stopped);
         fixture.Swap.PreserveOriginal(prepared, fixture.Stopped);
@@ -77,13 +77,15 @@ public sealed partial class ConfigurationSwapTests
         var owner = Guid.NewGuid();
         var plan = fixture.Plan;
         Directory.CreateDirectory(new RuntimeLayout(instance).Backups);
-        backups.Preserve(owner, [new(new(Guid.NewGuid(), "main"), plan, fixture.PersistPlan())]);
+        backups.Preserve(owner, [new(plan.JournalId, plan.TargetPath, plan.Before.Snapshot.Shape)]);
         File.WriteAllBytes(plan.TargetPath, [7, 8, 9]);
         backups.RecordStoppedScene(owner, [plan.JournalId]);
         backups.RecordStoppedScene(owner, [plan.JournalId]);
         File.WriteAllBytes(plan.TargetPath, [9, 8, 7]);
         Assert.Equal("configuration_backup_scene_changed",
             Assert.Throws<IOException>(() => backups.RecordStoppedScene(owner, [plan.JournalId])).Message);
+        Assert.Equal("configuration_backup_scene_changed",
+            Assert.Throws<IOException>(() => backups.ResumeWriting(owner, [plan.JournalId])).Message);
         Assert.False(backups.MatchesStoppedScene(plan.JournalId, plan.TargetPath));
         Assert.Equal(new byte[] { 9, 8, 7 }, File.ReadAllBytes(plan.TargetPath));
         var backup = Path.Combine(new RuntimeLayout(instance).Backups, "active_" + owner.ToString("N")[..8], "files", plan.JournalId.ToString("N"));
@@ -100,7 +102,7 @@ public sealed partial class ConfigurationSwapTests
         var plan = fixture.Plan;
         var owner = Guid.NewGuid();
         Directory.CreateDirectory(new RuntimeLayout(instance).Backups);
-        backups.Preserve(owner, [new(new(Guid.NewGuid(), "main"), plan, fixture.PersistPlan())]);
+        backups.Preserve(owner, [new(plan.JournalId, plan.TargetPath, plan.Before.Snapshot.Shape)]);
         var prepared = fixture.Swap.Prepare(plan, fixture.Stopped, default);
         fixture.Swap.PreserveOriginal(prepared, fixture.Stopped);
         fixture.Swap.InstallCandidate(prepared, fixture.Stopped);

@@ -18,7 +18,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
 {
     private StepWriterScope? _scope;
     private ConfigurationWriterProcess? _writer;
-    private ConfigurationRunController? _controller;
+    private ScriptConfigRunSession? _controller;
     private StepEvidenceCollector? _collector;
     private HookOutputCapture? _hook;
     private StepJudgementWorker? _judgementWorker;
@@ -41,7 +41,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
     private readonly AcceptedExecutionAdmission _accepted;
     private readonly AttemptTerminalStore _terminal;
     private readonly Guid _parentJournalId;
-    private readonly ConfigurationSessionFactory _configurationFactory;
+    private readonly IConfigurationPersistenceObserver? _restorationObserver;
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
@@ -66,9 +66,9 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         RecoveryIndex index, AcceptedExecutionAdmission accepted, ExecutionPlanStep step, Guid? configurationSessionId,
         ResourceLeaseManager? resources, ITargetPersistenceObserver? targetObserver, ExecutionLiveMedia? liveMedia,
         TaskAdapterService? adapters, PreparedConfigurationRun? preparedConfiguration, BindingRawAllowance? rawAllowance,
-        Func<TimeSpan>? bindingElapsed, ConfigurationSessionFactory? configurationFactory, AttemptTerminalStore? terminal)
+        Func<TimeSpan>? bindingElapsed, IConfigurationPersistenceObserver? restorationObserver, AttemptTerminalStore? terminal)
     {
-        _configurationFactory = configurationFactory ?? new(instance, database, contracts, lease, index);
+        _restorationObserver = restorationObserver;
         _parentJournalId = accepted.Receipt.JournalId; StepId = step.StepId;
         _bindingElapsed = bindingElapsed ?? (() => TimeSpan.Zero);
         _preparedConfiguration = preparedConfiguration; _rawAllowance = rawAllowance ?? new(BindingOutputBudget.MaximumForStep(step), 0);
@@ -102,8 +102,9 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         if (_configurationSession is { } session)
         {
             if (_controller is null)
-                _controller = _configurationFactory.Control(session, _accepted.Identity.SubjectId,
-                    _preparedConfiguration ?? _accepted.Prepared.Configurations[StepId], scope, _accepted.Prepared.PayloadRoots);
+                _controller = new(_instance, _database, _contracts, _lease, _index, session, _accepted.Identity.SubjectId,
+                    _preparedConfiguration ?? _accepted.Prepared.Configurations[StepId], scope, deferRegistration: true,
+                    _accepted.Prepared.PayloadRoots, _restorationObserver);
             else _controller.AttachNextWriter(scope);
             _scope = scope; _activeCollected = false; _collected = false;
             _controller.RegisterPreparedJob();

@@ -72,7 +72,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
         using var prior = HoldPrepared(Read());
     }
 
-    public void RequirePreviousWriter(RunWriterProcess previous, StoppedConfigurationEditor stopped)
+    public void RequirePreviousWriter(ConfigurationWriterProcess previous, StoppedConfigurationEditor stopped)
     {
         var parent = Read();
         var job = parent.Jobs.Single(job => job.JobName == previous.JobName);

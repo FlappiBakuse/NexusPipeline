@@ -85,7 +85,7 @@ internal sealed class RunProgressStore(RuntimeInstance instance, NexusStateDatab
             throw new ConfigurationException("configuration_run_revision_conflict");
         var binding = ConfigurationRevisionRows.Binding(database, transaction, session.Resources[0].Address.BindingId);
         if (binding.Revision != session.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
-        var snapshots = new ConfigurationSnapshotCodec(new(instance, contracts));
+        var snapshots = new RuntimePayloadStore(instance, contracts);
         foreach (var item in sample.Items)
         {
             var current = ConfigurationRevisionRows.Current(connection, transaction, item.Resource.Address, snapshots, null)?.Revision;

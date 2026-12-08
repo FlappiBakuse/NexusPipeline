@@ -29,10 +29,8 @@ internal sealed class ExecutionRuntimeFixture : IDisposable
         try
         {
             configure?.Invoke(Base);
-            var factory = new ConfigurationSessionFactory(Source.Instance, Source.Database, new(), Source.Lease, Base.Index)
-                { RestorationObserver = restorationObserver };
             Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, terminalObserver,
-                configurationFactory: factory, liveMedia: null);
+                restorationObserver: restorationObserver, liveMedia: null);
             Accepted = Base.Service.Start(Guid.NewGuid(), ExecutionSequentialFixture.Subject, Source.Request(new QueueTarget(Source.QueueId)),
                 expired ? DateTimeOffset.UtcNow.AddMinutes(-10) : DateTimeOffset.UtcNow);
         }

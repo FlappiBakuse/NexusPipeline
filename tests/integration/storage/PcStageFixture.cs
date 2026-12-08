@@ -124,7 +124,7 @@ internal sealed class PcStageFixture : IDisposable
                 AwaitGameAsync().GetAwaiter().GetResult();
             }
             LiveMedia = new(Source.Instance.InstanceId);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, configurationFactory: null);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, restorationObserver: null);
             if (accept) Accept();
         }
         catch (Exception original)

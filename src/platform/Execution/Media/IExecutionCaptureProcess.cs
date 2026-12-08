@@ -36,7 +36,7 @@ internal sealed class WindowCaptureSession : IDisposable
     private readonly PreparedPcWindow? _window;
     private readonly PreparedCaptureContext? _android;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly StepEvidenceBinding _primary;
     private readonly TimeSpan _stopTimeout;
     private readonly ExecutionCaptureBinding _binding;
@@ -47,7 +47,7 @@ internal sealed class WindowCaptureSession : IDisposable
     internal WindowCaptureSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, PreparedPcWindow window, ExecutionPlanCaptureRuntime runtime,
         StepEvidenceBinding primary, string totalSha256, ConfigurationWriterProcess? writer,
-        ConfigurationRunController? controller, TimeSpan stopTimeout, ExecutionTimeBudget budget,
+        ScriptConfigRunSession? controller, TimeSpan stopTimeout, ExecutionTimeBudget budget,
         ITargetPersistenceObserver? observer)
     {
         _window = window; _primary = primary; _writer = writer; _controller = controller; _stopTimeout = stopTimeout;
@@ -70,7 +70,7 @@ internal sealed class WindowCaptureSession : IDisposable
 
     internal WindowCaptureSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, PreparedCaptureContext android, StepEvidenceBinding primary,
-        string totalSha256, ConfigurationWriterProcess? writer, ConfigurationRunController? controller,
+        string totalSha256, ConfigurationWriterProcess? writer, ScriptConfigRunSession? controller,
         TimeSpan stopTimeout, ExecutionTimeBudget budget, ITargetPersistenceObserver? observer)
     {
         _android = android; _primary = primary; _writer = writer; _controller = controller; _stopTimeout = stopTimeout;

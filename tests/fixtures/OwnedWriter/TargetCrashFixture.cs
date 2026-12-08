@@ -35,7 +35,7 @@ internal static class TargetCrashFixture
                 new DomainDatabaseInspection(instance, new()), null);
             var payloadRoots = new PayloadApplyRoots(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"));
             var index = RuntimeOperationRecovery.Recover(instance, new(), database, lease, payloadRoots);
-            var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
+            var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionQueueService();
             var capture = point == "LivePreviewOpen" || point.StartsWith("Capture", StringComparison.Ordinal) ||
                 value.TryGetProperty("capture", out var captureValue) && captureValue.ValueKind == JsonValueKind.True;
             var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7),

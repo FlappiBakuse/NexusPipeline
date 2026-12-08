@@ -10,6 +10,7 @@ using NexusPipeline.Core.Operations;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -17,13 +18,13 @@ namespace NexusPipeline.Host.Control.Http;
 internal sealed class NativeConfigurationControl
 {
     private readonly ControlAuthentication authority;
-    private readonly BindingEditorService bindings;
+    private readonly ScriptSourceService sources;
     private readonly NativeConfigEditorSession edits;
 
-    internal NativeConfigurationControl(ControlAuthentication authority, BindingEditorService bindings, NativeConfigEditorSession edits)
+    internal NativeConfigurationControl(ControlAuthentication authority, ScriptSourceService sources, NativeConfigEditorSession edits)
     {
         this.authority = authority;
-        this.bindings = bindings;
+        this.sources = sources;
         this.edits = edits;
     }
     private readonly MemoryCache _receipts = new(new MemoryCacheOptions { SizeLimit = 256 });
@@ -54,7 +55,7 @@ internal sealed class NativeConfigurationControl
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
             var root = body.Root;
             var selection = ReadOpenSelection(root);
-            var opened = await bindings.OpenAsync(request.SubjectId, selection,
+            var opened = await edits.OpenBindingAsync(sources, request.SubjectId, selection,
                 () => request.Require(ControlCapability.NativeConfigurationOpen), context.RequestAborted);
             return Record(request, "open", selection.SessionId, null, root, OpenResult(opened));
         });
@@ -122,7 +123,7 @@ internal sealed class NativeConfigurationControl
             var selection = ReadOpenSelection(original);
             if (selection.SessionId != id || body.Root.TryGetProperty("sessionId", out _)) throw new OperationConflictException();
             result = ReadReceipt(request, action, id, null, original) ??
-                (bindings.ReadOpen(request.SubjectId, selection) is { } opened ? OpenResult(opened) : null);
+                (edits.ReadBindingOpen(request.SubjectId, selection) is { } opened ? OpenResult(opened) : null);
         }
         else if (action is "save" or "resume" or "cancel")
         {

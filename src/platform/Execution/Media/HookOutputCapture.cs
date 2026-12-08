@@ -18,11 +18,11 @@ internal sealed class HookOutputCapture : IDisposable
     private readonly StepEvidenceBinding _binding;
     private readonly string _role;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly AuxiliaryOutputCapture _capture;
 
     internal HookOutputCapture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, string role, ConfigurationWriterProcess? writer, ConfigurationRunController? controller,
+        StepEvidenceBinding binding, string role, ConfigurationWriterProcess? writer, ScriptConfigRunSession? controller,
         BindingRawAllowance? bindingAllowance, AttemptWriterState? preparedState)
     {
         if (!ExecutionBindingRoles.IsHook(role) || (writer is null) == (controller is null)) throw new IOException("execution_hook_capture_unbound");

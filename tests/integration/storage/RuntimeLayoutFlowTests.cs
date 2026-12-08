@@ -23,6 +23,22 @@ namespace NexusPipeline.StorageTests;
 public sealed class RuntimeLayoutFlowTests
 {
     [Fact]
+    public async Task PublishesRunMediaAndNotifies()
+    {
+        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
+        var fixture = new AndroidRuntimeFixture(configuration: true, hooks: true, launch: false, forceClose: false,
+            capture: true, captureMode: "rgba", accept: false, importConfiguration: true);
+        await fixture.ExecuteAsync(async () =>
+        {
+            var task = Guid.NewGuid();
+            await SaveTask(fixture, sink.Address, task);
+            Import(fixture);
+            await Run(fixture, sink, task, AutomationJudgementLanguage.JavaScript,
+                "function nexusJudge(value) { return {outcome:value.isFinal?'succeeded':'unverified',reason:'fixture_js'}; }");
+        });
+    }
+
+    [Fact]
     public async Task RunsAndPublishesInOneInstance()
     {
         await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));

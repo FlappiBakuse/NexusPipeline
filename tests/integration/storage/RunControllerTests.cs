@@ -207,7 +207,7 @@ public sealed class RunControllerTests
         internal ConfigurationRunFixture Base { get; }
         internal ResourceOperationLease Root { get; }
         internal PreparedConfigurationRun Prepared { get; }
-        internal ConfigurationRunController Controller { get; }
+        internal ScriptConfigRunSession Controller { get; }
         private bool _finished;
         private bool _preserved;
 

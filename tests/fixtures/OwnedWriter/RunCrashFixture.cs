@@ -66,11 +66,16 @@ internal static class RunCrashFixture
         ConfigurationRunStatus session, string subject, string point, string nativeReport, string report, BlobReference[] children,
         PreparedConfigurationRun prepared)
     {
-        using var writer = new RunWriterProcess(instance, database, new(), lease, session.SessionId, subject);
-        var exchange = new ConfigurationEditExchange(instance, database, new());
+        using var writer = ScriptConfigRunSession.OpenWriter(instance, database, new(), lease, session.SessionId, subject, null, false, out _);
         var backups = new ActiveRunBackups(instance, lease);
-        prepared.Use(plans => { backups.Preserve(prepared.RunId, plans); return true; });
-        foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
+        prepared.Use(plans =>
+        {
+            backups.Preserve(prepared.RunId, plans.Select(item =>
+                new ConfigurationBackupTarget(item.Plan.JournalId, item.Plan.TargetPath, item.Plan.Before.Snapshot.Shape)));
+            return true;
+        });
+        foreach (var resource in session.Resources)
+            ConfigurationRecoverySession.Install(instance, database, new(), resource.JournalId, default, backups);
         store.MarkRunning(session.SessionId, subject, 1);
         var root = writer.Start(); var ready = await WaitNativeAsync(nativeReport);
         if (root.ProcessId != ready.GetProperty("processId").GetInt32()) throw new IOException("fixture_run_root_unbound");
@@ -87,7 +92,7 @@ internal static class RunCrashFixture
         if (point == "restored")
         {
             var first = session.Resources[0];
-            if (exchange.Restore(first.JournalId, null, null, backups) != ConfigurationRecoveryResult.Restored)
+            if (ConfigurationRecoverySession.Restore(instance, database, new(), first.JournalId, backups: backups) != ConfigurationRecoveryResult.Restored)
                 throw new IOException("fixture_run_restoration_failed");
         }
         return await PauseAsync(report, point, session, children, root.ProcessId, child);

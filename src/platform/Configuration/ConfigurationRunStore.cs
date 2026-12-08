@@ -18,12 +18,12 @@ public sealed class ConfigurationRunStore
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
-    private readonly ConfigurationSnapshotCodec _snapshots;
+    private readonly RuntimePayloadStore _snapshots;
 
     public ConfigurationRunStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         if (instance.InstanceId != database.InstanceId || instance.RuntimeRoot != database.RuntimeRoot) throw new IOException("configuration_store_instance_unbound");
-        _instance = instance; _database = database; _contracts = contracts; _snapshots = new(new(instance, contracts));
+        _instance = instance; _database = database; _contracts = contracts; _snapshots = new(instance, contracts);
     }
 
     public static OperationIdentity BeginIdentity(Guid sessionId, string subject, Guid parentJournalId, string stepId, PreparedConfigurationRun prepared) =>
@@ -223,7 +223,7 @@ internal static class RunInitialSources
     internal static IReadOnlyDictionary<ConfigurationAddress, StoredConfigurationRevision> Read(RuntimeInstance instance,
         NexusStateDatabase database, ContractReader contracts, IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> states)
     {
-        var snapshots = new ConfigurationSnapshotCodec(new(instance, contracts));
+        var snapshots = new RuntimePayloadStore(instance, contracts);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return states.ToDictionary(item => item.Key, item => ConfigurationRevisionRows.Read(connection, transaction,

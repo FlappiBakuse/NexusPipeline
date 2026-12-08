@@ -238,6 +238,8 @@ CREATE UNIQUE INDEX maintenance_single_active ON operations((1))
     WHERE operation_kind='maintenance.update' AND status='accepted';
 CREATE UNIQUE INDEX maintenance_handoff ON operations(json_extract(maintenance_json,'$.handoffId'))
     WHERE operation_kind='maintenance.update';
+CREATE INDEX operations_active_config_edits ON operations(operation_id)
+    WHERE status='accepted' AND operation_kind IN ('configuration.edit.begin','configuration.edit.begin-draft');
 
 CREATE TABLE operation_journals (
     journal_id TEXT PRIMARY KEY NOT NULL CHECK(length(journal_id) = 36),
@@ -612,23 +614,6 @@ CREATE TABLE config_profiles (
 
 CREATE UNIQUE INDEX config_profiles_current ON config_profiles(binding_id,resource_id) WHERE is_current=1;
 
-CREATE TABLE configuration_edit_sessions (
-    session_id TEXT PRIMARY KEY NOT NULL,
-    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
-    phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),
-    binding_id TEXT NOT NULL CHECK(length(binding_id)=36),
-    expected_binding_revision INTEGER NOT NULL CHECK(expected_binding_revision BETWEEN 1 AND 9007199254740991),
-    completion_operation_id TEXT UNIQUE,
-    source_request_digest TEXT CHECK(source_request_digest IS NULL OR (length(source_request_digest)=64 AND source_request_digest NOT GLOB '*[^0-9a-f]*')),
-    resources_json TEXT NOT NULL,
-    writer_gate INTEGER NOT NULL DEFAULT 0 CHECK(writer_gate IN (0,1)),
-    CHECK((phase IN (0,1) AND completion_operation_id IS NULL) OR (phase IN (2,3) AND completion_operation_id IS NOT NULL)),
-    FOREIGN KEY(completion_operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(session_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE UNIQUE INDEX configuration_edit_one_open_binding ON configuration_edit_sessions(binding_id) WHERE phase IN (0,1);
-
 CREATE TABLE configuration_run_sessions (
     session_id TEXT PRIMARY KEY NOT NULL,
     owner_operation_id TEXT NOT NULL,
@@ -835,5 +820,4 @@ CREATE INDEX journals_plan_read ON operation_journals(plan_path,plan_digest);
 CREATE INDEX configuration_runs_owner_read ON configuration_run_sessions(owner_operation_id,parent_journal_id,step_id);
 CREATE INDEX configuration_runs_parent_read ON configuration_run_sessions(parent_journal_id,step_id);
 CREATE INDEX configuration_runs_active_read ON configuration_run_sessions(session_id,owner_operation_id) WHERE phase IN (0,1);
-CREATE INDEX configuration_edits_active_read ON configuration_edit_sessions(session_id) WHERE phase IN (0,1);
 CREATE INDEX file_effects_pending_read ON file_effects(journal_id) WHERE state='pending';

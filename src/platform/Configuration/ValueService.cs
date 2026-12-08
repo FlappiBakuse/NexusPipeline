@@ -25,7 +25,7 @@ public sealed record ConfigurationResourceView(string ResourceId, int Declaratio
 public sealed record ConfigurationOverview(Guid BindingId, long BindingRevision, Guid ScriptId, long ScriptRevision,
     AutomationKind Kind, string? ExtensionId, IReadOnlyList<ConfigurationResourceView> Resources);
 
-public sealed class ConfigurationValueService
+public sealed class ValueService
 {
     private readonly RuntimeInstance _instance;
     private readonly InstanceLease _lease;
@@ -34,7 +34,7 @@ public sealed class ConfigurationValueService
     private readonly ExecutionProviderRegistry? _providers;
     private readonly ResourceLeaseManager _resources;
 
-    internal ConfigurationValueService(NexusStateDatabase database, ProfileSnapshotService.Revisions revisions,
+    internal ValueService(NexusStateDatabase database, ProfileSnapshotService.Revisions revisions,
         InstanceLease lease, ResourceLeaseManager resources, ExecutionProviderRegistry? providers = null)
     {
         _instance = database.Instance;

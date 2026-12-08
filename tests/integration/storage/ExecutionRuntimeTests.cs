@@ -140,7 +140,7 @@ public sealed class ExecutionRuntimeTests
         var input = Assert.Single(accepted.Prepared.Total.Plan.ReadWire().Steps);
         long elapsed = 0;
         using var step = new ExecutionRuntimeStep(source.Instance, source.Database, new(), source.Lease, fixture.Base.Index,
-            accepted, input, null, fixture.Base.Resources, bindingElapsed: () => TimeSpan.FromMilliseconds(Interlocked.Read(ref elapsed)), targetObserver: null, liveMedia: null, adapters: null, preparedConfiguration: null, rawAllowance: null, configurationFactory: null, terminal: null);
+            accepted, input, null, fixture.Base.Resources, bindingElapsed: () => TimeSpan.FromMilliseconds(Interlocked.Read(ref elapsed)), targetObserver: null, liveMedia: null, adapters: null, preparedConfiguration: null, rawAllowance: null, restorationObserver: null, terminal: null);
         step.InitializeCapture(); step.EnterEffect();
         using var stopping = new CancellationTokenSource();
         var running = step.ExecuteAsync(() => null, stopping.Token);

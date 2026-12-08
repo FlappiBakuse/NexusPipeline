@@ -43,7 +43,8 @@ internal sealed class ConfigurationWriterProcess : IDisposable
     private readonly Guid? _executionParentJournalId;
 
     internal static ConfigurationWriterProcess ForEditor(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        InstanceLease lease, Guid sessionId, string subject) => new(instance, lease, new EditWriterScope(instance, database, contracts, sessionId, subject), null, false);
+        InstanceLease lease, ConfigurationEditStatus session, ConfigurationEditorCommand command, Func<ConfigurationEditStatus> current) =>
+        new(instance, lease, new EditWriterScope(instance, database, contracts, session, command, current), null, false);
 
     internal ConfigurationWriterProcess(RuntimeInstance instance, InstanceLease lease, IConfigurationWriterScope scope,
         IWriterPersistenceObserver? persistenceObserver, bool deferRegistration)
@@ -254,14 +255,14 @@ internal sealed class ConfigurationWriterProcess : IDisposable
         _lease.VerifyHeld(instance);
     }
 
-    internal OwnedWorkerIdentity Start(OwnedProcessOutput? output = null)
+    internal OwnedWorkerIdentity Start(OwnedProcessOutput? output = null, Action? beforeResume = null)
     {
         var command = _command ?? throw new IOException("configuration_editor_command_required");
-        return Start(command.ExecutablePath, command.ExecutableSha256, command.Arguments, command.WorkingDirectory, output);
+        return Start(command.ExecutablePath, command.ExecutableSha256, command.Arguments, command.WorkingDirectory, output, beforeResume);
     }
 
     internal OwnedWorkerIdentity Start(string executable, string expectedSha256, IReadOnlyList<string> arguments, string workingDirectory,
-        OwnedProcessOutput? output = null)
+        OwnedProcessOutput? output = null, Action? beforeResume = null)
     {
         lock (_gate)
         {
@@ -276,14 +277,14 @@ internal sealed class ConfigurationWriterProcess : IDisposable
             _startedOutput = output;
             _scope.RequireStart();
             if (_command?.ExclusiveProgram == true) ExclusiveProgramAdmission.RequireStopped(executable, _command.ExclusiveProgramInUserSession);
-            var started = StartOwned(executable, expectedSha256, frozenArguments, workingDirectory, output);
+            var started = StartOwned(executable, expectedSha256, frozenArguments, workingDirectory, output, beforeResume);
             _startedTimestamp = Stopwatch.GetTimestamp();
             return started;
         }
     }
 
     private OwnedWorkerIdentity StartOwned(string executable, string expectedSha256, IReadOnlyList<string> arguments, string workingDirectory,
-        OwnedProcessOutput? output)
+        OwnedProcessOutput? output, Action? beforeResume)
     {
         var kernelIdentityOnly = _command?.ExecutableSha256 == string.Empty;
         if (!kernelIdentityOnly && !FileTreePolicy.Digest(expectedSha256)) throw new IOException("configuration_editor_image_invalid");
@@ -294,6 +295,7 @@ internal sealed class ConfigurationWriterProcess : IDisposable
             _root = identity;
             var process = new ProcessIdentity(identity.ProcessId, identity.CreatedAtUtc, identity.ImagePath, identity.ImageSha256, identity.UserSid, identity.IsElevated);
             lock (_members) _members[(process.ProcessId, process.CreatedAtUtc)] = process;
+            beforeResume?.Invoke();
             _scope.RecordRoot(_job.Name, process);
             _lease.VerifyHeld(_instance);
             _rootPublished = true;
@@ -450,52 +452,29 @@ internal interface IWriterPersistenceObserver
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class EditWriterScope : IConfigurationWriterScope
+internal sealed class EditWriterScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    ConfigurationEditStatus session, ConfigurationEditorCommand command, Func<ConfigurationEditStatus> current) : IConfigurationWriterScope
 {
-    private readonly ConfigurationEditStore _edits;
-    private readonly JobClosureStore _closures;
-    private readonly WriterAdmissionStore _admission;
-    private readonly OperationWriterStore _writers;
-    private readonly string _subject;
-    public Guid OperationId { get; }
+    private readonly JobClosureStore _closures = new(instance, database, contracts);
+    private readonly OperationWriterStore _writers = new(database);
+    private bool _closed;
+    public Guid OperationId { get; } = session.SessionId;
     public Guid ProcessScopeId => OperationId;
-    public ImmutableArray<Guid> JournalIds { get; }
-    public ConfigurationEditorCommand? Command { get; }
+    public ImmutableArray<Guid> JournalIds { get; } = session.Resources.Select(resource => resource.JournalId)
+        .OrderBy(id => id.ToString("D"), StringComparer.Ordinal).ToImmutableArray();
+    public ConfigurationEditorCommand Command { get; } = command;
 
-    internal EditWriterScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid sessionId, string subject)
+    public void RequirePrepared() => RequirePhase(ConfigurationEditPhase.Prepared);
+    public void RequireStart() => RequirePhase(ConfigurationEditPhase.Editing);
+
+    private void RequirePhase(ConfigurationEditPhase phase)
     {
-        OperationId = sessionId; _subject = subject;
-        _edits = new(instance, database, contracts); _closures = new(instance, database, contracts);
-        _admission = new(instance, database, contracts); _writers = new(database);
-        var session = Required();
-        ConfigurationEditStore.RequireOpen(session, 1, ConfigurationEditPhase.Prepared);
-        _admission.RequireEditorAdmission(sessionId);
-        var plans = new ConfigurationPlanCodec(instance, new(instance, contracts));
-        foreach (var resource in session.Resources)
-        {
-            var plan = plans.Read(RuntimePayloadStore.PlanReference(instance, resource.PlanPath, resource.PlanDigest));
-            if (plan.EditPolicy is null) throw new IOException("configuration_editor_write_policy_required");
-            if (resource == session.Resources[0]) Command = plan.Editor;
-            else if ((Command is null) != (plan.Editor is null) || Command is not null && !EditorCommandPolicy.Equal(Command, plan.Editor!))
-                throw new IOException("configuration_editor_command_unbound");
-        }
-        JournalIds = session.Resources.Select(resource => resource.JournalId).OrderBy(id => id.ToString("D"), StringComparer.Ordinal).ToImmutableArray();
+        if (_closed || current().Phase != phase) throw new IOException("configuration_editor_start_closed");
     }
 
-    public void RequirePrepared()
-    {
-        ConfigurationEditStore.RequireOpen(Required(), 1, ConfigurationEditPhase.Prepared);
-        _admission.RequireEditorAdmission(OperationId);
-    }
-    public void RequireStart()
-    {
-        ConfigurationEditStore.RequireOpen(Required(), 2, ConfigurationEditPhase.Editing);
-        _admission.RequireEditorAdmission(OperationId);
-    }
     public void RegisterJob(OwnedWorkerJob job) => _writers.RegisterJob(JournalIds, job, null, null);
     public void RecordRoot(string jobName, ProcessIdentity root) => _closures.RecordRoot(OperationId, JournalIds, jobName, root);
-    public void CloseAdmission(long elapsedMilliseconds) => _admission.CloseEditorAdmission(OperationId);
+    public void CloseAdmission(long elapsedMilliseconds) => _closed = true;
     public FrozenJobClosure BindClosure(FrozenJobClosure closure, long elapsedMilliseconds) => closure;
     public BlobReference RecordClosed(FrozenJobClosure closure) => _closures.RecordClosed(closure);
-    private ConfigurationEditStatus Required() => _edits.Read(OperationId, _subject) ?? throw new ConfigurationException("configuration_edit_missing");
 }

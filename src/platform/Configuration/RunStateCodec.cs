@@ -31,11 +31,11 @@ public sealed class RunStateCodec(RuntimeInstance instance, RuntimePayloadStore 
         {
             foreach (var content in Contents(state)) held.Add(blobs.OpenVerified(content));
             new ConfigurationTaskTransformation(blobs).ValidateInitial(state.ConfigurationOperationId, state.Source, state.Tasks, default);
-            var snapshot = new ConfigurationSnapshotCodec(blobs).Write(state.Source.Tree);
+            var snapshot = ProfileSnapshotService.WriteSnapshot(blobs, state.Source.Tree);
             held.Add(blobs.OpenVerified(snapshot));
             if (state.InputTree is not null)
             {
-                var input = new ConfigurationSnapshotCodec(blobs).Write(state.InputTree);
+                var input = ProfileSnapshotService.WriteSnapshot(blobs, state.InputTree);
                 held.Add(blobs.OpenVerified(input)); state = state with { InputReference = input };
             }
             var bytes = JsonSerializer.SerializeToUtf8Bytes(ToWire(state, snapshot));
@@ -101,13 +101,13 @@ public sealed class RunStateCodec(RuntimeInstance instance, RuntimePayloadStore 
         var value = wire.Source; var stamp = value.Contract;
         var snapshot = new BlobReference(value.Snapshot.RelativePath, value.Snapshot.SizeBytes, value.Snapshot.Sha256);
         var source = new ConfigurationRevision(new(Guid.Parse(value.BindingId), value.ResourceId), value.Revision, Guid.Parse(value.UserId), Guid.Parse(value.ScriptId),
-            new(stamp.Revision, stamp.DefinitionSha256, stamp.InstanceKey, stamp.RequiresInstance), new ConfigurationSnapshotCodec(blobs).Read(snapshot, held));
+            new(stamp.Revision, stamp.DefinitionSha256, stamp.InstanceKey, stamp.RequiresInstance), ProfileSnapshotService.ReadSnapshot(blobs, snapshot, held));
         var operation = Guid.Parse(wire.ConfigurationOperationId);
         var tasks = wire.Tasks.Select(item => ReadTask(item, source, operation)).ToImmutableArray();
         var input = wire.InputSnapshot is { } selected ? new BlobReference(selected.RelativePath, selected.SizeBytes, selected.Sha256) : null;
         var state = Validate(new(Guid.Parse(wire.InstanceId), Guid.Parse(wire.OwnerOperationId), operation, source, value.BindingRevision, wire.AutoSyncEnabled, tasks)
         { SyncInitially = wire.SyncInitially, SyncAtFinish = wire.SyncAtFinish, InitialPublicationRevision = wire.InitialPublicationRevision,
-            InputReference = input, InputTree = input is null ? null : new ConfigurationSnapshotCodec(blobs).Read(input, held) });
+            InputReference = input, InputTree = input is null ? null : ProfileSnapshotService.ReadSnapshot(blobs, input, held) });
         if (!JsonSerializer.SerializeToUtf8Bytes(ToWire(state, snapshot)).AsSpan().SequenceEqual(bytes))
             throw new IOException("configuration_run_state_encoding_unknown");
         return state with { SnapshotReference = snapshot };
@@ -216,6 +216,6 @@ internal sealed record RetryConfigurationInput(FileTreeSnapshot Tree, BlobRefere
         new ConfigurationContentValidation(blobs).Require(resource.OperationId, resource.Address, source.Source.Revision, policy, tree);
         var decision = ConfigurationSynchronizationPolicy.Evaluate(source.Source.Tree, tree, TimeSpan.Zero, true, ConfigurationSyncTrigger.Finalization);
         if (!decision.IsAllowed) throw new ConfigurationException(decision.ReasonCode);
-        return new(tree, new ConfigurationSnapshotCodec(blobs).Write(tree));
+        return new(tree, ProfileSnapshotService.WriteSnapshot(blobs, tree));
     }
 }

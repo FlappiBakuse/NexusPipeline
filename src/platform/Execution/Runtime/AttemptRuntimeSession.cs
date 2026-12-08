@@ -18,7 +18,7 @@ namespace NexusPipeline.Platform.Execution;
 [SupportedOSPlatform("windows")]
 internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposable
 {
-    private readonly ConfigurationSessionFactory _configurationFactory;
+    private readonly IConfigurationPersistenceObserver? _restorationObserver;
     private readonly RuntimeInstance _instance;
     private readonly ExecutionLiveMedia? _liveMedia;
     private readonly ExecutionProgress? _progress;
@@ -54,9 +54,9 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     internal AttemptRuntimeSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex index, AcceptedExecutionAdmission accepted, ITargetPersistenceObserver? targetObserver,
         ExecutionLiveMedia? liveMedia, TaskAdapterService? adapters, ExecutionProgress? progress,
-        ConfigurationSessionFactory? configurationFactory, Action<Guid>? hookResultFlushed)
+        IConfigurationPersistenceObserver? restorationObserver, Action<Guid>? hookResultFlushed)
     {
-        _configurationFactory = configurationFactory ?? new(instance, database, contracts, lease, index);
+        _restorationObserver = restorationObserver;
         lease.VerifyHeld(instance); accepted.Prepared.RequireLive();
         if (!resources.UsesRecoveryIndex(index) || !accepted.Root.IsActive || accepted.Root.OperationId != accepted.Identity.OperationId)
             throw new IOException("execution_runtime_ownership_unbound");
@@ -109,14 +109,14 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
         if (_currentConfigurations.TryGetValue(stepId, out var prepared))
         {
             var id = Guid.NewGuid();
-            _configurationFactory.Begin(id, _accepted.Identity.SubjectId, _parent.JournalId, stepId, prepared);
+            ScriptConfigRunSession.Begin(_instance, _database, _contracts, id, _accepted.Identity.SubjectId, _parent.JournalId, stepId, prepared);
             _configurationSessions.Add(stepId, id);
             PublishVerified();
         }
         var step = new ExecutionRuntimeStep(_instance, _database, _contracts, _lease, _index, _accepted, input,
             _configurationSessions.TryGetValue(stepId, out var sessionId) ? sessionId : null, _resources, _targetObserver, _liveMedia, _adapters, prepared,
             _rawAllowances.TryGetValue(stepId, out var allowance) ? allowance : _rawAllowances[stepId] = new(BindingOutputBudget.MaximumForStep(input), 0),
-            () => BindingElapsed(stepId), _configurationFactory, _terminal);
+            () => BindingElapsed(stepId), _restorationObserver, _terminal);
         _steps.Add(stepId, step); step.InitializeCapture();
         _progress?.Invocation(stepId, step.InvocationOrdinal);
     }
@@ -220,7 +220,8 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
                     await RestoreOwnedStepAsync(step, stop != ExecutionStopReason.Completed, cancelled).ConfigureAwait(false);
             var pending = _configurationSessions.Where(item => !_steps.TryGetValue(item.Key, out var step) || step.RequiresUnregisteredConfigurationCompletion).ToArray();
             foreach (var item in pending)
-                await _configurationFactory.RestoreAsync(item.Value, _accepted.Identity.SubjectId, cancelled).ConfigureAwait(false);
+                await ScriptConfigRunSession.RestoreInactiveAsync(_instance, _database, _contracts, _lease,
+                    item.Value, _accepted.Identity.SubjectId, cancelled, _restorationObserver).ConfigureAwait(false);
             PublishVerified();
             foreach (var item in pending)
             {

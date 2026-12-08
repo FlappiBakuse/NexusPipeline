@@ -69,7 +69,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         }
         var terminal = new TerminalObserver(Notifications, Completion, () => Retention.OnRunEnded());
         LiveMedia = new(instance.InstanceId);
-        Runner = new(instance, database, contracts, lease, resources, recovery, Queue, terminal, LiveMedia, new(instance, database, contracts, lease, recovery));
+        Runner = new(instance, database, contracts, lease, resources, recovery, Queue, terminal, LiveMedia, restorationObserver: null);
         Retry = new(instance, database, contracts, lease, Admission, terminal, automationAllowed, recovery, null);
         try
         {

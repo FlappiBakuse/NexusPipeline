@@ -25,12 +25,12 @@ internal sealed record ConfigurationRunProgress(ConfigurationRunStatus Session, 
 [SupportedOSPlatform("windows")]
 internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
-    internal ConfigurationRunProgress Read(ConfigurationRunStatus session, RunWriterProcess writer, bool sealedOutput)
+    internal ConfigurationRunProgress Read(ConfigurationRunStatus session, ConfigurationWriterProcess writer, RunWriterScope writerScope, bool sealedOutput)
     {
         using var history = new HistoryReadScope(instance, database, contracts, false);
         using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, database.AttemptReads);
         writer.RequireScope(instance, session.SessionId);
-        writer.RequireSampling(session, sealedOutput);
+        writerScope.RequireSampling(session, sealedOutput);
         var elapsed = writer.ElapsedSinceStart;
         if (!sealedOutput) return Read(session, elapsed, sealedOutput: false, wasExecuted: true, bound: null);
         var stopped = new RunStopEvidence(instance, database, contracts).ReadClosed(session, false);

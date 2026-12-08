@@ -39,8 +39,8 @@ internal sealed class JobClosureStore(RuntimeInstance instance, NexusStateDataba
                 var owner = run ? "EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.configuration_run_resources r ON r.journal_id=j.journal_id AND r.operation_id=j.operation_id " +
                     "JOIN main.configuration_run_sessions s ON s.session_id=r.session_id JOIN main.operations o ON o.operation_id=s.session_id WHERE j.journal_id=$journal " +
                     "AND j.operation_kind='configExchange' AND j.phase='applied' AND s.session_id=$operation AND s.phase=1 AND s.writer_gate=0 AND o.operation_kind='configuration.run.begin') " :
-                    "EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.configuration_edit_sessions s ON s.session_id=j.operation_id JOIN main.operations o ON o.operation_id=s.session_id " +
-                    "WHERE j.journal_id=$journal AND j.operation_id=$operation AND j.operation_kind='configEdit' AND j.phase='applied' AND s.phase=1 AND s.writer_gate=0 " +
+                    "EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id " +
+                    "WHERE j.journal_id=$journal AND j.operation_id=$operation AND j.operation_kind='configEdit' AND j.phase='applied' AND o.status='accepted' " +
                     "AND o.operation_kind IN ('configuration.edit.begin','configuration.edit.begin-draft')) ";
                 command.CommandText = "INSERT INTO main.journal_writer_job_roots SELECT $journal,$writer,$job,$pid,$created,$path,$hash,$sid,$elevated WHERE " + owner +
                     "AND NOT EXISTS(SELECT 1 FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job);";
@@ -225,11 +225,13 @@ internal sealed class JobClosureStore(RuntimeInstance instance, NexusStateDataba
         if (run != value.RunElapsedMilliseconds.HasValue) throw new IOException("writer_job_closure_elapsed_unbound");
         if (run) command.Parameters.AddWithValue("$elapsed", value.RunElapsedMilliseconds!.Value);
         var grouped = run && VerifyGroupClosure(connection, transaction, value, attempt);
-        command.CommandText = run ? grouped
-            ? "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$operation);"
-            : "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$operation AND writer_gate=1 AND closed_elapsed_milliseconds=$elapsed);" :
-            "SELECT EXISTS(SELECT 1 FROM main.configuration_edit_sessions WHERE session_id=$operation AND writer_gate=1);";
-        if ((long)command.ExecuteScalar()! != 1) throw new IOException("writer_job_closure_gate_unbound");
+        if (run)
+        {
+            command.CommandText = grouped
+                ? "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$operation);"
+                : "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$operation AND writer_gate=1 AND closed_elapsed_milliseconds=$elapsed);";
+            if ((long)command.ExecuteScalar()! != 1) throw new IOException("writer_job_closure_gate_unbound");
+        }
         command.CommandText = run ? "SELECT journal_id,operation_id FROM main.configuration_run_resources WHERE session_id=$operation ORDER BY journal_id;" :
             "SELECT journal_id,$operation FROM main.operation_journals WHERE operation_id=$operation AND operation_kind='configEdit' ORDER BY journal_id;";
         var members = new Dictionary<Guid, Guid>();

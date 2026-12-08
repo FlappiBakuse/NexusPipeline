@@ -102,7 +102,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
                 { EmulatorGroups = [emulatorGroup], EmulatorInstances = [emulatorInstance] };
             Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, DateTimeOffset.UtcNow);
             LiveMedia = new(Source.Instance.InstanceId);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, configurationFactory: null);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, restorationObserver: null);
             var service = Service = new ExecutionAdmissionService(Source.Instance, Source.Database, new(), Source.Lease,
                 Base.Resources, Base.Index, Base.Inbox, new(stopSeconds, 6, 7), judgementRuntime: captureRuntime, observer: null, payloadRoots: null, providers: null);
             if (!accept) { Accepted = null!; return; }

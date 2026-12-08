@@ -102,7 +102,7 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
         Service = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, new(15, 15, 15),
             null, null, mode.StartsWith("device-", StringComparison.Ordinal) ? new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null) : null, Registry);
         Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox,
-            liveMedia: new ExecutionLiveMedia(Source.Instance.InstanceId), terminalObserver: null, configurationFactory: null);
+            liveMedia: new ExecutionLiveMedia(Source.Instance.InstanceId), terminalObserver: null, restorationObserver: null);
     }
 
     internal static async Task<ProviderRuntimeFixture> PrepareAsync(string mode, bool configuration = false, bool invalidContract = false,

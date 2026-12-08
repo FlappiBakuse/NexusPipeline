@@ -15,7 +15,7 @@ namespace NexusPipeline.Platform.Execution;
 [SupportedOSPlatform("windows")]
 public sealed class ExecutionRunner
 {
-    private readonly ConfigurationSessionFactory _configurationFactory;
+    private readonly IConfigurationPersistenceObserver? _restorationObserver;
     private readonly RuntimeInstance _instance;
     private readonly ExecutionLiveMedia? _liveMedia;
     private TaskAdapterService? _adapters;
@@ -30,9 +30,9 @@ public sealed class ExecutionRunner
     private bool _started;
 
     public ExecutionRunner(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex index, ExecutionQueueService queue, IAttemptTerminalObserver? terminalObserver, ExecutionLiveMedia? liveMedia, ConfigurationSessionFactory? configurationFactory)
+        ResourceLeaseManager resources, RecoveryIndex index, ExecutionQueueService queue, IAttemptTerminalObserver? terminalObserver, ExecutionLiveMedia? liveMedia, IConfigurationPersistenceObserver? restorationObserver)
     {
-        _configurationFactory = configurationFactory ?? new(instance, database, contracts, lease, index);
+        _restorationObserver = restorationObserver;
         lease.VerifyHeld(instance); queue.Bind(instance, resources, index);
         if (!resources.UsesRecoveryIndex(index)) throw new IOException("execution_runtime_recovery_index_unbound");
         _liveMedia = liveMedia; _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources; _index = index; Queue = queue; _terminalObserver = terminalObserver;
@@ -98,7 +98,7 @@ public sealed class ExecutionRunner
         var progress = Queue.Track(accepted);
         try
         {
-            session = new(_instance, _database, _contracts, _lease, _resources, _index, accepted, liveMedia: _liveMedia, adapters: _adapters, progress: progress, configurationFactory: _configurationFactory, targetObserver: null, hookResultFlushed: null);
+            session = new(_instance, _database, _contracts, _lease, _resources, _index, accepted, liveMedia: _liveMedia, adapters: _adapters, progress: progress, restorationObserver: _restorationObserver, targetObserver: null, hookResultFlushed: null);
             var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, hostStopping).ConfigureAwait(false);
             ObserveTerminal(receipt);
             return receipt;

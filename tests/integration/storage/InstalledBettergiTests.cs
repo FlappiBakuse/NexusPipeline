@@ -114,7 +114,7 @@ public sealed class InstalledBettergiTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Adapters.SelectRetryAsync(new(attempt, wire.RetryPolicy.IdempotencyKey,
             [new("bettergi:mail", AdapterObservationState.Failed, "caller", default)]), default).AsTask());
         using var session = new AttemptRuntimeSession(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
-            fixture.Execution.Resources, fixture.Execution.Index, accepted, adapters: fixture.Adapters, targetObserver: null, liveMedia: null, progress: null, configurationFactory: null, hookResultFlushed: null);
+            fixture.Execution.Resources, fixture.Execution.Index, accepted, adapters: fixture.Adapters, targetObserver: null, liveMedia: null, progress: null, restorationObserver: null, hookResultFlushed: null);
         var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery); Assert.False(accepted.Root.IsActive);
         fixture.Inputs.VerifyUnchanged();

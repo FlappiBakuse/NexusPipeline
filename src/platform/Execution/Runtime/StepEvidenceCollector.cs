@@ -19,7 +19,7 @@ internal sealed class StepEvidenceCollector : IDisposable
     private readonly StepEvidenceFactory _factory;
     private readonly AttemptTerminalStore _terminal;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly RawOutputRecorder _raw;
     private readonly ProcessOutputCapture _capture;
     private readonly ExecutionOutputActivity _activity;
@@ -83,12 +83,12 @@ internal sealed class StepEvidenceCollector : IDisposable
         : this(instance, database, contracts, lease, binding, writer, null, judgement, worker, bindingAllowance, provider, observeAdapter, preparedState) { }
 
     internal StepEvidenceCollector(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, ConfigurationRunController controller, AttemptBusinessJudgement? judgement, StepJudgementWorker? worker, BindingRawAllowance? bindingAllowance, ProviderControlSession? provider,
+        StepEvidenceBinding binding, ScriptConfigRunSession controller, AttemptBusinessJudgement? judgement, StepJudgementWorker? worker, BindingRawAllowance? bindingAllowance, ProviderControlSession? provider,
         Func<RawOutputReference, ValueTask<BlobReference?>>? observeAdapter, AttemptWriterState? preparedState)
         : this(instance, database, contracts, lease, binding, null, controller, judgement, worker, bindingAllowance, provider, observeAdapter, preparedState) { }
 
     private StepEvidenceCollector(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, ConfigurationWriterProcess? writer, ConfigurationRunController? controller,
+        StepEvidenceBinding binding, ConfigurationWriterProcess? writer, ScriptConfigRunSession? controller,
         AttemptBusinessJudgement? judgement, StepJudgementWorker? worker, BindingRawAllowance? bindingAllowance,
         ProviderControlSession? provider, Func<RawOutputReference, ValueTask<BlobReference?>>? observeAdapter, AttemptWriterState? preparedState)
     {

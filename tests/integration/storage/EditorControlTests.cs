@@ -46,7 +46,7 @@ public sealed class EditorControlTests
         }
         else
         {
-            var resource = Assert.Single(new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources).Read(source.BindingA));
+            var resource = Assert.Single(new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Resources).Read(source.BindingA));
             resourceId = resource.ResourceId; resourceRevision = resource.Revision;
         }
         var input = Path.Combine(source.Root, "controlled-editor.json"); var report = input + ".ready";

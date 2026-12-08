@@ -104,7 +104,7 @@ internal sealed class ProjectConfigMounts : IDisposable
             throw new IOException("project_configuration_changed");
         var tree = change?.Tree ?? _source.CaptureResource(path, cancellation).Archive.Snapshot;
         var revision = new ConfigurationRevision(address, 1, binding.UserId, binding.ScriptId, contract, FileTreePolicy.Freeze(tree));
-        return new(path, revision, new ConfigurationSnapshotCodec(_blobs).Write(revision.Tree));
+        return new(path, revision, ProfileSnapshotService.WriteSnapshot(_blobs, revision.Tree));
     }
 
     internal bool TryRead(string relative, out SourceFile? file, CancellationToken cancellation)

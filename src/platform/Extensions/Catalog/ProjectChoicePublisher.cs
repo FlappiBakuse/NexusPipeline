@@ -25,7 +25,7 @@ internal static class ProjectChoicePublisher
         var binding = ConfigurationRevisionRows.Binding(database, transaction, change.Address.BindingId);
         if (binding.Revision != change.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
         var before = ConfigurationRevisionRows.Current(connection, transaction, change.Address,
-            new ConfigurationSnapshotCodec(new(instance, contracts)), null)?.Revision;
+            new RuntimePayloadStore(instance, contracts), null)?.Revision;
         _ = ConfigurationRevisionPolicy.Next(before, change, binding.UserId, binding.ScriptId);
     }
 
@@ -39,7 +39,7 @@ internal static class ProjectChoicePublisher
         if (item.Address != change.Address || item.Revision != change.ExpectedRevision + 1 || !item.Changed || source != change.SourceRequestDigest)
             throw new IOException("project_secret_result_unbound");
         var saved = ConfigurationRevisionRows.Read(connection, transaction, change.Address, change.ExpectedRevision + 1,
-            new ConfigurationSnapshotCodec(new(instance, contracts)), null);
+            new RuntimePayloadStore(instance, contracts), null);
         if (saved.Manifest != publication.Manifest) throw new IOException("project_secret_manifest_changed");
     }
     internal static void Validate(ProjectChoicePublication value, Guid operation, string name, BlobReference content)

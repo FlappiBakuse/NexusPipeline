@@ -67,7 +67,7 @@ public sealed class ProviderImportTests
     {
         await using var fixture = await ProviderRuntimeFixture.PrepareAsync("configuration", configuration: true, saveConfigurations: false);
         var source = fixture.Source;
-        var overview = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
+        var overview = new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
         var before = overview.ReadOverview(source.OtherBinding);
         var resource = Assert.Single(before.Resources);
         Assert.Equal("provider-main", resource.ResourceId);
@@ -97,7 +97,7 @@ public sealed class ProviderImportTests
     {
         await using var fixture = await ProviderRuntimeFixture.PrepareAsync("configuration", configuration: true);
         var source = fixture.Source;
-        var overview = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
+        var overview = new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
         var before = overview.ReadOverview(source.OtherBinding);
         var resource = Assert.Single(before.Resources);
         Assert.Equal(1, resource.Revision);
@@ -140,7 +140,7 @@ public sealed class ProviderImportTests
         if (reason == "revoked") Assert.Throws<IOException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
         else Assert.Throws<ConfigurationException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration));
-        var reader = new ConfigurationValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
+        var reader = new ValueService(source.Database, new(source.Instance, source.Database, new()), source.Lease, fixture.Base.Resources, fixture.Registry);
         if (reason == "revoked") Assert.Throws<IOException>(() => reader.ReadOverview(binding.Id));
         if (reason is "coverage" or "contract") Assert.Throws<ConfigurationException>(() => reader.ReadOverview(binding.Id));
     }

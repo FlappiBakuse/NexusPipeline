@@ -241,17 +241,17 @@ internal sealed class StepEvidenceAuthority
     private readonly StepEvidenceFactory _factory;
     private readonly ExecutionStepEvidence _evidence;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly StoppedConfigurationEditor? _stopped;
     internal StepEvidenceBinding Binding { get; }
     private StepEvidenceAuthority(StepEvidenceFactory factory, StepEvidenceBinding binding,
-        ExecutionStepEvidence evidence, ConfigurationWriterProcess? writer, ConfigurationRunController? controller, StoppedConfigurationEditor? stopped)
+        ExecutionStepEvidence evidence, ConfigurationWriterProcess? writer, ScriptConfigRunSession? controller, StoppedConfigurationEditor? stopped)
     { _factory = factory; Binding = binding; _evidence = evidence; _writer = writer; _controller = controller; _stopped = stopped; }
 
     internal static StepEvidenceAuthority Live(StepEvidenceFactory factory, StepEvidenceBinding binding,
         ExecutionStepEvidence evidence, ConfigurationWriterProcess writer, StoppedConfigurationEditor? stopped) => new(factory, binding, evidence, writer, null, stopped);
     internal static StepEvidenceAuthority Live(StepEvidenceFactory factory, StepEvidenceBinding binding,
-        ExecutionStepEvidence evidence, ConfigurationRunController controller, StoppedConfigurationEditor? stopped) => new(factory, binding, evidence, null, controller, stopped);
+        ExecutionStepEvidence evidence, ScriptConfigRunSession controller, StoppedConfigurationEditor? stopped) => new(factory, binding, evidence, null, controller, stopped);
     internal static StepEvidenceAuthority Recovery(StepEvidenceFactory factory, StepEvidenceBinding binding,
         ExecutionStepEvidence evidence) => new(factory, binding, evidence, null, null, null);
 

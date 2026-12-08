@@ -1,9 +1,10 @@
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Storage;
@@ -73,6 +74,8 @@ public sealed class ConfigurationRecoveryHandler : IJournalRecoveryHandler
     }
 }
 
+internal sealed class ConfigurationRestorationFailure(Exception error) : IOException("configuration_restore_failed", error) { }
+
 public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
 {
     private readonly FrozenConfigurationExchange _plan;
@@ -101,7 +104,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
 
     internal ConfigurationRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
         Func<ConfigurationWriterObservation> observeWriters, IConfigurationPersistenceObserver? observer, OperationStateStore store,
-        Action<string>? phase, ActiveRunBackups? backups)
+        Action<string>? phase, ActiveRunBackups? backups, bool installing = false)
     {
         if (database.InstanceId != instance.InstanceId) throw new IOException("configuration_database_instance_unbound");
         _instance = instance; _database = database; _contracts = contracts;
@@ -111,13 +114,137 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         _registry = new(database);
         _outbox = new(database);
         var physical = _store.Read(journalId);
-        _binding = ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database, null, false);
+        _binding = installing ? ConfigurationJournalBinding.Read(instance, physical, contracts, database, null)
+            : ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database, null, false);
         _journal = _binding.Document;
         _plan = _binding.Plan;
         _prepared = _binding.Prepared;
         _scanner = new(SnapshotBudget.Default);
         _swap = new(_scanner, new(_scanner, new RuntimePayloadStore(instance, contracts)));
     }
+
+    internal static void Materialize(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid journalId)
+    {
+        var journal = new OperationRecoveryStore(database).ReadJournal(journalId);
+        if (journal.Kind is not (JournalKind.ConfigEdit or JournalKind.ConfigExchange))
+            throw new IOException("configuration_edit_journal_unbound");
+        new InitialConfigurationJournal(instance, contracts, database).MaterializeIfAbsent(journal);
+    }
+
+    internal static void Install(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        Guid journalId, CancellationToken cancellationToken, ActiveRunBackups? backups = null)
+    {
+        var writers = new OperationWriterStore(database);
+        if (!writers.IsRegistered(journalId, JournalWriterRegistration.CurrentWriter.WriterId))
+            throw new IOException("configuration_edit_executor_unbound");
+        OpenCurrent(instance, database, contracts, journalId, null, null, backups, installing: true)
+            .Install(cancellationToken);
+    }
+
+    private void Install(CancellationToken cancellationToken)
+    {
+        if (CurrentPhase != JournalPhase.Prepared || _prepared is not null)
+            throw new IOException("configuration_edit_install_requires_reconciliation");
+        _backups?.RequireProtectedTarget(_plan.JournalId, _plan.TargetPath);
+        var writers = RequireCurrentStopped();
+        var prepared = _swap.Prepare(_plan, writers, cancellationToken);
+        _journal["participants"]!.AsArray().Add(new JsonObject
+        {
+            ["participantId"] = Guid.NewGuid().ToString("D"), ["kind"] = "directory",
+            ["resourceKey"] = _binding.Physical.Root.GetProperty("resourceKeys").EnumerateArray().Select(item => item.GetString()!)
+                .Single(key => key.StartsWith("configuration:", StringComparison.Ordinal) && !key.StartsWith("configuration:script:", StringComparison.Ordinal)),
+            ["identity"] = JsonSerializer.SerializeToNode(new ConfigurationWorkspaceCodec().Encode(prepared, _binding.Physical.PlanDigest))
+        });
+        const string code = "configuration_edit_exchange_observed";
+        Save(JournalPhase.Prepared, "prepare-workspace", "completed", null, false, code);
+        Save(JournalPhase.Applying, "preserve-original", "started", null, false, code);
+        _swap.PreserveOriginal(prepared, RequireCurrentStopped());
+        Save(JournalPhase.Applying, "preserve-original", "completed", null, false, code);
+        Save(JournalPhase.Applying, "install-candidate", "started", null, false, code);
+        _swap.InstallCandidate(prepared, RequireCurrentStopped());
+        Save(JournalPhase.Applied, "install-candidate", "completed", null, false, code);
+    }
+
+    private ConfigurationWriterObservation RequireCurrentStopped()
+    {
+        var writers = _observeWriters();
+        if (!writers.IsComplete || writers.State != WriterState.Stopped)
+            throw new IOException("configuration_writer_stop_unconfirmed");
+        return writers;
+    }
+
+    private static ConfigurationRecoverySession OpenCurrent(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        Guid id, IConfigurationPersistenceObserver? observer, Action<string>? phase, ActiveRunBackups? backups, bool installing = false)
+    {
+        Materialize(instance, database, contracts, id);
+        var writers = new OperationWriterStore(database);
+        return new(instance, id, contracts, database, () =>
+        {
+            var current = writers.ObserveForCurrentExecutor(id, null);
+            return new(instance.InstanceId, id, current.IsComplete, current.State);
+        }, observer, new(instance, contracts), phase, backups, installing);
+    }
+
+    internal static ConfigurationRecoveryResult Restore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        Guid journalId, IConfigurationPersistenceObserver? observer = null, ActiveRunBackups? backups = null, Action<string>? phase = null)
+    {
+        var session = OpenCurrent(instance, database, contracts, journalId, observer, phase, backups);
+        var result = new ConfigurationRecovery(session).Recover(false);
+        if (result != ConfigurationRecoveryResult.Quarantined) backups?.ReleaseRestored(journalId, session.TargetPath);
+        return result;
+    }
+
+    internal static async Task RestoreCancelledRunAsync(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        ConfigurationRunStatus session, Guid journalId, IConfigurationPersistenceObserver? observer, ActiveRunBackups backups)
+    {
+        var phase = "configuration-read";
+        Exception initial;
+        try { RestoreCurrent(); return; }
+        catch (Exception error) when (IsRetryableRestoreError(error))
+        {
+            initial = error;
+            RecordFailure("configuration_restore_retry", error);
+        }
+        catch (Exception error)
+        {
+            RecordFailure("configuration_restore_failed", error);
+            throw new ConfigurationRestorationFailure(error);
+        }
+        await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+        phase = "configuration-read";
+        try { RestoreCurrent(); }
+        catch (Exception error)
+        {
+            RecordFailure("configuration_restore_failed", error);
+            throw new ConfigurationRestorationFailure(new AggregateException(initial, error));
+        }
+
+        void RestoreCurrent()
+        {
+            if (Restore(instance, database, contracts, journalId, observer, backups, next => phase = next) == ConfigurationRecoveryResult.Quarantined)
+                throw new IOException("configuration_run_restoration_unverified");
+        }
+
+        void RecordFailure(string reason, Exception error)
+        {
+            try { new RunDiagnosticStore(instance, database).Record(session.ParentJournalId, session.StepId, null, phase, reason, error, journalId); }
+            catch (Exception diagnostic) when (diagnostic is IOException or UnauthorizedAccessException or JsonException or SqliteException)
+            {
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { kind = "execution.configuration.restore", session.ParentJournalId,
+                    journalId, phase, reason, exceptionType = error.GetType().Name, diagnosticExceptionType = diagnostic.GetType().Name }));
+            }
+        }
+    }
+
+    private static bool IsRetryableRestoreError(Exception error) => error switch
+    {
+        SqliteException { SqliteErrorCode: 5 or 6 } => true,
+        IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) } => true,
+        IOException { Message: "journal_publication_busy" or "journal_revision_conflict" or "journal_protected_history_changed" } => true,
+        System.ComponentModel.Win32Exception { NativeErrorCode: 32 or 33 } => true,
+        IOException { InnerException: { } cause } => IsRetryableRestoreError(cause),
+        _ => false
+    };
 
     public ConfigurationRecoveryInspection Inspect()
     {
@@ -306,7 +433,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
             if (step is "retire-candidate" or "restore-original")
             {
                 if (!recoveryVerified) throw new IOException("configuration_writer_stop_unconfirmed");
-                ProjectRestorationEffect(next, step, receipt.GetProperty("effect").GetString()!);
+                ProjectEffect(next, step, receipt.GetProperty("effect").GetString()!);
             }
             _registry.Advance(registered with { Revision = next.Revision, Phase = next.Phase }, next.Revision - 1,
                 noEffect: next.Phase == JournalPhase.Committed && _prepared is null && IsUnexecutedCommit() ? new(true, false, false, false) : null,
@@ -341,15 +468,15 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         });
         var next = _store.Append(_plan.JournalId, previous, JsonSerializer.SerializeToUtf8Bytes(_journal), noEffect, recoveryVerified);
         _observer?.Reached(ConfigurationPersistencePoint.JournalFlushed, _plan.JournalId, next.Revision, next.Phase);
-        ProjectRestorationEffect(next, step, effect);
+        ProjectEffect(next, step, effect);
         var registered = _registry.ReadJournal(_plan.JournalId);
         _registry.Advance(registered with { Revision = next.Revision, Phase = next.Phase }, previous, noEffect, recoveryVerified);
         _observer?.Reached(ConfigurationPersistencePoint.SqlProjectionCommitted, _plan.JournalId, next.Revision, next.Phase);
     }
 
-    private void ProjectRestorationEffect(JournalDocument next, string step, string effect)
+    private void ProjectEffect(JournalDocument next, string step, string effect)
     {
-        if (step is not ("retire-candidate" or "restore-original")) return;
+        if (step is not ("preserve-original" or "install-candidate" or "retire-candidate" or "restore-original")) return;
         var pending = _outbox.Read(_plan.JournalId).SingleOrDefault(item => item.StepId == step);
         if (pending is not null && pending.State is FileEffectState.Pending or FileEffectState.Started)
         {

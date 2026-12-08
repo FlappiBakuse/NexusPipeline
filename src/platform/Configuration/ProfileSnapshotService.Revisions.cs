@@ -20,13 +20,12 @@ public sealed partial class ProfileSnapshotService
         private readonly RuntimeInstance _instance;
         private readonly NexusStateDatabase _database;
         private readonly RuntimePayloadStore _blobs;
-        private readonly ConfigurationSnapshotCodec _codec;
 
         internal Revisions(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
         {
             if (instance.InstanceId != database.InstanceId || instance.RuntimeRoot != database.RuntimeRoot)
                 throw new IOException("configuration_store_instance_unbound");
-            _instance = instance; _database = database; _blobs = new(instance, contracts); _codec = new(_blobs);
+            _instance = instance; _database = database; _blobs = new(instance, contracts);
         }
 
         public static OperationIdentity Identity(Guid operationId, string subject, ConfigurationRevisionChange change) =>
@@ -40,7 +39,7 @@ public sealed partial class ProfileSnapshotService
             var held = new List<IDisposable>();
             try
             {
-                var manifest = _codec.Write(change.Tree);
+                var manifest = WriteSnapshot(_blobs, change.Tree);
                 foreach (var entry in change.Tree.Entries.Where(entry => entry.Kind == FileObjectKind.File).DistinctBy(entry => (entry.Sha256, entry.SizeBytes)))
                     held.Add(_blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)));
                 held.Add(_blobs.OpenVerified(manifest));
@@ -96,7 +95,7 @@ public sealed partial class ProfileSnapshotService
         {
             var binding = ConfigurationRevisionRows.Binding(_database, transaction, change.Address.BindingId);
             if (binding.Revision != change.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
-            var before = ConfigurationRevisionRows.Current(connection, transaction, change.Address, _codec, _database.Profiles)?.Revision;
+            var before = ConfigurationRevisionRows.Current(connection, transaction, change.Address, _blobs, _database.Profiles)?.Revision;
             var next = ConfigurationRevisionPolicy.Next(before, change, binding.UserId, binding.ScriptId);
             var delta = FileTreeDelta.Compare(before?.Tree ?? new(FileObjectKind.Missing, []), next.Tree);
             var changed = before is null || change.Kind != ConfigurationUpdateKind.Repair || !delta.Changes.IsEmpty;
@@ -153,7 +152,7 @@ public sealed partial class ProfileSnapshotService
             using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var binding = ConfigurationRevisionRows.Binding(_database, transaction, address.BindingId);
-            var result = ConfigurationRevisionRows.Current(connection, transaction, address, _codec, _database.Profiles);
+            var result = ConfigurationRevisionRows.Current(connection, transaction, address, _blobs, _database.Profiles);
             if (result is not null && (result.Revision.UserId != binding.UserId || result.Revision.ScriptId != binding.ScriptId))
                 throw new IOException("configuration_binding_owner_changed");
             return result;
@@ -227,7 +226,7 @@ public sealed partial class ProfileSnapshotService
                 }
                 if (!resources.TryGetValue(item.Address, out var files))
                 {
-                    var current = ConfigurationRevisionRows.Current(connection, transaction, item.Address, _codec, _database.Profiles)?.Revision;
+                    var current = ConfigurationRevisionRows.Current(connection, transaction, item.Address, _blobs, _database.Profiles)?.Revision;
                     if (current is null || current.UserId != binding.UserId || current.ScriptId != binding.ScriptId)
                         throw new ConfigurationException("configuration_read_set_changed");
                     files = new(current);
@@ -248,9 +247,9 @@ public sealed partial class ProfileSnapshotService
         internal ConfigurationSaveResult ReadSavedResult(SqliteConnection connection, SqliteTransaction transaction,
             Guid operationId, ConfigurationAddress address, long revision, bool changed)
         {
-            var saved = ConfigurationRevisionRows.Read(connection, transaction, address, revision, _codec, null).Revision;
+            var saved = ConfigurationRevisionRows.Read(connection, transaction, address, revision, _blobs, null).Revision;
             var previous = !changed ? saved.Tree : revision == 1 ? new FileTreeSnapshot(FileObjectKind.Missing, [])
-                : ConfigurationRevisionRows.Read(connection, transaction, address, revision - 1, _codec, null).Revision.Tree;
+                : ConfigurationRevisionRows.Read(connection, transaction, address, revision - 1, _blobs, null).Revision.Tree;
             return new(operationId, saved, FileTreeDelta.Compare(previous, saved.Tree), false) { HasChanges = changed };
         }
 
@@ -280,13 +279,13 @@ internal static class ConfigurationRevisionRows
     }
 
     internal static StoredConfigurationRevision? Current(SqliteConnection connection, SqliteTransaction transaction,
-        ConfigurationAddress address, ConfigurationSnapshotCodec codec, ProfileSnapshotService? profiles)
+        ConfigurationAddress address, RuntimePayloadStore blobs, ProfileSnapshotService? profiles)
     {
         using var command = KeyCommand(connection, transaction, address);
         command.CommandText = CurrentQuery;
         long? revision;
         using (StartupProfile.Measure(ReadQuery)) revision = command.ExecuteScalar() as long?;
-        if (revision is { } saved) return Read(connection, transaction, address, saved, codec, profiles);
+        if (revision is { } saved) return Read(connection, transaction, address, saved, blobs, profiles);
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.config_profiles WHERE binding_id=$binding AND resource_id=$resource);";
         using (StartupProfile.Measure(ReadQuery))
             if ((long)command.ExecuteScalar()! != 0) throw new IOException("configuration_current_missing");
@@ -294,7 +293,7 @@ internal static class ConfigurationRevisionRows
     }
 
     internal static StoredConfigurationRevision Read(SqliteConnection connection, SqliteTransaction transaction,
-        ConfigurationAddress address, long revision, ConfigurationSnapshotCodec codec, ProfileSnapshotService? profiles)
+        ConfigurationAddress address, long revision, RuntimePayloadStore blobs, ProfileSnapshotService? profiles)
     {
         ConfigurationContractStamp contract;
         BlobReference manifest;
@@ -315,7 +314,7 @@ internal static class ConfigurationRevisionRows
         catch (ConfigurationException error) { throw new IOException("configuration_contract_invalid", error); }
         if (user == Guid.Empty || script == Guid.Empty) throw new IOException("configuration_profile_owner_changed");
         var profile = profiles?.ReadCurrent(connection, transaction, address, user, script);
-        var source = new ConfigurationRevision(address, revision, user, script, contract, profile ?? codec.Read(manifest, null));
+        var source = new ConfigurationRevision(address, revision, user, script, contract, profile ?? ProfileSnapshotService.ReadSnapshot(blobs, manifest));
         return new(source, manifest);
     }
 

@@ -37,7 +37,7 @@ internal sealed class LocalAuthorizationFixture : IAsyncDisposable
             Authorization = new(Source.Instance, Source.Database, new(), Source.Lease, finality, _binding, Clock);
             Completion = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Lifecycle, Base.Resources,
                 Base.Index, finality, Authorization, new RecordingHostExit(), Power, Clock);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, terminalObserver: Completion, liveMedia: null, configurationFactory: null);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, terminalObserver: Completion, liveMedia: null, restorationObserver: null);
             var operation = Guid.NewGuid(); var request = Source.Request(new QueueTarget(Source.QueueId));
             Accepted = local ? Authorization.StartLocal(Base.Service, operation, "local-confirmation-fixture", request, DateTimeOffset.UtcNow)
                 : Base.Service.Start(operation, "local-confirmation-fixture", request, DateTimeOffset.UtcNow);

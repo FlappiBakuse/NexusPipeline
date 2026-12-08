@@ -58,7 +58,7 @@ internal sealed class PreparedRetryOrigin
         RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid previousJournal, Guid previousOperation,
         string subject, string previousAttempt, BlobReference totalReference, ExecutionPlan total, string? onlyStep, int? invocation, RunAttemptPlan? verifiedParent)
     {
-        var snapshots = new ConfigurationSnapshotCodec(new(instance, contracts));
+        var snapshots = new RuntimePayloadStore(instance, contracts);
         var sources = ImmutableDictionary.CreateBuilder<string, ImmutableDictionary<ConfigurationAddress, ConfigurationRetrySource>>(StringComparer.Ordinal);
         var steps = total.Steps.Where(step => step.ConfigurationTargets.Count != 0 && (onlyStep is null || step.StepId == onlyStep)).ToArray();
         if (steps.Length == 0) return sources.ToImmutable();

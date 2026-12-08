@@ -108,7 +108,7 @@ internal sealed class SequentialNativeStep : IDisposable
     private readonly ExecutionSequentialFixture _fixture;
     internal StepWriterScope Scope { get; }
     internal ConfigurationWriterProcess? Writer { get; }
-    internal ConfigurationRunController? Controller { get; }
+    internal ScriptConfigRunSession? Controller { get; }
     internal StepEvidenceCollector Collector { get; }
     internal StepEvidenceBinding Binding { get; }
     private StoppedConfigurationEditor? _stopped;

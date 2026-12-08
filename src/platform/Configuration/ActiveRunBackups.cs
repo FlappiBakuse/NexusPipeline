@@ -5,6 +5,8 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Configuration;
 
+internal sealed record ConfigurationBackupTarget(Guid Id, string Path, FileObjectKind Kind);
+
 internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease lease)
 {
     internal static bool HasIncomplete(RuntimeInstance instance, InstanceLease lease)
@@ -44,14 +46,13 @@ internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease l
         }
     }
 
-    internal void Preserve(Guid owner, IReadOnlyList<PreparedRunConfiguration> plans, bool edit = false)
+    internal void Preserve(Guid owner, IEnumerable<ConfigurationBackupTarget> targets, bool edit = false)
     {
         lock (lease.ConfigurationBackupGate)
         {
             RequireTrustedState();
             var folder = DirectoryFor(owner, edit);
-            var items = plans.Select(plan => new Item(plan.Plan.JournalId, Target(plan.Plan.TargetPath),
-                plan.Plan.Before.Snapshot.Shape, [])).ToArray();
+            var items = targets.Select(target => new Item(target.Id, Target(target.Path), target.Kind, [])).ToArray();
             EnsureRegistration(owner, edit, items, folder);
             for (var index = 0; index < items.Length; index++)
             {
@@ -110,6 +111,13 @@ internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease l
         return false;
     }
 
+    internal void RequireProtectedTarget(Guid id, string target)
+    {
+        var backup = Read(id) ?? throw Warn(id, "configuration_backup_missing");
+        if (backup.Restored) throw Warn(id, "configuration_backup_already_restored");
+        VerifyTarget(backup, target);
+    }
+
     internal bool Verify(Guid id, string target)
     {
         RequireTrustedState();
@@ -140,6 +148,32 @@ internal sealed class ActiveRunBackups(RuntimeInstance instance, InstanceLease l
                 foreach (var (id, tree) in scenes)
                     DatabaseConnections.Execute(connection, transaction,
                         "UPDATE active_backup_items SET stopped_tree_json=$0 WHERE item_id=$1;", Encode(tree), id);
+                return true;
+            }, durable: true);
+        }
+    }
+
+    internal void ResumeWriting(Guid owner, IEnumerable<Guid> ids)
+    {
+        lock (lease.ConfigurationBackupGate)
+        {
+            RequireTrustedState();
+            var resumed = new List<Guid>();
+            foreach (var id in ids)
+            {
+                if (Read(id) is not { } backup || backup.Owner != owner || !backup.Complete || backup.Restored)
+                    throw Warn(id, "configuration_backup_registration_changed");
+                if (backup.Stopped is not { } stopped) continue;
+                if (!Capture(Target(backup.Item.Target)).SequenceEqual(stopped))
+                    throw Warn(id, "configuration_backup_scene_changed");
+                resumed.Add(id);
+            }
+            if (resumed.Count == 0) return;
+            State.Write((connection, transaction) =>
+            {
+                foreach (var id in resumed)
+                    DatabaseConnections.Execute(connection, transaction,
+                        "UPDATE active_backup_items SET stopped_tree_json=NULL WHERE item_id=$0;", id);
                 return true;
             }, durable: true);
         }

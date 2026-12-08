@@ -187,8 +187,8 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Nexu
                 "JOIN main.configuration_run_resources r USING(session_id) WHERE p.rowid IN " + filter,
             "configuration_run_sessions" => "SELECT r.journal_id FROM main.configuration_run_sessions s " +
                 "JOIN main.configuration_run_resources r USING(session_id) WHERE s.rowid IN " + filter,
-            "configuration_edit_sessions" => "SELECT j.journal_id FROM main.configuration_edit_sessions s " +
-                "JOIN main.operation_journals j ON j.operation_id=s.session_id WHERE j.operation_kind='configEdit' AND s.rowid IN " + filter,
+            "operations" => "SELECT j.journal_id FROM main.operations o " +
+                "JOIN main.operation_journals j ON j.operation_id=o.operation_id WHERE j.operation_kind='configEdit' AND o.rowid IN " + filter,
             "configuration_run_resources" => "SELECT journal_id FROM main.configuration_run_resources WHERE rowid IN " + filter,
             _ => throw new IOException("configuration_cleanup_inventory_unavailable")
         };
@@ -207,8 +207,8 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Nexu
             selection + " AND ((j.operation_kind='configExchange' AND EXISTS(SELECT 1 FROM main.configuration_run_resources r " +
             "JOIN main.configuration_run_sessions s USING(session_id) JOIN main.operation_journals p ON p.journal_id=s.parent_journal_id " +
             "WHERE r.journal_id=j.journal_id AND s.phase IN (2,3) AND s.writer_gate=1 AND p.phase='committed')) " +
-            "OR (j.operation_kind='configEdit' AND EXISTS(SELECT 1 FROM main.configuration_edit_sessions s " +
-            "WHERE s.session_id=j.operation_id AND s.phase IN (2,3) AND s.writer_gate=1)))" +
+            "OR (j.operation_kind='configEdit' AND EXISTS(SELECT 1 FROM main.operations o " +
+            "WHERE o.operation_id=j.operation_id AND o.status='completed')))" +
             (paged ? " ORDER BY j.journal_id LIMIT 128;" : ";");
         bind(command);
         using var rows = command.ExecuteReader();
@@ -268,7 +268,7 @@ internal sealed class ConfigurationCleanupInbox
     internal ChangeSignal Changed { get; } = new();
 
     internal static bool Tracks(string table) => table is "operation_journals" or "configuration_run_sessions" or
-        "configuration_edit_sessions" or "configuration_run_resources";
+        "operations" or "configuration_run_resources";
 
     internal void Start()
     {

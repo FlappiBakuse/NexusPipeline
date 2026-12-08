@@ -172,7 +172,7 @@ public sealed class BindingDrafts : IDisposable
                         RequireProject(connection, transaction, before, changes, value.Owner, project, installations);
                     if (value.Session != Guid.Empty)
                     {
-                        var session = ConfigurationEditRows.Read(connection, transaction, value.Session, operation.SubjectId);
+                        var session = NativeConfigEditorSession.ReadTerminalEdit(connection, transaction, value.Session, operation.SubjectId);
                         if (session is not { IsDraft: true, Phase: ConfigurationEditPhase.Cancelled } || session.CompletionOperationId != ids[index])
                             throw new ConfigurationException("configuration_draft_not_staged");
                     }

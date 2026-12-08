@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Configuration;
 
 [SupportedOSPlatform("windows")]
-public sealed class ConfigurationRunController : IDisposable
+public sealed class ScriptConfigRunSession : IDisposable
 {
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
@@ -22,7 +22,8 @@ public sealed class ConfigurationRunController : IDisposable
     private readonly IConfigurationPersistenceObserver? _restorationObserver;
     private readonly PreparedConfigurationRun _prepared;
     private readonly ConfigurationRunStore _runs;
-    private RunWriterProcess _writer;
+    private ConfigurationWriterProcess _writer;
+    private RunWriterScope _writerScope;
     private readonly RunProgressStore _progress;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private CancellationTokenSource _timerCancellation = new();
@@ -41,11 +42,11 @@ public sealed class ConfigurationRunController : IDisposable
     private Exception? _diagnosticFailure;
     public string? SynchronizationFailureCode { get; private set; }
 
-    public ConfigurationRunController(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
+    public ScriptConfigRunSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         RecoveryIndex index, Guid sessionId, string subject, PreparedConfigurationRun prepared)
         : this(instance, database, contracts, lease, index, sessionId, subject, prepared, null, false, null, null) { }
 
-    internal ConfigurationRunController(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal ScriptConfigRunSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         RecoveryIndex index, Guid sessionId, string subject, PreparedConfigurationRun prepared, IConfigurationWriterScope? parentScope,
         bool deferRegistration, PayloadApplyRoots? payloadRoots, IConfigurationPersistenceObserver? restorationObserver)
     {
@@ -63,11 +64,45 @@ public sealed class ConfigurationRunController : IDisposable
             return true;
         });
         ConfigurationRecoveryHolds.Publish(database, index, _payloadRoots);
-        _writer = new(instance, database, contracts, lease, sessionId, subject, parentScope, deferRegistration);
+        _writer = OpenWriter(instance, database, contracts, lease, sessionId, subject, parentScope, deferRegistration, out _writerScope);
+    }
+
+    internal static void Begin(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid sessionId,
+        string subject, Guid parentJournalId, string stepId, PreparedConfigurationRun prepared)
+    {
+        var runs = new ConfigurationRunStore(instance, database, contracts);
+        var identity = ConfigurationRunStore.BeginIdentity(sessionId, subject, parentJournalId, stepId, prepared);
+        var session = runs.Begin(identity, parentJournalId, stepId, prepared, DateTimeOffset.UtcNow);
+        foreach (var resource in session.Resources)
+            ConfigurationRecoverySession.Materialize(instance, database, contracts, resource.JournalId);
+    }
+
+    internal static async Task RestoreInactiveAsync(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        InstanceLease lease, Guid sessionId, string subject, bool cancellationAccepted, IConfigurationPersistenceObserver? observer)
+    {
+        var session = new ConfigurationRunStore(instance, database, contracts).Read(sessionId, subject)
+            ?? throw new IOException("configuration_run_missing");
+        var backups = new ActiveRunBackups(instance, lease);
+        foreach (var resource in session.Resources)
+            if (cancellationAccepted)
+                await ConfigurationRecoverySession.RestoreCancelledRunAsync(instance, database, contracts, session, resource.JournalId,
+                    observer, backups).ConfigureAwait(false);
+            else if (ConfigurationRecoverySession.Restore(instance, database, contracts, resource.JournalId, observer, backups)
+                == ConfigurationRecoveryResult.Quarantined)
+                throw new IOException("execution_configuration_restoration_unverified");
+    }
+
+    internal static ConfigurationWriterProcess OpenWriter(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        InstanceLease lease, Guid sessionId, string subject, IConfigurationWriterScope? parent, bool deferRegistration, out RunWriterScope scope)
+    {
+        lease.VerifyHeld(instance);
+        scope = new(instance, database, contracts, sessionId, subject, parent);
+        return new(instance, lease, parent is null ? scope : new AttemptWriterScope(parent, scope),
+            persistenceObserver: null, deferRegistration: deferRegistration);
     }
 
     internal string JobName => _writer.JobName;
-    internal bool HasConfigurationJobRegistration => _writer.HasConfigurationJobRegistration;
+    internal bool HasConfigurationJobRegistration => _writerScope.IsJobRegistered;
     internal bool HasConfigurationHistory => HasConfigurationJobRegistration || _lastConfigurationStopped is not null;
     internal void RegisterPreparedJob() => _writer.RegisterPreparedJob();
 
@@ -77,11 +112,12 @@ public sealed class ConfigurationRunController : IDisposable
         try
         {
             Verify();
-            if (!_writer.IsHookGroup || _completed || !_closing || !_monitor.IsCompletedSuccessfully || _collectedForParent is null)
+            if (!_writerScope.IsHookGroup || _completed || !_closing || !_monitor.IsCompletedSuccessfully || _collectedForParent is null)
                 throw new IOException("configuration_group_predecessor_uncollected");
             parentScope.RequirePreviousWriter(_writer, _collectedForParent);
             var previous = _writer;
-            _writer = new(_instance, _database, _contracts, _lease, _sessionId, _subject, parentScope, deferRegistration: true);
+            _writer = OpenWriter(_instance, _database, _contracts, _lease, _sessionId, _subject, parentScope, true, out var scope);
+            _writerScope = scope;
             previous.Dispose();
             _timerCancellation.Dispose(); _timerCancellation = new();
             _monitor = Task.CompletedTask; _closing = false; _startAttempted = false; _collectedForParent = null;
@@ -212,17 +248,19 @@ public sealed class ConfigurationRunController : IDisposable
 
     private bool EnsureInstalledCore(bool forTarget, IReadOnlyList<PreparedRunConfiguration> plans)
     {
-        if (forTarget) _writer.RequireTargetInstallation();
+        if (forTarget) _writerScope.RequireTargetInstallation();
         var session = Required();
         if (session.Phase == ConfigurationRunPhase.Prepared)
         {
             ConfigurationRunStore.RequirePrepared(session, 1);
-            new ActiveRunBackups(_instance, _lease).Preserve(_prepared.RunId, plans);
-            var exchange = new ConfigurationEditExchange(_instance, _database, _contracts);
-            foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
+            var backups = new ActiveRunBackups(_instance, _lease);
+            backups.Preserve(_prepared.RunId, plans.Select(item =>
+                new ConfigurationBackupTarget(item.Plan.JournalId, item.Plan.TargetPath, item.Plan.Before.Snapshot.Shape)));
+            foreach (var resource in session.Resources)
+                ConfigurationRecoverySession.Install(_instance, _database, _contracts, resource.JournalId, default, backups);
             _runs.MarkRunning(_sessionId, _subject, 1);
         }
-        else if ((!_writer.IsHookGroup && !_installedForTarget) || session.Phase != ConfigurationRunPhase.Running || session.IsWriterAdmissionClosed)
+        else if ((!_writerScope.IsHookGroup && !_installedForTarget) || session.Phase != ConfigurationRunPhase.Running || session.IsWriterAdmissionClosed)
             throw new IOException("configuration_group_start_closed");
         if (forTarget) _installedForTarget = true;
         return true;
@@ -240,9 +278,12 @@ public sealed class ConfigurationRunController : IDisposable
             var identity = _prepared.Use(plans =>
             {
                 _lease.PublishExecution(() => EnsureInstalledCore(forTarget: false, plans));
-                return output is null ? _writer.Start() : _writer.Start(output);
+                Action? resumeWriting = _lastConfigurationStopped is { } previous
+                    ? () => new ActiveRunBackups(_instance, _lease).ResumeWriting(_prepared.RunId, previous.Closure.JournalIds)
+                    : null;
+                return _writer.Start(output, resumeWriting);
             });
-            if (_writer.Role == "process" && _prepared.Request.AutoSyncEnabled && _prepared.Request.SyncInitially) _monitor = MonitorAsync();
+            if (_writerScope.Role == "process" && _prepared.Request.AutoSyncEnabled && _prepared.Request.SyncInitially) _monitor = MonitorAsync();
             return identity;
         }
         finally { _gate.Release(); }
@@ -262,7 +303,7 @@ public sealed class ConfigurationRunController : IDisposable
             return _prepared.Use(_ =>
             {
                 if (_writer.ElapsedSinceStart >= TimeSpan.FromSeconds(15)) _initialAttempted = true;
-                using var sample = new RunProgressCapture(_instance, _database, _contracts).Read(Required(), _writer, sealedOutput: false);
+                using var sample = new RunProgressCapture(_instance, _database, _contracts).Read(Required(), _writer, _writerScope, sealedOutput: false);
                 if (sample.ElapsedMilliseconds < 15000 || sample.Items.All(item => item.ReasonCode == "configuration_sync_disabled"))
                     return new RunSyncResult(operationId, sample.Session, sample.Items.Select(item =>
                         new RunSyncItem(item.Resource.Address, item.Resource.CurrentRevision, item.Resource.CurrentRevision, item.ReasonCode)).ToImmutableArray(), false);
@@ -291,7 +332,7 @@ public sealed class ConfigurationRunController : IDisposable
             var stopped = _emptyJobReleased ? null : await StopAndRecordAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             var outputWriter = _lastConfigurationStopped ?? stopped ?? throw new IOException("configuration_group_stop_evidence_missing");
             var session = Required();
-            if (_writer.IsHookGroup && !session.IsWriterAdmissionClosed)
+            if (_writerScope.IsHookGroup && !session.IsWriterAdmissionClosed)
             {
                 _lease.PublishExecution(() => new WriterAdmissionStore(_instance, _database, _contracts).CloseGroupAdmission(session));
                 session = Required();
@@ -308,15 +349,14 @@ public sealed class ConfigurationRunController : IDisposable
                 }
                 catch (Exception error) when (error is IOException or ConfigurationException) { failure ??= error; }
             }
-            var exchange = new ConfigurationEditExchange(_instance, _database, _contracts);
             var backups = new ActiveRunBackups(_instance, _lease);
             foreach (var resource in session.Resources)
             {
                 try
                 {
                     if (cancellationAccepted)
-                        await exchange.RestoreCancelledRunAsync(session, resource.JournalId, _restorationObserver, backups).ConfigureAwait(false);
-                    else if (exchange.Restore(resource.JournalId, _restorationObserver, backups: backups, phase: null) == ConfigurationRecoveryResult.Quarantined)
+                        await ConfigurationRecoverySession.RestoreCancelledRunAsync(_instance, _database, _contracts, session, resource.JournalId, _restorationObserver, backups).ConfigureAwait(false);
+                    else if (ConfigurationRecoverySession.Restore(_instance, _database, _contracts, resource.JournalId, _restorationObserver, backups) == ConfigurationRecoveryResult.Quarantined)
                         throw new IOException("configuration_run_restoration_unverified");
                 }
                 catch (Exception error) when (cancellationAccepted || error is IOException or ConfigurationException)
@@ -330,9 +370,9 @@ public sealed class ConfigurationRunController : IDisposable
             if (_diagnosticFailure is not null) throw new IOException("configuration_diagnostic_persistence_failed", _diagnosticFailure);
             var result = _prepared.Use(_ =>
             {
-                using var sample = _writer.IsHookGroup
+                using var sample = _writerScope.IsHookGroup
                     ? new RunProgressCapture(_instance, _database, _contracts).ReadRestored(Required())
-                    : new RunProgressCapture(_instance, _database, _contracts).Read(Required(), _writer, sealedOutput: true);
+                    : new RunProgressCapture(_instance, _database, _contracts).Read(Required(), _writer, _writerScope, sealedOutput: true);
                 return _progress.Publish(operationId, _subject, sample, terminal, null);
             });
             Release(); return result;
@@ -397,4 +437,11 @@ public sealed class ConfigurationRunController : IDisposable
         if (!_completed) throw new InvalidOperationException("configuration_run_pending");
         _disposed = true; _timerCancellation.Dispose();
     }
+}
+
+public enum ConfigurationPersistencePoint { JournalFlushed, SqlProjectionCommitted }
+
+public interface IConfigurationPersistenceObserver
+{
+    void Reached(ConfigurationPersistencePoint point, Guid journalId, long revision, JournalPhase phase);
 }

@@ -22,7 +22,7 @@ internal sealed class StepLiveMedia
     private readonly AcceptedExecutionAdmission _accepted;
     private readonly StepWriterScope _scope;
     private readonly ConfigurationWriterProcess? _writer;
-    private readonly ConfigurationRunController? _controller;
+    private readonly ScriptConfigRunSession? _controller;
     private readonly PcTargetStage? _pc;
     private readonly AndroidTargetStage? _android;
     private readonly StepEvidenceBinding _binding;
@@ -38,7 +38,7 @@ internal sealed class StepLiveMedia
 
     internal StepLiveMedia(ExecutionLiveMedia owner, RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, InstanceLease lease, AcceptedExecutionAdmission accepted, StepWriterScope scope,
-        ConfigurationWriterProcess? writer, ConfigurationRunController? controller, PcTargetStage? pc,
+        ConfigurationWriterProcess? writer, ScriptConfigRunSession? controller, PcTargetStage? pc,
         AndroidTargetStage? android, TimeSpan stopTimeout, ResourceLeaseManager resources)
     {
         _owner = owner; _instance = instance; _database = database; _contracts = contracts; _lease = lease; _accepted = accepted; _scope = scope;
