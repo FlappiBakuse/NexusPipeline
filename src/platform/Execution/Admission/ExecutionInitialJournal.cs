@@ -106,8 +106,13 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
                 }
             }
             var receipt = OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, journal, acceptedAt, claims, writer);
-            if (request is not null && receipt.Acceptance.IsNew)
-                ExecutionStartStore.Insert(connection, transaction, operation, request, plan, retryIntent?.PreviousOperationId);
+            if (receipt.Acceptance.IsNew)
+            {
+                if (request is not null)
+                    ExecutionStartStore.Insert(connection, transaction, operation, request, plan, retryIntent?.PreviousOperationId);
+                var initial = ExecutionInitialJournal.Create(instance.InstanceId, journal, plan.RunId, plan.AttemptId);
+                new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(initial));
+            }
             return receipt;
         }, false);
         if (!result.Acceptance.IsNew)
@@ -119,7 +124,6 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             return new(result.Acceptance, original.JournalId, reference);
         }
         observer?.Reached(AttemptPersistencePoint.AcceptanceCommitted, journal.JournalId, 1, JournalPhase.Prepared);
-        MaterializeInitial(journal, plan);
         return new(result.Acceptance, journal.JournalId, prepared.Reference);
     }
 
@@ -183,10 +187,4 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
         if (operation.Kind == "execution.start") throw new IOException("execution_start_requires_opaque_draft");
     }
 
-    internal void MaterializeInitial(RegisteredJournal journal, RunAttemptPlan plan)
-    {
-        var document = ExecutionInitialJournal.Create(instance.InstanceId, journal, plan.RunId, plan.AttemptId);
-        new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
-        observer?.Reached(AttemptPersistencePoint.JournalCreated, journal.JournalId, 1, JournalPhase.Prepared);
-    }
 }

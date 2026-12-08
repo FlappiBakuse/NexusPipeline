@@ -60,10 +60,9 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
                         retry.ConfigurationOrigin ?? throw new IOException("configuration_retry_source_unbound"), default);
                 configurations.Add(step.StepId, prepared); held.Add(prepared);
             }
-            var guards = new List<IDisposable>();
-            var candidate = BuildAttempt(identity, total, configurations, guards, held, retry);
+            var candidate = BuildAttempt(identity, total, configurations, retry);
             var attempt = new AttemptPlanCodec(instance, contracts, new(instance, contracts)).Freeze(candidate, total); held.Add(attempt);
-            return new(owner, identity, total, attempt, new ReadOnlyDictionary<string, PreparedConfigurationRun>(configurations), guards.AsReadOnly(), held, draft.TimeBudget, network, roots, providers, draft.FirstPreparedAtUtc)
+            return new(owner, identity, total, attempt, new ReadOnlyDictionary<string, PreparedConfigurationRun>(configurations), held, draft.TimeBudget, network, roots, providers, draft.FirstPreparedAtUtc)
             {
                 Display = ExecutionRunDisplay.From(draft.Draft.Explanation.Selection, wire.RetryPolicy.MaximumAttempts, draft.Automatic), Emulators = builder.Emulators
             };
@@ -72,22 +71,10 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
     }
 
     private RunAttemptPlan BuildAttempt(OperationIdentity identity, PreparedExecutionPlan total,
-        IReadOnlyDictionary<string, PreparedConfigurationRun> configurations, List<IDisposable> guards, List<IDisposable> held, PreparedExecutionRetry? retry)
+        IReadOnlyDictionary<string, PreparedConfigurationRun> configurations, PreparedExecutionRetry? retry)
     {
         var wire = total.Plan.ReadWire(); var attemptId = (retry?.Frozen.NextAttemptId ?? Guid.NewGuid()).ToString("D");
         var journalId = retry?.Frozen.NextJournalId ?? Guid.NewGuid();
-        var archiveScanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archiveBlobs = new RuntimePayloadStore(instance, contracts);
-        var logs = wire.Steps.SelectMany(step => step.LogTargets).Select(log => log.ScopePath).Distinct(StringComparer.OrdinalIgnoreCase).Select(path =>
-        {
-            var before = archiveScanner.CaptureArchive(path, archiveBlobs, default);
-            var claimPath = before.Snapshot.Shape == FileObjectKind.Missing ? ExecutionLogSelectors.ClaimPath(wire, path) : path;
-            var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(claimPath)!);
-            var guard = TreeReadLease.Acquire(claimPath, parent, before); guards.Add(guard); held.Add(guard);
-            return new RunAttemptPlanInitialLogsItem { Path = path, ParentIdentity = FileTreeProtocol.ToWire(parent),
-                Before = FileTreeProtocol.ToWire(before.Snapshot), OriginalObjects = before.OriginalObjects.Select(item =>
-                    new FileTreePhysicalObject { RelativePath = item.RelativePath, Identity = FileTreeProtocol.ToWire(item.Identity) }).ToArray() };
-        }).ToArray();
         return new()
         {
             Format = "nexus.execution.run-attempt-plan", Version = 1, InstanceId = wire.InstanceId, RunId = wire.RunId,
@@ -97,7 +84,7 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
             ConfigurationPlans = wire.Steps.Where(step => configurations.ContainsKey(step.StepId)).SelectMany(step => configurations[step.StepId].Use(children =>
                 children.Select(child => new RunAttemptPlanConfigurationPlansItem { StepId = step.StepId,
                     Plan = new() { RelativePath = child.Reference.RelativePath, SizeBytes = child.Reference.SizeBytes, Sha256 = child.Reference.Sha256 } }).ToArray())).ToArray(),
-            InitialLogs = logs
+            InitialLogs = []
         };
     }
 }

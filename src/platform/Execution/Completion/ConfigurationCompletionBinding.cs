@@ -78,7 +78,7 @@ internal static class ConfigurationCompletionBinding
         var references = ExecutionInvocationCodec.Plans(physical.Root, bound.Total, bound.Plan)
             .Select(item => (item.StepId, Reference: AttemptPlanCodec.Reference(item.Plan)));
         var groups = ConfigurationRunInventory.ReadCompletion(instance, database, contracts, parent, registry.Journals, references);
-        using var untouched = parent.Phase == JournalPhase.Prepared ? HoldUnenteredEffects(instance, database, contracts, bound.Plan, bound.Total) : null;
+        if (parent.Phase == JournalPhase.Prepared) RequireNoRunOutput(instance, bound.Plan);
         if (parent.Phase == JournalPhase.Applied)
             AttemptTerminalEvidence.RequireCollected(database, AttemptWriterState.Read(instance, database, contracts, parentJournalId));
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
@@ -87,28 +87,11 @@ internal static class ConfigurationCompletionBinding
         return groups;
     }
 
-    private static IDisposable HoldUnenteredEffects(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        RunAttemptPlan plan, ExecutionPlan total)
+    private static void RequireNoRunOutput(RuntimeInstance instance, RunAttemptPlan plan)
     {
-        var held = new Held();
-        try
-        {
-            foreach (var log in plan.InitialLogs)
-            {
-                held.Items.Add(InitialLogLease.Acquire(instance, database, contracts, plan, total, log, recognizeConfigurationScenes: true));
-            }
-            var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            foreach (var path in new[] { plan.OutputDirectory, plan.LogDirectory })
-                if (scanner.Capture(Path.Combine(instance.RuntimeRoot, path), default).Shape != FileObjectKind.Missing)
-                    throw new IOException("attempt_configuration_nonconfiguration_effect_observed");
-            return held;
-        }
-        catch { held.Dispose(); throw; }
-    }
-
-    private sealed class Held : IDisposable
-    {
-        internal List<IDisposable> Items { get; } = [];
-        public void Dispose() { for (var index = Items.Count - 1; index >= 0; index--) Items[index].Dispose(); Items.Clear(); }
+        var scanner = new FileTreeScanner(SnapshotBudget.Default);
+        foreach (var path in new[] { plan.OutputDirectory, plan.LogDirectory })
+            if (scanner.Capture(Path.Combine(instance.RuntimeRoot, path), default).Shape != FileObjectKind.Missing)
+                throw new IOException("attempt_configuration_nonconfiguration_effect_observed");
     }
 }

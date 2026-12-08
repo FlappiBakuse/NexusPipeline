@@ -20,9 +20,6 @@ public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractRe
         return new Work(() =>
         {
             Verify(frozen);
-            if (!new OperationStateStore(instance, contracts).Exists(frozen.JournalId))
-                new RunAttemptAcceptance(instance, contracts, database, observer).MaterializeInitial(frozen, AttemptPreparedBinding.ReadPlan(instance, contracts, frozen, null));
-            ExecutionCancellationStore.ResumeAccepted(instance, database, contracts, frozen.JournalId, executionLease, null);
             var state = AttemptWriterState.Read(instance, database, contracts, frozen.JournalId);
             if (state.IsExecutionStart && state.Gate.State == EffectGateState.Entered)
             {
@@ -76,15 +73,7 @@ public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractRe
         if (actual.OperationId != expected.OperationId || actual.Kind != expected.Kind || actual.Phase != expected.Phase || actual.Revision != expected.Revision ||
             actual.PlanPath != expected.PlanPath || actual.PlanDigest != expected.PlanDigest || !actual.ResourceKeys.SequenceEqual(expected.ResourceKeys))
             throw new IOException("attempt_registration_changed_after_preflight");
-        if (new OperationStateStore(instance, contracts).Exists(expected.JournalId))
-        {
-            _ = AttemptPreparedBinding.Read(instance, contracts, database, expected.JournalId, null);
-            return;
-        }
-        if (expected.Phase != JournalPhase.Prepared || expected.Revision != 1) throw new IOException("missing_attempt_journal_not_initial");
-        _ = AttemptPreparedBinding.ReadPlan(instance, contracts, expected, null);
-        var gate = new JournalEffectGate(database).Read(expected.JournalId);
-        if (gate.Kind != Kind || gate.OperationId != expected.OperationId || gate.PlanDigest != expected.PlanDigest) throw new IOException("missing_attempt_journal_gate_unbound");
+        _ = AttemptPreparedBinding.Read(instance, contracts, database, expected.JournalId, null);
     }
 
     private bool HasConfigurationGroups(Guid journalId)

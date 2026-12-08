@@ -28,6 +28,7 @@ public sealed class FileLogTests
     {
         await using var fixture = new FileLogFixture(mode, declaration);
         Assert.Equal(selector, Assert.Single(Assert.Single(fixture.Total.Steps).LogTargets).Selector);
+        File.AppendAllText(fixture.LogPath, "old-file-success\n");
         fixture.Prepare(); await fixture.Start(); await fixture.WaitExit(); var document = await fixture.Collect();
         Assert.Equal(BusinessOutcome.Failed, document.Business); Assert.Equal(EngineOutcome.Failed, document.Engine); Assert.Equal(37, document.ExitCode);
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());

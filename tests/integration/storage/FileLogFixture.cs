@@ -71,7 +71,6 @@ internal sealed class FileLogFixture : IAsyncDisposable
                     ConfigurationRunStore.BeginIdentity(session, Subject, receipt.JournalId, step.StepId, prepared), receipt.JournalId,
                     step.StepId, prepared, DateTimeOffset.UtcNow); sessionId = session;
             }
-            Accepted.Prepared.ReleaseLogGuards();
             Scope = new(Source.Instance, Source.Database, new(), Source.Lease, receipt.JournalId, step.StepId, "process", default, null);
             if (sessionId is { } id) Controller = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Index, id, Subject,
                 Accepted.Prepared.Configurations[step.StepId], Scope, deferRegistration: true, payloadRoots: null, restorationObserver: null);
@@ -140,7 +139,7 @@ internal sealed class FileLogFixture : IAsyncDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), Subject, Binding.ParentJournalId, Binding.ParentOperationId, Binding.RunId, Binding.AttemptId),
             Binding.ParentJournalId, DateTimeOffset.UtcNow);
     }

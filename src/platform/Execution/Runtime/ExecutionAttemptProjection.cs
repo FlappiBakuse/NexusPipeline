@@ -28,7 +28,6 @@ internal static class ExecutionAttemptProjection
         if (tail.Length == 0) return;
         var projected = history.Single(item => item.Revision == state.Journal.Revision);
         var previous = WriterIntentCodec.ReadAllJobs(projected.Root, state.Total);
-        var previousClose = DispatchIntentCodec.Read(projected.Root, state.Total);
         var admission = StepResultAdmission.Read(instance, contracts, projected, tail);
         var observedAt = DateTimeOffset.UtcNow;
         var budget = execution?.Prepared.TimeBudget.Read();
@@ -50,8 +49,6 @@ internal static class ExecutionAttemptProjection
                         throw new IOException("execution_writer_registration_closed");
                     OperationWriterStore.RegisterAttemptJobInside(connection, transaction, registered, added, state, before);
                 }
-                var close = DispatchIntentCodec.Read(next.Root, state.Total);
-                if (close is not null && previousClose is null) ExecutionCancellationRows.CompleteInside(connection, transaction, close);
                 foreach (var item in admission.Where(item => item.Revision == next.Revision))
                     StepResultAdmission.RequireInside(connection, transaction, state, item);
                 ExecutionStepAdmission.RequireUndispatchedInside(connection, transaction, state, next);
@@ -81,7 +78,7 @@ internal static class ExecutionAttemptProjection
                 new OperationRecoveryStore(database).AdvanceInside(connection, transaction, updated, registered.Revision,
                     noEffects && verifiedNoEffects ? new(true, false, false, false) : null,
                     hasVerifiedRecoveryEvidence: registered.Phase == JournalPhase.Quarantined && next.Phase == JournalPhase.Applied);
-                registered = updated; previous = current; previousClose = close; before = next;
+                registered = updated; previous = current; before = next;
             }
             return true;
         }, false);
@@ -110,7 +107,7 @@ internal static class ExecutionAttemptProjection
     }
 }
 
-public enum AttemptPersistencePoint { AcceptanceCommitted, JournalCreated, GateSealed, JournalFlushed, AttemptReceiptCommitted, SqlProjectionCommitted }
+public enum AttemptPersistencePoint { AcceptanceCommitted, GateSealed, JournalFlushed, AttemptReceiptCommitted, SqlProjectionCommitted }
 
 public interface IAttemptPersistenceObserver
 {

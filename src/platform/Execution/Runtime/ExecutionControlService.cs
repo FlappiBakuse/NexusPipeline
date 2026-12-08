@@ -74,11 +74,11 @@ public sealed class ExecutionControlService(RuntimeInstance instance, NexusState
             var accepted = retries.CancelWaiting(operationId, subject, startOperationId, runId, attemptId, now);
             return new(accepted, runId, attemptId, "retry-declined");
         }
-        var result = new ExecutionCancellationStore(instance, database, contracts, lease, null)
+        var result = new ExecutionCancellationStore(instance, database, contracts, lease)
             .Cancel(target.Identity, target.JournalId, now);
         lease.VerifyHeld(instance);
         queue?.ObserveCancellation(startOperationId, runId, attemptId);
-        return new(result.Acceptance, runId, attemptId, "dispatch-closed");
+        return new(result, runId, attemptId, "dispatch-closed");
     }
 
     private void RequireInstance()

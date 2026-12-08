@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Extensibility.Protocol;
@@ -12,128 +13,162 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution;
 
-internal enum ExecutionCancellationPoint { IntentAccepted, JournalFlushed }
-internal interface IExecutionCancellationObserver { void Reached(ExecutionCancellationPoint point); }
-// Completion here acknowledges durable dispatch closure; it does not attest that any writer has stopped.
-internal sealed record ExecutionCancellationResult(OperationAcceptance Acceptance, Guid ParentJournalId, Guid RunId, Guid AttemptId, bool IsProjected);
-
-internal sealed class ExecutionCancellationStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-    IExecutionCancellationObserver? observer)
+internal sealed class ExecutionCancellationStore(RuntimeInstance instance, NexusStateDatabase database,
+    ContractReader contracts, InstanceLease lease)
 {
     internal static OperationIdentity Identity(Guid operationId, string subject, Guid parentJournalId, Guid parentOperationId, Guid runId, Guid attemptId) =>
-        DispatchIntentCodec.Identity(operationId, subject, parentJournalId, parentOperationId, runId, attemptId, "execution_cancel_requested");
+        DispatchIntentCodec.Identity(operationId, subject, parentJournalId, parentOperationId, runId, attemptId, DispatchIntentCodec.Reason);
 
-    internal ExecutionCancellationResult Cancel(OperationIdentity identity, Guid parentJournalId, DateTimeOffset acceptedAt)
-        => lease.PublishExecution(() => AcceptClose(identity, parentJournalId, acceptedAt, DispatchIntentCodec.Reason));
+    internal OperationAcceptance Cancel(OperationIdentity identity, Guid parentJournalId, DateTimeOffset acceptedAt) =>
+        lease.PublishExecution(() => AcceptClose(Read(parentJournalId), identity, acceptedAt, DispatchIntentCodec.Reason));
 
-    internal ExecutionCancellationResult Close(Guid parentJournalId, string reason)
-        => lease.PublishExecution(() => CloseCore(parentJournalId, reason));
-
-    private ExecutionCancellationResult CloseCore(Guid parentJournalId, string reason)
+    internal void Close(Guid parentJournalId, string reason) => lease.PublishExecution(() =>
     {
-        lease.VerifyHeld(instance);
-        if (reason is not (DispatchIntentCodec.CompletionReason or DispatchIntentCodec.InterruptionReason or DispatchIntentCodec.BudgetReason or DispatchIntentCodec.TargetReason))
-            throw new ArgumentException("execution_dispatch_reason_unrecognized");
-        var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
-        if (state.Cancellation is { } existing)
-            return AcceptClose(existing.Identity, parentJournalId, DateTimeOffset.UtcNow, existing.ReasonCode);
+        if (DispatchIntentCodec.Kind(reason) != "execution.close") throw new ArgumentException("execution_dispatch_reason_unrecognized");
+        var state = Read(parentJournalId);
+        if (state.Cancellation is not null) return;
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT subject_id FROM main.operations WHERE operation_id=$operation;";
-        command.Parameters.AddWithValue("$operation", state.Journal.OperationId.ToString("D"));
+        using var command = DatabaseConnections.Command(connection, null,
+            "SELECT subject_id FROM main.operations WHERE operation_id=$0;", state.Journal.OperationId.ToString("D"));
         var subject = command.ExecuteScalar() as string ?? throw new IOException("execution_writer_operation_unbound");
         var identity = DispatchIntentCodec.Identity(Guid.NewGuid(), subject, parentJournalId, state.Journal.OperationId,
             Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId), reason);
-        return AcceptClose(identity, parentJournalId, DateTimeOffset.UtcNow, reason);
-    }
+        _ = AcceptClose(state, identity, DateTimeOffset.UtcNow, reason);
+    });
 
-    private ExecutionCancellationResult AcceptClose(OperationIdentity identity, Guid parentJournalId, DateTimeOffset acceptedAt, string reason)
+    private AttemptWriterState Read(Guid parentJournalId)
     {
         lease.VerifyHeld(instance);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var transaction = DatabaseConnections.BeginRead(connection)) _ = OperationRows.ReadExisting(connection, transaction, identity);
-        if (identity.Kind != DispatchIntentCodec.Kind(reason)) throw new OperationConflictException();
-        var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
-        if (identity != DispatchIntentCodec.Identity(identity.OperationId, identity.SubjectId, parentJournalId, state.Journal.OperationId,
-            Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId), reason))
+        return AttemptWriterState.Read(instance, database, contracts, parentJournalId);
+    }
+
+    private OperationAcceptance AcceptClose(AttemptWriterState state, OperationIdentity identity, DateTimeOffset acceptedAt, string reason)
+    {
+        var parent = state.Journal;
+        var runId = Guid.Parse(state.Attempt.RunId);
+        var attemptId = Guid.Parse(state.Attempt.AttemptId);
+        if (identity != DispatchIntentCodec.Identity(identity.OperationId, identity.SubjectId, parent.JournalId, parent.OperationId, runId, attemptId, reason))
             throw new OperationConflictException();
-        if (state.Latest.Root.GetProperty("participants").EnumerateArray().Any(item => item.GetProperty("participantId").GetGuid() == identity.OperationId &&
-            !DispatchIntentCodec.IsParticipant(item))) throw new OperationConflictException();
-        var accepted = database.Write((connection, transaction) =>
+        return database.Write((connection, transaction) =>
         {
             var existing = OperationRows.ReadExisting(connection, transaction, identity);
             if (existing is not null)
             {
-                var prior = ExecutionCancellationRows.Read(connection, transaction, state.Journal, state.Attempt);
-                if (prior?.Identity != identity) throw new OperationConflictException();
+                if (state.Cancellation?.Identity != identity) throw new OperationConflictException();
                 return existing;
             }
-            AttemptWriterState.RequireCursor(connection, transaction, state.Journal, state.Gate.State, true);
-            if (state.Journal.Phase is not (JournalPhase.Prepared or JournalPhase.Applying) || state.Latest.Revision != state.Journal.Revision ||
+            AttemptWriterState.RequireCursor(connection, transaction, parent, state.Gate.State, true);
+            if (parent.Phase is not (JournalPhase.Prepared or JournalPhase.Applying) || state.Latest.Revision != parent.Revision ||
                 state.Gate.State == EffectGateState.Sealed)
                 throw new IOException("execution_cancel_parent_unavailable");
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_id=$parentOperation AND subject_id=$subject AND status='accepted');";
-            command.Parameters.AddWithValue("$parentOperation", state.Journal.OperationId.ToString("D")); command.Parameters.AddWithValue("$subject", identity.SubjectId);
-            if ((long)command.ExecuteScalar()! != 1) throw new OperationConflictException();
-            ExecutionCancellationRows.RequireDispatchOpen(connection, transaction, parentJournalId);
-            var result = OperationRows.Accept(connection, transaction, identity, acceptedAt);
-            command.CommandText = "UPDATE main.operations SET initial_journal_id=$parent WHERE operation_id=$operation;";
-            command.Parameters.AddWithValue("$parent", parentJournalId.ToString("D")); command.Parameters.AddWithValue("$operation", identity.OperationId.ToString("D"));
-            if (command.ExecuteNonQuery() != 1) throw new IOException("execution_cancel_operation_unbound");
-            command.CommandText = "UPDATE main.recovery_index_state SET ready=0,revision=revision+1 WHERE singleton=1;";
-            if (command.ExecuteNonQuery() != 1) throw new IOException("execution_cancel_index_unbound");
-            return result;
-        }, false);
-        if (accepted.IsNew) observer?.Reached(ExecutionCancellationPoint.IntentAccepted);
-        ResumeAcceptedCore(instance, database, contracts, parentJournalId, observer);
-        return new(accepted with { Status = "completed" }, parentJournalId, Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId), true);
-    }
+            if (OperationRows.ReadOwned(connection, transaction, parent.OperationId, identity.SubjectId)?.Status != "accepted")
+                throw new OperationConflictException();
+            ExecutionCancellationRows.RequireDispatchOpen(connection, transaction, parent.JournalId);
+            if (state.Latest.Root.GetProperty("participants").EnumerateArray().Any(item => item.GetProperty("participantId").GetGuid() == identity.OperationId))
+                throw new OperationConflictException();
 
-    internal void ResumePending(Guid parentJournalId)
-        => lease.PublishExecution(() => ResumeAcceptedCore(instance, database, contracts, parentJournalId, observer));
-
-    internal static void ResumeAccepted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid parentJournalId,
-        InstanceLease? lease, IExecutionCancellationObserver? observer)
-    {
-        var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
-        if (state.Cancellation is null || state.Cancellation.Status == "completed") return;
-        (lease ?? throw new IOException("runtime_exclusive_lease_required")).PublishExecution(() =>
-            ResumeAcceptedCore(instance, database, contracts, parentJournalId, observer));
-    }
-
-    private static void ResumeAcceptedCore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid parentJournalId,
-        IExecutionCancellationObserver? observer)
-    {
-        var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
-        var accepted = state.Cancellation;
-        if (accepted is null || accepted.Status == "completed") return;
-        if (state.Latest.Phase is not (JournalPhase.Prepared or JournalPhase.Applying or JournalPhase.Applied)) throw new IOException("execution_cancel_recovery_unavailable");
-        if (DispatchIntentCodec.Read(state.Latest.Root, state.Total) is null)
-        {
-            var item = new DispatchCloseIntent(DispatchIntentCodec.Format, 1, state.Journal.OperationId, parentJournalId,
-                state.Journal.PlanDigest, Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId), accepted.Identity.OperationId,
-                accepted.Identity.SubjectId, accepted.ReasonCode);
-            var document = JsonNode.Parse(state.Latest.Export())!.AsObject(); document["revision"] = state.Latest.Revision + 1;
+            var accepted = OperationRows.Accept(connection, transaction, identity, acceptedAt);
+            DatabaseConnections.Execute(connection, transaction,
+                "UPDATE main.operations SET status='completed', initial_journal_id=$0 WHERE operation_id=$1;",
+                parent.JournalId.ToString("D"), identity.OperationId.ToString("D"));
+            var close = new DispatchCloseIntent(DispatchIntentCodec.Format, 1, parent.OperationId, parent.JournalId, parent.PlanDigest,
+                runId, attemptId, identity.OperationId, identity.SubjectId, reason);
+            var document = JsonNode.Parse(state.Latest.Export())!.AsObject();
+            document["revision"] = parent.Revision + 1;
             document["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
-            document["participants"]!.AsArray().Add(DispatchIntentCodec.Participant(item, state.Total.Steps[0].ScriptId));
-            new OperationStateStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document), null, false);
-            observer?.Reached(ExecutionCancellationPoint.JournalFlushed);
-        }
-        ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId), false, null, null);
+            document["participants"]!.AsArray().Add(DispatchIntentCodec.Participant(close, state.Total.Steps[0].ScriptId));
+            new OperationStateStore(instance, contracts).Append(parent.JournalId, parent.Revision, JsonSerializer.SerializeToUtf8Bytes(document), null, false);
+            new OperationRecoveryStore(database).AdvanceInside(connection, transaction, parent with { Revision = parent.Revision + 1 },
+                parent.Revision, null, false);
+            return accepted with { Status = "completed" };
+        }, true);
     }
 
     internal static void VerifyTargets(NexusStateDatabase database)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction, default);
+        ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction, null);
+    }
+}
+
+internal sealed record ExecutionCancellationIntent(OperationIdentity Identity, string Status, string ReasonCode);
+
+internal static class ExecutionCancellationRows
+{
+    internal static void RequireDispatchOpen(SqliteConnection connection, SqliteTransaction transaction, Guid parentJournalId)
+    {
+        RequireRecognizedTargets(connection, transaction, parentJournalId);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations c JOIN main.operation_journals j ON j.journal_id=c.initial_journal_id " +
+            "WHERE j.journal_id=$parent AND c.operation_id<>j.operation_id);";
+        command.Parameters.AddWithValue("$parent", parentJournalId.ToString("D"));
+        if ((long)command.ExecuteScalar()! != 0) throw new IOException("execution_dispatch_closed");
+    }
+
+    internal static ExecutionCancellationIntent? Read(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal parent, RunAttemptPlan plan)
+    {
+        RequireRecognizedTargets(connection, transaction, parent.JournalId);
+        using var command = connection.CreateCommand(); command.Transaction = transaction;
+        command.CommandText = "SELECT c.operation_id,c.subject_id,c.request_digest,c.operation_kind,c.status,p.subject_id,p.operation_kind,p.initial_journal_id " +
+            "FROM main.operations c JOIN main.operation_journals j ON j.journal_id=c.initial_journal_id JOIN main.operations p ON p.operation_id=j.operation_id " +
+            "WHERE j.journal_id=$parent AND c.operation_id<>j.operation_id AND c.operation_kind<>'execution.retry.cancel' LIMIT 2;";
+        command.Parameters.AddWithValue("$parent", parent.JournalId.ToString("D"));
+        using var row = command.ExecuteReader();
+        if (!row.Read()) return null;
+        var options = new[] { DispatchIntentCodec.Reason, DispatchIntentCodec.CompletionReason, DispatchIntentCodec.InterruptionReason,
+                DispatchIntentCodec.BudgetReason, DispatchIntentCodec.TargetReason }
+            .Select(reason => new ExecutionCancellationIntent(DispatchIntentCodec.Identity(Guid.Parse(row.GetString(0)), row.GetString(1),
+                parent.JournalId, parent.OperationId, Guid.Parse(plan.RunId), Guid.Parse(plan.AttemptId), reason), row.GetString(4), reason))
+            .Where(item => item.Identity.RequestDigest == row.GetString(2) && item.Identity.Kind == row.GetString(3)).ToArray();
+        if (options.Length != 1) throw new IOException("execution_cancel_operation_unbound");
+        var result = options[0]; var identity = result.Identity;
+        if (row.GetString(5) != identity.SubjectId ||
+            row.GetString(6) != "execution.start" || row.IsDBNull(7) || row.GetString(7) != parent.JournalId.ToString("D") || row.Read())
+            throw new IOException("execution_cancel_operation_unbound");
+        return result;
+    }
+
+    internal static ExecutionCancellationIntent? Verify(NexusStateDatabase database, RegisteredJournal parent, RunAttemptPlan plan, ExecutionPlan total,
+        JsonElement latest, JsonElement projected)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        var row = VerifyInside(connection, transaction, parent, plan, total, latest, projected);
+        transaction.Commit(); return row;
+    }
+
+    internal static ExecutionCancellationIntent? VerifyInside(SqliteConnection connection, SqliteTransaction transaction,
+        RegisteredJournal parent, RunAttemptPlan plan, ExecutionPlan total, JsonElement latest, JsonElement projected)
+    {
+        var row = Read(connection, transaction, parent, plan);
+        var physical = DispatchIntentCodec.Read(latest, total);
+        var indexed = DispatchIntentCodec.Read(projected, total);
+        if (physical != indexed ||
+            (physical is null ? row is not null : row?.Status != "completed" || !Matches(row.Identity, physical)))
+            throw new IOException("execution_cancel_projection_unbound");
+        return row;
+    }
+
+    private static bool Matches(OperationIdentity identity, DispatchCloseIntent item) => identity ==
+        DispatchIntentCodec.Identity(item.CancellationOperationId, item.SubjectId, item.ParentJournalId, item.ParentOperationId, item.RunId, item.AttemptId, item.ReasonCode);
+
+    internal static void RequireRecognizedTargets(SqliteConnection connection, SqliteTransaction transaction, Guid? parentJournalId)
+    {
+        using var command = connection.CreateCommand(); command.Transaction = transaction;
+        if (parentJournalId is not null)
+        {
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_kind IN ('execution.cancel','execution.close') AND initial_journal_id IS NULL);";
+            if ((long)command.ExecuteScalar()! != 0) throw new IOException("execution_cancel_operation_unbound");
+        }
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations c LEFT JOIN main.operation_journals j ON j.journal_id=c.initial_journal_id " +
-            "WHERE (c.operation_kind IN ('execution.cancel','execution.close') OR j.operation_kind='runAttempt' " +
-            "AND c.operation_id<>j.operation_id AND c.operation_kind<>'execution.retry.cancel') " +
-            "AND (c.initial_journal_id IS NULL OR j.operation_kind IS NULL OR j.operation_kind<>'runAttempt'));";
+            "LEFT JOIN main.operations p ON p.operation_id=j.operation_id WHERE " +
+            (parentJournalId is null ? "" : "c.initial_journal_id=$parent AND ") +
+            "c.operation_kind IN ('execution.cancel','execution.close') AND " +
+            "(j.journal_id IS NULL OR j.operation_kind<>'runAttempt' OR c.operation_id=j.operation_id OR p.operation_id IS NULL " +
+            "OR p.operation_kind<>'execution.start' OR p.initial_journal_id IS NOT j.journal_id OR c.subject_id<>p.subject_id));";
+        if (parentJournalId is { } parent) command.Parameters.AddWithValue("$parent", parent.ToString("D"));
         if ((long)command.ExecuteScalar()! != 0) throw new IOException("execution_cancel_operation_unbound");
-        transaction.Commit();
     }
 }
 

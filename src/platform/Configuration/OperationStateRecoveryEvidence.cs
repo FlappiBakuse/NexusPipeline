@@ -15,7 +15,7 @@ public sealed class OperationStateRecoveryEvidence(RuntimeInstance instance, Ope
         foreach (var journal in registered)
         {
             if (states.ReadAt(journal.JournalId, journal.Revision) is { } document) VerifyAgreement(journal, document);
-            else if (journal.Phase == JournalPhase.Prepared && journal.Revision == 1 && !states.Exists(journal.JournalId))
+            else if (journal.Kind != JournalKind.RunAttempt && journal.Phase == JournalPhase.Prepared && journal.Revision == 1 && !states.Exists(journal.JournalId))
                 states.VerifyReferencedPlan(journal);
             else throw new IOException("registered_journal_revision_missing");
         }

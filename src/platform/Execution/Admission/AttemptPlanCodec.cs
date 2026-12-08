@@ -87,7 +87,6 @@ public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader co
         if (plan.AttemptOrdinal > 1 && (total.RetryPolicy.Safety != "safe" || !total.RetryPolicy.HostApproved))
             throw new IOException("execution_retry_not_authorized");
         ValidateConfigurations(plan, total, held, metadataOnly || bindAcceptedConfiguration);
-        ValidateLogs(plan, total, held, metadataOnly);
         return new(bytes);
     }
 
@@ -109,29 +108,6 @@ public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader co
                 configuration.StepId, child.TargetPath, plan, total, blobs, contracts, false, null);
         }
         if (!expected.SetEquals(actual)) throw new IOException("run_attempt_configuration_coverage_invalid");
-    }
-
-    private void ValidateLogs(RunAttemptPlan plan, ExecutionPlan total, List<IDisposable> held, bool metadataOnly)
-    {
-        var expected = total.Steps.SelectMany(step => step.LogTargets).Select(log => log.ScopePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var actual = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var log in plan.InitialLogs)
-        {
-            if (PhysicalPathPolicy.NormalizeSyntax(log.Path) != log.Path || !actual.Add(log.Path)) throw new IOException("run_attempt_log_unbound");
-            var objects = Array.AsReadOnly(log.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
-            var tree = FileTreeProtocol.FromWire(log.Before, objects);
-            ArchivedFileTree.Validate(tree);
-            foreach (var target in total.Steps.SelectMany(step => step.LogTargets).Where(target => target.ScopePath == log.Path))
-                if (target.Selector == "file" && tree.Snapshot.Shape == FileObjectKind.Directory ||
-                    target.Selector != "file" && tree.Snapshot.Shape == FileObjectKind.File ||
-                    target.Selector == "latestFile" && tree.Snapshot.Shape == FileObjectKind.Missing)
-                    throw new IOException("run_attempt_log_scope_shape_unbound");
-            if (objects.Count != tree.Snapshot.Entries.Count || objects.Select(item => item.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != objects.Count ||
-                objects.Any(item => item.Identity.VolumeSerial != log.ParentIdentity.VolumeSerial || !tree.Snapshot.Entries.Any(entry => entry.RelativePath == item.RelativePath)))
-                throw new IOException("run_attempt_log_identity_incomplete");
-            if (!metadataOnly) foreach (var content in tree.Contents) held.Add(blobs.OpenVerified(content));
-        }
-        if (!expected.SetEquals(actual)) throw new IOException("run_attempt_log_coverage_invalid");
     }
 
     internal static RunAttemptPlan ReadFrozen(ReadOnlyMemory<byte> bytes)

@@ -75,7 +75,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
         if (_total.Steps.Any(step => step.EngineKind != "process" &&
             (step.EngineKind != "extensionWorker" || step.Provider is null || !_accepted.Prepared.Providers.ContainsKey(step.StepId)))) throw new IOException("execution_runtime_engine_unavailable");
         if (_total.Steps.Any(step => step.Adapter is not null) && _adapters is null) throw new IOException("execution_adapter_service_unavailable");
-        PublishVerified(); _accepted.Prepared.ReleaseLogGuards(); _prepared = true;
+        PublishVerified(); _prepared = true;
     }
 
     public ExecutionStopReason? ReadStopRequest()
@@ -179,7 +179,6 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
         if (reason == ExecutionStopReason.Cancelled)
         {
             if (ReadClose()?.ReasonCode != DispatchIntentCodec.Reason) throw new IOException("execution_cancellation_unaccepted");
-            new ExecutionCancellationStore(_instance, _database, _contracts, _lease, null).ResumePending(_parent.JournalId);
         }
         else _terminal.FreezeDispatch(_parent.JournalId, Reason(reason));
         _stop = StopReason(ReadClose()?.ReasonCode ?? throw new IOException("execution_dispatch_open"), polling: false);

@@ -40,7 +40,7 @@ internal sealed class ExecutionRuntimeFixture : IDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), ExecutionSequentialFixture.Subject, Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }

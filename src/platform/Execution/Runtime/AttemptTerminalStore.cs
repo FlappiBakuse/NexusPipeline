@@ -73,7 +73,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
 
     internal void FreezeDispatch(Guid parentJournalId, string fixedReason)
     {
-        new ExecutionCancellationStore(instance, database, contracts, lease, null).Close(parentJournalId, fixedReason);
+        new ExecutionCancellationStore(instance, database, contracts, lease).Close(parentJournalId, fixedReason);
     }
 
     internal void CloseUndispatched(Guid parentJournalId) => lease.PublishExecution(() => CloseUndispatchedCore(parentJournalId));

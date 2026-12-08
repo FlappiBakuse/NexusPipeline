@@ -40,7 +40,7 @@ public sealed class ExecutionSequentialTests
     private static void Cancel(ExecutionSequentialFixture fixture)
     {
         var state = fixture.State;
-        new ExecutionCancellationStore(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, null).Cancel(
+        new ExecutionCancellationStore(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), ExecutionSequentialFixture.Subject, fixture.ParentId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), fixture.ParentId, PlanBuilderFixture.CreatedAt);
     }
