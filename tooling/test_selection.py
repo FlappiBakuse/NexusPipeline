@@ -31,6 +31,16 @@ METHOD_FIXTURES = {
         'NexusPipeline.Host', 'NexusPipeline.Maintenance', 'NexusPipeline.Launcher'),
     'NexusPipeline.StorageTests.InstallerExchangeTests.RecoversOwnedEntries': (),
     'NexusPipeline.StorageTests.RuntimeStorageTests.RecoversDatabaseAndRequiresExplicitConfirmation': ('NexusPipeline.Host',),
+    'NexusPipeline.StorageTests.PcStageTests.InstallsBeforeMain': ('OwnedWriter', 'TargetGame'),
+    'NexusPipeline.StorageTests.AndroidRuntimeTests.OrdersDeviceCommands': ('OwnedWriter', 'AndroidTool'),
+    'NexusPipeline.StorageTests.AndroidMuMuTests.BindsCurrentDiscovery': ('OwnedWriter', 'AndroidTool'),
+    'NexusPipeline.StorageTests.LiveLogTests.BindsActiveRoles': ('OwnedWriter',),
+    'NexusPipeline.StorageTests.FileLogTests.HonorsFileSelectors': ('OwnedWriter',),
+    'NexusPipeline.StorageTests.LiveMediaTests.ScopesRunningPreviews': ('OwnedWriter', 'TargetGame', 'NexusPipeline.Host'),
+    'NexusPipeline.StorageTests.LivePreviewTests.RunsRemotePreview': (
+        'OwnedWriter', 'ManagedExtension', 'NexusPipeline.Host', 'NexusPipeline.Maintenance'),
+    'NexusPipeline.StorageTests.RuntimeLayoutFlowTests.PublishesRunMediaAndNotifies': (
+        'OwnedWriter', 'AndroidTool', 'NexusPipeline.Host'),
 }
 
 
