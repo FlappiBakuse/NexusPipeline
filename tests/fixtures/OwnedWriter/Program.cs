@@ -16,7 +16,6 @@ if (args is ["startOneDragon", var profile] && File.Exists("nexus-editor-fixture
 }
 if (await FixtureExtensions.RunAsync(args) is { } pluginExit) return pluginExit;
 if (args is ["installer-shortcut-native", .. var shortcutArgs]) return await InstallerShortcutFixture.RunAsync(shortcutArgs);
-if (args is ["account-task-fixture", var accountOutcome, var accountMarker]) return await AccountTaskFixture.RunAsync(accountOutcome, accountMarker);
 if (args is ["console-stop-fixture", var stopPid, var stopImage, var stopCreated]) return await ConsoleStopFixture.RunAsync(stopPid, stopImage, stopCreated);
 if (args is ["list2"] && File.Exists(Path.Combine(AppContext.BaseDirectory, "emulator-command-fixture.json")))
     return await EmulatorCommandFixture.RunAsync();
@@ -94,14 +93,6 @@ if (args is ["tcp-client", var portValue, var readyPath, var claimedPid] && int.
     return 0;
 }
 if (args is ["maa-agent-fixture", var agentMarker, var agentIdentifier]) return MaaAgentFixture.Run(agentMarker, agentIdentifier);
-if (args is ["startup-child-fixture", var startupExecutable, var startupMarker]) return await StartupChildFixture.RunAsync(startupExecutable, startupMarker);
-if (args is ["initialization-fixture", var initializationMarker, var initializationOutcome])
-{
-    OwnedFixtureEvidence.RequirePath(initializationMarker);
-    File.AppendAllText(initializationMarker, "initialized\n");
-    if (initializationOutcome == "cancel") await Task.Delay(Timeout.InfiniteTimeSpan);
-    return initializationOutcome == "success" ? 0 : 7;
-}
 if (args is ["desktop-environment", var environmentOutput])
 {
     var names = new[] { "CHROME_CRASHPAD_PIPE_NAME", "CHROME_CRASHPAD_SERVER_URL", "BREAKPAD_DUMP_LOCATION", "ELECTRON_RUN_AS_NODE" };
