@@ -118,8 +118,7 @@ internal static class ExecutionPlanSources
         {
             var worker = step.JudgementWorker ?? throw new IOException("execution_judgement_worker_unbound");
             if ((script.Judgement.Language == "python") != (worker.PythonExecutable is not null) || script.Judgement.Script is null ||
-                worker.ScriptSha256 != NexusPipeline.Platform.Execution.Judgement.JudgementWorkerProtocol.Hash(
-                    NexusPipeline.Platform.Execution.Judgement.JudgementWorkerProtocol.Utf8.GetBytes(script.Judgement.Script)))
+                worker.ScriptSha256 != ExecutionJudgementImages.HashScript(script.Judgement.Script))
                 throw new IOException("execution_judgement_source_unbound");
             if (worker.PythonExecutable is { } python && (PhysicalPathPolicy.NormalizeSyntax(python) != python ||
                 !Path.GetExtension(python).Equals(".exe", StringComparison.OrdinalIgnoreCase)))

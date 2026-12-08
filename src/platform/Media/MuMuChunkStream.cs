@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using NexusPipeline.Platform.Execution.Judgement;
+using NexusPipeline.Platform.Processes;
 
 namespace NexusPipeline.Platform.Media;
 
@@ -22,7 +22,7 @@ internal sealed class MuMuChunkStream(Stream input, long size) : Stream
         if (buffer.Length == 0 || _read == size) return 0;
         if (_offset == _chunk.Length)
         {
-            _chunk = await JudgementWorkerFraming.ReadAsync(input, cancellation, MuMuCaptureProtocol.MaximumChunkBytes)
+            _chunk = await ProcessFrames.ReadAsync(input, cancellation, MuMuCaptureProtocol.MaximumChunkBytes)
                 .ConfigureAwait(false) ?? throw MuMuCaptureProtocol.Invalid();
             _offset = 0;
             if (_chunk.Length != Math.Min(MuMuCaptureProtocol.MaximumChunkBytes, size - _read)) throw MuMuCaptureProtocol.Invalid();

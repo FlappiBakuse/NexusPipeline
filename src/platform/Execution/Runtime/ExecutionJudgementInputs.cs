@@ -10,24 +10,15 @@ namespace NexusPipeline.Platform.Execution;
 
 internal sealed class ExecutionJudgementInputs(RuntimeInstance instance, ContractReader contracts)
 {
-    internal JudgementWorkerInitialization ReadInitialization(ExecutionPlan total, string stepId,
-        StepEvidenceBinding primary, Guid ownerId)
+    internal JudgementSettings ReadSettings(ExecutionPlan total, StepEvidenceBinding primary)
     {
-        var step = total.Steps.Single(item => item.StepId == stepId);
-        if (primary.InstanceId != instance.InstanceId || primary.RunId.ToString("D") != total.RunId || primary.StepId != stepId)
-            throw new IOException("execution_judgement_binding_unbound");
-        var frozen = step.JudgementWorker ?? throw new IOException("execution_judgement_worker_unbound");
-        var script = ReadScript(total, stepId).Judgement;
-        var initialization = new JudgementWorkerInitialization(JudgementWorkerProtocol.InitializationFormat, 1,
-            new(primary, ownerId), script.Language, script.Script!, frozen.ScriptSha256,
-            frozen.PythonExecutable, step.WorkingDirectory, FileTreeProtocol.FromWire(step.WorkingDirectoryIdentity),
-            checked((int)total.Budget.JudgementTimeoutSeconds), checked((int)frozen.MaximumInvocations));
-        JudgementWorkerProtocol.Require(initialization);
-        return initialization;
+        var step = total.Steps.Single(item => item.StepId == primary.StepId);
+        var settings = step.JudgementWorker ?? throw new IOException("execution_judgement_worker_unbound");
+        var script = ReadBundle(total).Scripts.Single(item => item.Id == step.ScriptId).Judgement;
+        return new(instance.InstanceId, primary.AttemptId, script.Script!, settings.PythonExecutable,
+            step.WorkingDirectory, FileTreeProtocol.FromWire(step.WorkingDirectoryIdentity),
+            checked((int)total.Budget.JudgementTimeoutSeconds), checked((int)settings.MaximumInvocations));
     }
-
-    internal AutomationScriptScript ReadScript(ExecutionPlan total, string stepId)
-        => ReadBundle(total).Scripts.Single(item => item.Id == total.Steps.Single(step => step.StepId == stepId).ScriptId);
 
     internal AutomationBundle ReadBundle(ExecutionPlan total)
     {
@@ -69,14 +60,11 @@ internal static class ExecutionJudgementImages
         return new()
         {
             PythonExecutable = python,
-            ScriptSha256 = JudgementWorkerProtocol.Hash(JudgementWorkerProtocol.Utf8.GetBytes(judgement.Script)),
+            ScriptSha256 = HashScript(judgement.Script),
             MaximumInvocations = 4095
         };
     }
 
-    internal static JudgementInterpreterImage FromWire(ExecutionValuesInterpreterImage image) => new(image.Path, image.SizeBytes, image.Sha256,
-        FileTreeProtocol.FromWire(image.Identity), FileTreeProtocol.FromWire(image.ParentIdentity), image.RuntimeFiles.Select(file =>
-            new JudgementRuntimeFile(file.RelativePath, file.SizeBytes, file.Sha256,
-                FileTreeProtocol.FromWire(file.Identity), FileTreeProtocol.FromWire(file.ParentIdentity))).ToArray());
-
+    internal static string HashScript(string script) => Convert.ToHexStringLower(
+        System.Security.Cryptography.SHA256.HashData(JudgementJson.Utf8.GetBytes(script)));
 }

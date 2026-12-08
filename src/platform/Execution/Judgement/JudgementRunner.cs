@@ -4,199 +4,151 @@ using System.ComponentModel;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Processes;
-using System.Security.Cryptography;
+using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Serialization;
+using System.Text;
+using System.Text.Json.Serialization;
 
 namespace NexusPipeline.Platform.Execution.Judgement;
 
-internal sealed record JudgementWorkerExchange(JudgementWorkerInvocation Invocation, JudgementWorkerResponse Response,
-    IReadOnlyList<KernelProcessIdentity> InterpreterChildren)
-{
-    internal IReadOnlyList<JudgementProbeExchange> Probes { get; init; } = [];
-}
+internal sealed record JudgementSettings(Guid InstanceId, Guid AttemptId, string Script, string? PythonExecutable,
+    string WorkingDirectory, PhysicalObjectIdentity WorkingDirectoryIdentity, int TimeoutSeconds, int MaximumInvocations);
+
+internal sealed record JudgementResult(BusinessJudgementResult? Result, string? FaultCode);
 
 [SupportedOSPlatform("windows")]
-internal sealed class JudgementRunner(JudgementWorkerInitialization settings,
+internal sealed class JudgementRunner(JudgementSettings settings,
     Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>> observe)
 {
-    private readonly Lazy<Prepared<Script>>? _prepared = settings.Language == "javascript"
+    private readonly Lazy<Prepared<Script>>? _script = settings.PythonExecutable is null
         ? new(() => Engine.PrepareScript(settings.Script, strict: true)) : null;
     private int _running;
     private long _generation;
     private bool _final;
 
-    internal async Task<JudgementWorkerExchange> InvokeAsync(JudgementWorkerInvocation invocation, CancellationToken cancellation)
+    internal async Task<JudgementResult> EvaluateAsync(long generation, bool final, JsonElement input, CancellationToken cancellation)
     {
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             throw new IOException("judgement_worker_invocation_unavailable");
         try
         {
-            if (_final || _generation >= settings.MaximumInvocations) throw new IOException("judgement_worker_invocation_unavailable");
-            JudgementWorkerProtocol.Require(invocation, settings.Identity, _generation + 1);
-            _generation = invocation.Generation;
-            _final = invocation.IsFinal;
-            return await ExecuteAsync(invocation, cancellation).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            if (_final || generation <= _generation || generation > settings.MaximumInvocations)
+                throw new IOException("judgement_worker_invocation_unavailable");
+            _generation = generation;
+            _final = final;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
+            var token = deadline.Token;
+            var probes = new JudgementProbes(observe, token);
+            try
+            {
+                var result = _script is { } script
+                    ? await Task.Run(() => JudgementJavascript.Evaluate(settings, input, probes, script, token), token).ConfigureAwait(false)
+                    : await JudgementPython.EvaluateAsync(settings, input, probes, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return new(result, null);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested && !cancellation.IsCancellationRequested)
+            { return new(null, "judgement_worker_timeout"); }
+            catch (Exception error) when (error is TimeoutException or Jint.Runtime.ExecutionCanceledException)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return new(null, "judgement_worker_timeout");
+            }
+            catch (Exception error) when (error is IOException or JsonException or ArgumentException or InvalidOperationException or Win32Exception ||
+                _script is not null && error is not (OperationCanceledException or OutOfMemoryException or StackOverflowException or AccessViolationException))
+            { return new(null, "judgement_worker_execution_failed"); }
         }
         finally { Volatile.Write(ref _running, 0); }
     }
+}
 
-    private async Task<JudgementWorkerExchange> ExecuteAsync(JudgementWorkerInvocation invocation, CancellationToken cancellation)
+internal sealed record JudgementProbeRequest(string Method, JsonElement Options);
+internal sealed record JudgementProbeReply(JsonElement? Result, string? FaultCode);
+
+internal sealed class JudgementProbes(Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>> observe,
+    CancellationToken cancellation)
+{
+    internal const int MaximumRequestBytes = 16 * 1024;
+    internal const int MaximumReplyBytes = 16 * 1024 * 1024;
+    private int _calls;
+    private int _remainingBytes = MaximumReplyBytes;
+
+    internal async Task<JudgementProbeReply> ObserveAsync(JudgementProbeRequest request)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(TimeSpan.FromSeconds(settings.InvocationTimeoutSeconds));
-        var token = deadline.Token;
-        var console = new JudgementConsole();
-        var diagnostics = new JudgementDiagnostics();
-        var exchanges = new List<JudgementProbeExchange>();
-        var children = new List<KernelProcessIdentity>(1);
-        long probeBytes = 0;
-        using var probes = new JudgementProbeBridge(invocation, ObserveAsync, token);
-        BusinessJudgementResult? result = null;
-        string? fault = null;
+        cancellation.ThrowIfCancellationRequested();
+        if (++_calls > 16 || request.Method is not ("processes" or "windows" or "httpGet") ||
+            request.Options.ValueKind != JsonValueKind.Object)
+            return new(null, "judgement_probe_options_invalid");
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(request.Method == "httpGet" ? Networking.HttpGetProbe.MaximumTimeoutMilliseconds + 250 : 2000);
+        var probeToken = limit.Token;
+        var observation = Task.Run(() => observe(request, probeToken), probeToken);
         try
         {
-            result = _prepared is { } prepared
-                ? await Task.Run(() => BoundedJudgementScript.Execute(settings, invocation, console, diagnostics, probes, prepared, token), token)
-                    .ConfigureAwait(false)
-                : await JudgementPythonInvocation.ExecuteAsync(settings, invocation, console, diagnostics, probes, Admit, token)
-                    .ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested && !cancellation.IsCancellationRequested)
-        { fault = "judgement_worker_timeout"; }
-        catch (TimeoutException) { fault = "judgement_worker_timeout"; }
-        catch (Exception error) when (error is IOException or JsonException or ArgumentException or InvalidOperationException or Win32Exception ||
-            _prepared is not null && error is not (OperationCanceledException or OutOfMemoryException or StackOverflowException or AccessViolationException))
-        { fault = "judgement_worker_execution_failed"; }
-        cancellation.ThrowIfCancellationRequested();
-        var response = new JudgementWorkerResponse(JudgementWorkerProtocol.ResponseFormat, 1, invocation.Identity, invocation.Generation,
-            invocation.IsFinal, invocation.InputSha256, fault is null ? result : null, fault)
-        {
-            Console = console.Entries, Diagnostics = diagnostics.Failures,
-            ProbeCount = probes.ProbeCount, ProbeTranscriptSha256 = probes.FinishTranscript()
-        };
-        return new(invocation, response, children) { Probes = exchanges };
-
-        void Admit(OwnedWorkerIdentity process)
-        {
-            token.ThrowIfCancellationRequested();
-            children.Add(new(process.ProcessId, process.CreatedAtUtc, process.ImagePath));
-        }
-
-        async Task<JudgementProbeReply> ObserveAsync(JudgementProbeRequest request, CancellationToken invocationCancellation)
-        {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(invocationCancellation);
-            limit.CancelAfter(request.Method == "httpGet" ? Networking.HttpGetProbe.MaximumTimeoutMilliseconds + 250 : 2000);
-            var probeCancellation = limit.Token;
-            var observation = Task.Run(() => observe(request, probeCancellation), probeCancellation);
-            JudgementProbeReply reply;
-            try
-            {
-                reply = await observation.WaitAsync(probeCancellation).ConfigureAwait(false);
-                probeCancellation.ThrowIfCancellationRequested();
-            }
-            catch (OperationCanceledException) when (probeCancellation.IsCancellationRequested)
-            {
-                _ = observation.ContinueWith(static abandoned => _ = abandoned.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                invocationCancellation.ThrowIfCancellationRequested();
-                reply = JudgementProbeProtocol.Fault(request, "judgement_probe_unavailable");
-            }
-            JudgementProbeProtocol.Require(reply, request);
-            var reserve = (JudgementProbeProtocol.MaximumCalls - request.Ordinal) * JudgementProbeProtocol.FaultExchangeBytes;
-            using var observed = new JudgementProbeFrame(new(request, reply));
-            var size = observed.Bytes.Length;
-            if (size > invocation.ProbeEvidenceAllowance - reserve - probeBytes)
-            {
-                reply = JudgementProbeProtocol.Fault(request, "judgement_probe_budget_exceeded");
-                using var rejected = new JudgementProbeFrame(new(request, reply));
-                size = rejected.Bytes.Length;
-            }
-            if (size > invocation.ProbeEvidenceAllowance - probeBytes) throw new IOException("judgement_probe_budget_exceeded");
-            probeBytes += size;
-            exchanges.Add(new(request, reply));
+            var reply = await observation.WaitAsync(limit.Token).ConfigureAwait(false);
+            limit.Token.ThrowIfCancellationRequested();
             return reply;
         }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            _ = observation.ContinueWith(static abandoned => _ = abandoned.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            cancellation.ThrowIfCancellationRequested();
+            return new(null, "judgement_probe_unavailable");
+        }
     }
-}
 
-internal sealed record JudgementFailure(string Stage, string Effect, string Type, int HResult, long? StderrBytes);
-
-internal sealed class JudgementDiagnostics
-{
-    private const int Maximum = 8;
-    private static readonly string[] Stages = ["read", "prepare-write", "create", "open-write", "truncate", "write", "flush", "file-release",
-        "python-start", "python-send", "python-reply", "python-exit", "python-stop", "python-decode", "python-script", "python-release", "python-drain"];
-    private static readonly string[] Effects = ["read-only", "not-started", "partial-or-unknown", "completed", "failed", "cleanup"];
-    private static readonly string[] Types = ["IOException", "FileNotFoundException", "DirectoryNotFoundException", "EndOfStreamException",
-        "UnauthorizedAccessException", "ArgumentException", "JsonException", "InvalidOperationException", "Win32Exception",
-        "ObjectDisposedException", "OperationCanceledException", "TaskCanceledException", "TimeoutException", "Exception",
-        "SyntaxError", "ValueError", "TypeError", "KeyError", "NameError", "RuntimeError", "OSError", "AssertionError"];
-    private readonly List<JudgementFailure> _failures = [];
-    internal IReadOnlyList<JudgementFailure>? Failures => _failures.Count == 0 ? null : _failures;
-
-    internal void Add(string stage, string effect, Exception error, long? stderrBytes)
+    internal byte[] EncodeReply(JudgementProbeReply reply)
     {
-        var type = error.GetType().Name;
-        Add(new(stage, effect, Types.Contains(type) ? type : "Exception", error.HResult, stderrBytes));
+        if (reply.Result is not null && _remainingBytes > 0)
+        {
+            try
+            {
+                var bytes = JudgementJson.Encode(reply, _remainingBytes);
+                _remainingBytes -= bytes.Length;
+                return bytes;
+            }
+            catch (JsonException) { }
+        }
+        return JudgementJson.Encode(reply.Result is null ? reply : new(null, "judgement_probe_budget_exceeded"), 4096);
     }
-
-    internal void AddPythonFault(string type, long stderrBytes) => Add(new("python-script", "failed", type, 0, stderrBytes));
-
-    private void Add(JudgementFailure value)
-    {
-        if (_failures.Count < Maximum && !_failures.Contains(value)) _failures.Add(value);
-    }
-
-    internal static bool IsPythonType(string? type) => type is "SyntaxError" or "ValueError" or "TypeError" or "KeyError" or
-        "NameError" or "RuntimeError" or "OSError" or "AssertionError" or "Exception";
-
-    internal static void Require(IReadOnlyList<JudgementFailure>? failures)
-    {
-        if (failures is null) return;
-        if (failures.Count is 0 or > Maximum || failures.Any(failure => failure is null ||
-            !Stages.Contains(failure.Stage) || !Effects.Contains(failure.Effect) || !Types.Contains(failure.Type) ||
-            failure.StderrBytes is < 0 or > 20 * 1024 * 1024 + 4096 ||
-            failure.StderrBytes is not null && !failure.Stage.StartsWith("python-", StringComparison.Ordinal)))
-            throw new JsonException("judgement_diagnostics_invalid");
-    }
-}
-
-[SupportedOSPlatform("windows")]
-internal sealed class JudgementProbeBridge(JudgementWorkerInvocation invocation,
-    Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>> exchange,
-    CancellationToken cancellation) : IDisposable
-{
-    private readonly IncrementalHash _transcript = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    private long _encodedBytes;
-    internal int ProbeCount { get; private set; }
 
     internal JsonElement Call(string method, JsonElement options)
     {
-        var request = new JudgementProbeRequest(JudgementProbeProtocol.RequestFormat, 1, invocation.Identity,
-            invocation.Generation, invocation.InputSha256, ProbeCount + 1, method, options.Clone());
-        var reply = ForwardAsync(request).GetAwaiter().GetResult();
+        var reply = ObserveAsync(new(method, options.Clone())).GetAwaiter().GetResult();
         if (reply.FaultCode is { } fault) throw new IOException(fault);
-        return reply.Result!.Value.Clone();
+        var value = reply.Result!.Value;
+        _remainingBytes -= JudgementJson.Utf8.GetByteCount(value.GetRawText());
+        if (_remainingBytes < 0) throw new IOException("judgement_probe_budget_exceeded");
+        return value;
     }
+}
 
-    internal async Task<JudgementProbeReply> ForwardAsync(JudgementProbeRequest request)
+internal static class JudgementJson
+{
+    internal const int MaximumInputBytes = 32 * 1024 * 1024;
+    internal const int MaximumLogBytes = 4 * 1024 * 1024;
+    internal static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly JsonSerializerOptions Options = new()
     {
-        cancellation.ThrowIfCancellationRequested();
-        JudgementProbeProtocol.Require(request, invocation, ProbeCount + 1);
-        var reply = await exchange(request, cancellation).ConfigureAwait(false);
-        JudgementProbeProtocol.Require(reply, request);
-        using var frame = new JudgementProbeFrame(new(request, reply));
-        // The received exchange remains in the transcript if the cumulative allowance faults the call.
-        _transcript.AppendData(frame.Bytes.Span);
-        _encodedBytes = checked(_encodedBytes + frame.Bytes.Length);
-        ProbeCount++;
-        if (_encodedBytes > invocation.ProbeEvidenceAllowance) throw new IOException("judgement_probe_protocol_unrecognized");
-        cancellation.ThrowIfCancellationRequested();
-        return reply;
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new CanonicalStringEnumConverter<BusinessOutcome>(JsonNamingPolicy.CamelCase) }
+    };
+
+    internal static byte[] Encode<T>(T value, int limit) => BoundedJson.Serialize(value, Options, limit);
+
+    internal static T Decode<T>(JsonElement value) => StrictJson.DecodeExact<T>(value, Options)
+        ?? throw new JsonException("judgement_worker_protocol_unrecognized");
+
+    internal static BusinessJudgementResult ReadResult(JsonElement value)
+    {
+        var result = Decode<BusinessJudgementResult>(value);
+        if (result.Outcome is not (BusinessOutcome.Unverified or BusinessOutcome.Succeeded or BusinessOutcome.Partial or BusinessOutcome.Failed) ||
+            result.Reason is null || result.Reason.Length > 4096 || result.Outcome != BusinessOutcome.Unverified && string.IsNullOrWhiteSpace(result.Reason))
+            throw new JsonException("judgement_worker_result_invalid");
+        return result;
     }
-
-    internal string FinishTranscript() => Convert.ToHexStringLower(_transcript.GetHashAndReset());
-
-    public void Dispose() => _transcript.Dispose();
 }

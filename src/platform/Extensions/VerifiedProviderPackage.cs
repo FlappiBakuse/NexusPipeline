@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Configuration;
-using NexusPipeline.Platform.Execution.Judgement;
+using NexusPipeline.Platform.Processes;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -121,7 +121,7 @@ internal sealed class VerifiedProviderPackage
         var image = Find(path);
         var parent = Path.GetDirectoryName(path)!;
         // Both input readers keep these verified package bytes protected throughout closure discovery.
-        var runtime = JudgementRuntimeAssets.Paths(path).Select(name =>
+        var runtime = RuntimeCompanionFiles.Paths(path).Select(name =>
         {
             var file = Find(Path.GetFullPath(Path.Combine(parent, name)));
             return new ExecutionValuesRuntimeFile { RelativePath = name, SizeBytes = file.SizeBytes, Sha256 = file.Sha256,

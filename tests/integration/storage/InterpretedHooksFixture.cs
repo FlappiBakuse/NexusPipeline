@@ -1,10 +1,10 @@
+using NexusPipeline.Platform.Processes;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Execution;
@@ -39,11 +39,11 @@ internal sealed class InterpretedHooksFixture : IDisposable
             var native = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
             var mainName = Path.GetFileName(native);
             File.Copy(native, Path.Combine(WorkingDirectory, mainName));
-            foreach (var asset in JudgementInterpreterLease.Inspect(native).RuntimeFiles)
+            foreach (var asset in RuntimeCompanionFiles.Paths(native))
             {
-                var target = Path.Combine(WorkingDirectory, asset.RelativePath);
+                var target = Path.Combine(WorkingDirectory, asset);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(Path.Combine(Path.GetDirectoryName(native)!, asset.RelativePath), target);
+                File.Copy(Path.Combine(Path.GetDirectoryName(native)!, asset), target);
             }
             Values = extension == ".ps1" ? ["space value", "目录&()!^|<>", "$env:UNEXPANDED; & literal", "C:\\literal\\"] :
                 ["", "space value", "目录&()!^|<>", "C:\\literal\\", "@literal"];
@@ -58,11 +58,11 @@ internal sealed class InterpretedHooksFixture : IDisposable
                     if (!File.Exists(output))
                     {
                         File.Copy(native, output);
-                        foreach (var asset in JudgementInterpreterLease.Inspect(native).RuntimeFiles)
+                        foreach (var asset in RuntimeCompanionFiles.Paths(native))
                         {
-                            var target = Path.Combine(hookDirectory, asset.RelativePath);
+                            var target = Path.Combine(hookDirectory, asset);
                             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                            File.Copy(Path.Combine(Path.GetDirectoryName(native)!, asset.RelativePath), target);
+                            File.Copy(Path.Combine(Path.GetDirectoryName(native)!, asset), target);
                         }
                     }
                     return new(new(hookRoot.Id, file), launch.Concat(Values).ToImmutableArray());

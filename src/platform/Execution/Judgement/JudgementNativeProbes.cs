@@ -14,21 +14,21 @@ internal static class JudgementNativeProbes
     {
         cancellation.ThrowIfCancellationRequested();
         if (request.Method != "httpGet") return Observe(request, cancellation);
-        if (httpClient is null) return JudgementProbeProtocol.Fault(request, "judgement_probe_unavailable");
+        if (httpClient is null) return new JudgementProbeReply(null, "judgement_probe_unavailable");
         try
         {
             var options = Networking.HttpGetProbe.Read(request.Options);
             var value = await Networking.HttpGetProbe.CaptureAsync(options, httpClient, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
-            return JudgementProbeProtocol.Success(request, JsonSerializer.SerializeToElement(value, Options));
+            return new(JsonSerializer.SerializeToElement(value, Options), null);
         }
-        catch (JsonException) { return JudgementProbeProtocol.Fault(request, "judgement_probe_options_invalid"); }
+        catch (JsonException) { return new JudgementProbeReply(null, "judgement_probe_options_invalid"); }
     }
 
     internal static JudgementProbeReply Observe(JudgementProbeRequest request, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (request.Method == "httpGet") return JudgementProbeProtocol.Fault(request, "judgement_probe_unavailable");
+        if (request.Method == "httpGet") return new JudgementProbeReply(null, "judgement_probe_unavailable");
         try
         {
             var filterName = request.Method == "processes" ? "nameContains" : "titleContains";
@@ -37,11 +37,11 @@ internal static class JudgementNativeProbes
                 ? JsonSerializer.SerializeToElement(ProcessSnapshotProbe.Capture(pid, filter, cancellation), Options)
                 : JsonSerializer.SerializeToElement(WindowSnapshotProbe.Capture(pid, filter, cancellation), Options);
             cancellation.ThrowIfCancellationRequested();
-            return JudgementProbeProtocol.Success(request, result);
+            return new(result, null);
         }
-        catch (JsonException) { return JudgementProbeProtocol.Fault(request, "judgement_probe_options_invalid"); }
+        catch (JsonException) { return new JudgementProbeReply(null, "judgement_probe_options_invalid"); }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
-        { return JudgementProbeProtocol.Fault(request, "judgement_probe_unavailable"); }
+        { return new JudgementProbeReply(null, "judgement_probe_unavailable"); }
     }
 
     private static (int? Pid, string Filter) ReadOptions(JsonElement options, string filterName)

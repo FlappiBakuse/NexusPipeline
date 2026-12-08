@@ -1,6 +1,5 @@
 using System.Text.Json;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
@@ -87,15 +86,15 @@ internal static class MuMuCaptureProtocol
     }
 
     internal static Task WriteAsync<T>(Stream output, T value, CancellationToken cancellation) =>
-        JudgementWorkerFraming.WriteAsync(output, Encode(value), cancellation, 2097152);
+        ProcessFrames.WriteAsync(output, Encode(value), cancellation, 2097152);
 
     internal static async Task<T> ReadAsync<T>(Stream input, CancellationToken cancellation) =>
-        Decode<T>(await JudgementWorkerFraming.ReadAsync(input, cancellation, 2097152).ConfigureAwait(false) ?? throw Invalid());
+        Decode<T>(await ProcessFrames.ReadAsync(input, cancellation, 2097152).ConfigureAwait(false) ?? throw Invalid());
 
     internal static async Task WriteBytesAsync(Stream output, ReadOnlyMemory<byte> bytes, CancellationToken cancellation)
     {
         for (var offset = 0; offset < bytes.Length; offset += MaximumChunkBytes)
-            await JudgementWorkerFraming.WriteAsync(output, bytes.Slice(offset, Math.Min(MaximumChunkBytes, bytes.Length - offset)),
+            await ProcessFrames.WriteAsync(output, bytes.Slice(offset, Math.Min(MaximumChunkBytes, bytes.Length - offset)),
                 cancellation, MaximumChunkBytes).ConfigureAwait(false);
     }
 
@@ -105,7 +104,7 @@ internal static class MuMuCaptureProtocol
         if (size < 0 || size > maximum) throw Invalid();
         for (long offset = 0; offset < size;)
         {
-            var bytes = await JudgementWorkerFraming.ReadAsync(input, cancellation, MaximumChunkBytes).ConfigureAwait(false) ?? throw Invalid();
+            var bytes = await ProcessFrames.ReadAsync(input, cancellation, MaximumChunkBytes).ConfigureAwait(false) ?? throw Invalid();
             if (bytes.Length != Math.Min(MaximumChunkBytes, size - offset)) throw Invalid();
             await consume(bytes).ConfigureAwait(false); offset += bytes.Length;
         }

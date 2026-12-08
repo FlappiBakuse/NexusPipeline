@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Processes;
 using System.IO.Compression;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -5,7 +6,7 @@ using System.Text.Json;
 using NexusPipeline.Extensibility;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Execution.Judgement;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -27,8 +28,7 @@ internal sealed class ProviderPackageFixture : IDisposable
         Deployed = Path.Combine(Root, "deployed"); Directory.CreateDirectory(Deployed);
         var source = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")
             ?? throw new InvalidOperationException("NEXUS_PROCESS_FIXTURE_EXE_required");
-        var runtime = JudgementInterpreterLease.Inspect(source);
-        foreach (var relative in runtime.RuntimeFiles.Select(file => file.RelativePath).Append(Path.GetFileName(source)))
+        foreach (var relative in RuntimeCompanionFiles.Paths(source).Append(Path.GetFileName(source)))
         {
             var destination = Path.Combine(Deployed, relative); Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Copy(Path.Combine(Path.GetDirectoryName(source)!, relative), destination);
@@ -38,8 +38,8 @@ internal sealed class ProviderPackageFixture : IDisposable
         {
             var game = Environment.GetEnvironmentVariable("NEXUS_TARGET_GAME_FIXTURE_EXE")
                 ?? throw new InvalidOperationException("NEXUS_TARGET_GAME_FIXTURE_EXE_required");
-            var frozen = JudgementInterpreterLease.Inspect(game);
-            foreach (var relative in frozen.RuntimeFiles.Select(file => file.RelativePath).Append(Path.GetFileName(game)))
+            var runtime = RuntimeCompanionFiles.Paths(game);
+            foreach (var relative in runtime.Append(Path.GetFileName(game)))
             {
                 var destination = Path.Combine(Deployed, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
@@ -53,7 +53,7 @@ internal sealed class ProviderPackageFixture : IDisposable
             Launcher = Path.Combine(Deployed, Path.GetFileName(game));
             if (launcherChild)
             {
-                foreach (var relative in frozen.RuntimeFiles.Select(file => file.RelativePath).Append(Path.GetFileName(game)))
+                foreach (var relative in runtime.Append(Path.GetFileName(game)))
                 {
                     var target = Path.Combine(Deployed, "other-game", relative);
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);

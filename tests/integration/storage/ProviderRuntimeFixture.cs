@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Processes;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
@@ -8,7 +9,6 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Execution;
@@ -45,12 +45,12 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
             launcher ? [LauncherMarker, Guid.NewGuid().ToString("D"), configuration ? Source.Configuration : "-", LauncherRelease] : null, invalidLauncher, launcherChild, retrySafe,
             gracefulStop: mode == "graceful-stop" || mode.StartsWith("device-", StringComparison.Ordinal),
             targetControl: mode.StartsWith("device-", StringComparison.Ordinal));
-        var original = JudgementInterpreterLease.Inspect(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!);
-        foreach (var runtime in original.RuntimeFiles)
+        var original = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
+        foreach (var runtime in RuntimeCompanionFiles.Paths(original))
         {
-            var destination = Path.Combine(Path.GetDirectoryName(Source.OtherImage)!, runtime.RelativePath);
+            var destination = Path.Combine(Path.GetDirectoryName(Source.OtherImage)!, runtime);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(Path.Combine(Path.GetDirectoryName(original.Path)!, runtime.RelativePath), destination, overwrite: true);
+            File.Copy(Path.Combine(Path.GetDirectoryName(original)!, runtime), destination, overwrite: true);
         }
         var catalog = Source.Definitions.Read();
         var script = catalog.Scripts.Single(script => script.Id == Source.OtherScriptId);

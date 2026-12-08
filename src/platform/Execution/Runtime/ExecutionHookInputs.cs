@@ -1,6 +1,6 @@
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Execution.Judgement;
+using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution;
@@ -81,14 +81,14 @@ internal static class ExecutionHookImages
                 files[relative] = RuntimeFile(relative, lease.ReadImage(asset, "execution_hook_source_size_invalid"));
             }
         }
-        if (files.Count > JudgementRuntimeAssets.MaximumFiles) throw new IOException("execution_hook_runtime_assets_limit");
+        if (files.Count > RuntimeCompanionFiles.MaximumFiles) throw new IOException("execution_hook_runtime_assets_limit");
         return image with { RuntimeFiles = files.Values.OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToArray() };
     }
 
     internal static IEnumerable<ExecutionValuesRuntimeFile> RuntimeFiles(string path, PlanInputLease inputs)
     {
         var parent = Path.GetDirectoryName(path)!;
-        return JudgementRuntimeAssets.Paths(path).Select(relative => RuntimeFile(relative,
+        return RuntimeCompanionFiles.Paths(path).Select(relative => RuntimeFile(relative,
             inputs.ReadImage(Path.GetFullPath(Path.Combine(parent, relative)), "judgement_runtime_asset_size_invalid")));
     }
 

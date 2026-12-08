@@ -16,8 +16,8 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
 {
     private readonly object _gate = new();
     private readonly CancellationTokenSource _stopping = new();
-    private readonly JudgementWorkerInitialization _settings = new ExecutionJudgementInputs(instance, contracts)
-        .ReadInitialization(total, primary.StepId, primary, owner.InputIdentity.OwnerId);
+    private readonly JudgementSettings _settings = new ExecutionJudgementInputs(instance, contracts)
+        .ReadSettings(total, primary);
     private Task _pending = Task.CompletedTask;
     private JudgementRunner? _runner;
     private Func<(string Text, bool Truncated)>? _readLog;
@@ -71,7 +71,6 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
         try
         {
             if (stopRequested()) { owner.Cancel(); return; }
-            var draft = new JudgementInputBuilder(instance, database, contracts).Prepare(total, _settings.Identity, _readLog!());
             lock (_gate)
             {
                 if (!final && _closing || owner.IsCancelled || _stopping.IsCancellationRequested) return;
@@ -79,11 +78,11 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
                 if (accepted is not null) _generation = accepted.Generation;
             }
             if (accepted is null) return;
-            var invocation = draft.Bind(accepted) with { ProbeEvidenceAllowance = JudgementProbeProtocol.MaximumEvidenceBytes };
-            var exchange = await _runner!.InvokeAsync(invocation, _stopping.Token).ConfigureAwait(false);
-            _fault = exchange.Response.FaultCode;
+            var input = new JudgementInputBuilder(instance, database, contracts).Read(total, primary, accepted, _readLog!());
+            var judgement = await _runner!.EvaluateAsync(accepted.Generation, accepted.IsFinal, input, _stopping.Token).ConfigureAwait(false);
+            _fault = judgement.FaultCode;
             if (stopRequested() || _stopping.IsCancellationRequested) owner.Cancel();
-            if (exchange.Response.Result is { } result)
+            if (judgement.Result is { } result)
             {
                 if (owner.Complete(accepted, result) && owner.Decision is { } decision) _accept!(decision);
             }

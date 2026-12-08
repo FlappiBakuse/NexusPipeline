@@ -9,25 +9,23 @@ using System.Text.Json;
 namespace NexusPipeline.Platform.Execution.Judgement;
 
 [SupportedOSPlatform("windows")]
-internal static class BoundedJudgementScript
+internal static class JudgementJavascript
 {
-    internal static BusinessJudgementResult Execute(JudgementWorkerInitialization initialization,
-        JudgementWorkerInvocation invocation, JudgementConsole console, JudgementDiagnostics diagnostics,
-        JudgementProbeBridge probes, Lazy<Prepared<Script>> script, CancellationToken cancellationToken)
+    internal static BusinessJudgementResult Evaluate(JudgementSettings settings, JsonElement input,
+        JudgementProbes probes, Lazy<Prepared<Script>> script, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var engine = new Engine(options => options.Strict().LimitMemory(32 * 1024 * 1024)
             .MaxStatements(1_000_000).LimitRecursion(128)
-            .TimeoutInterval(TimeSpan.FromSeconds(initialization.InvocationTimeoutSeconds)).CancellationToken(cancellationToken));
-        engine.SetValue("__nexusInputValue", ConvertInput(engine, invocation.Input, cancellationToken));
+            .TimeoutInterval(TimeSpan.FromSeconds(settings.TimeoutSeconds)).CancellationToken(cancellationToken));
+        engine.SetValue("__nexusInputValue", ConvertInput(engine, input, cancellationToken));
         engine.Execute("const __nexusInput = __nexusInputValue; delete globalThis.__nexusInputValue;");
-        console.Install(engine, cancellationToken);
-        JudgementJavascriptEnvironment.Install(engine, initialization, invocation, diagnostics, probes, cancellationToken, input => ConvertInput(engine, input, cancellationToken));
+        Install(engine, settings, input, probes, cancellationToken);
         engine.Execute(script.Value);
         var result = engine.Evaluate("JSON.stringify(globalThis.nexusJudge(__nexusInput))").AsString();
-        var bytes = JudgementWorkerProtocol.Utf8.GetBytes(result);
         cancellationToken.ThrowIfCancellationRequested();
-        return JudgementWorkerProtocol.ReadResult(bytes);
+        using var document = Serialization.StrictJson.Parse(JudgementJson.Utf8.GetBytes(result));
+        return JudgementJson.ReadResult(document.RootElement);
     }
 
     private static JsValue ConvertInput(Engine engine, JsonElement input, CancellationToken cancellationToken)
@@ -51,14 +49,12 @@ internal static class BoundedJudgementScript
             default: throw new JsonException("judgement_input_unrecognized");
         }
     }
-}
 
-[SupportedOSPlatform("windows")]
-internal static class JudgementJavascriptEnvironment
-{
-    internal static void Install(Engine engine, JudgementWorkerInitialization initialization, JudgementWorkerInvocation invocation,
-        JudgementDiagnostics diagnostics, JudgementProbeBridge bridge, CancellationToken cancellation, Func<JsonElement, JsValue> convert)
+    private static void Install(Engine engine, JudgementSettings settings, JsonElement input,
+        JudgementProbes bridge, CancellationToken cancellation)
     {
+        RegisterConsole(engine, cancellation);
+        JsValue Convert(JsonElement value) => ConvertInput(engine, value, cancellation);
         var serializer = new Jint.Native.Json.JsonSerializer(engine);
         JsValue Probe(string method, JsValue[] arguments)
         {
@@ -67,29 +63,23 @@ internal static class JudgementJavascriptEnvironment
             var value = arguments.Length == 0 ? engine.Intrinsics.Object.Construct([]) : arguments[0];
             var encoded = serializer.Serialize(value);
             if (!encoded.IsString() || encoded.AsString().Length > 4096) throw new IOException("judgement_probe_options_invalid");
-            var bytes = JudgementWorkerProtocol.Utf8.GetBytes(encoded.AsString());
+            var bytes = JudgementJson.Utf8.GetBytes(encoded.AsString());
             using var document = Serialization.StrictJson.Parse(bytes);
-            return convert(bridge.Call(method, document.RootElement));
+            return Convert(bridge.Call(method, document.RootElement));
         }
         var probes = engine.Intrinsics.Object.Construct([]);
         probes.CreateDataProperty("processes", new ClrFunction(engine, "processes", (_, arguments) => Probe("processes", arguments)));
         probes.CreateDataProperty("windows", new ClrFunction(engine, "windows", (_, arguments) => Probe("windows", arguments)));
         probes.CreateDataProperty("httpGet", new ClrFunction(engine, "httpGet", (_, arguments) => Probe("httpGet", arguments)));
         var nexus = engine.Intrinsics.Object.Construct([]);
-        nexus.CreateDataProperty("files", JudgementJavascriptFiles.Create(engine, initialization, invocation, diagnostics, cancellation, convert));
+        nexus.CreateDataProperty("files", CreateFiles(engine, new(settings, input, cancellation), Convert));
         nexus.CreateDataProperty("probes", probes);
         engine.SetValue("nexus", nexus);
         engine.Execute("Object.freeze(nexus.files); Object.freeze(nexus.probes); Object.freeze(nexus);");
     }
-}
 
-[SupportedOSPlatform("windows")]
-internal static class JudgementJavascriptFiles
-{
-    internal static Jint.Native.Object.ObjectInstance Create(Engine engine, JudgementWorkerInitialization initialization, JudgementWorkerInvocation invocation,
-        JudgementDiagnostics diagnostics, CancellationToken cancellation, Func<JsonElement, JsValue> convert)
+    private static Jint.Native.Object.ObjectInstance CreateFiles(Engine engine, JudgementFileAccess access, Func<JsonElement, JsValue> convert)
     {
-        var access = new JudgementFileAccess(initialization, invocation.Input, diagnostics, cancellation);
         var files = engine.Intrinsics.Object.Construct([]);
         files.CreateDataProperty("readText", new ClrFunction(engine, "readText", (_, arguments) =>
         {
@@ -98,9 +88,32 @@ internal static class JudgementJavascriptFiles
         }));
         files.CreateDataProperty("writeText", new ClrFunction(engine, "writeText", (_, arguments) =>
             arguments.Length == 2 && arguments[0].IsString() && arguments[1].IsString() &&
-            access.WriteText(arguments[0].AsString(), arguments[1].AsString(), null)));
+            access.WriteText(arguments[0].AsString(), arguments[1].AsString())));
         files.CreateDataProperty("list", new ClrFunction(engine, "list", (_, arguments) =>
             arguments.Length == 0 ? convert(access.Files) : JsValue.Null));
         return files;
+    }
+
+    private static void RegisterConsole(Engine engine, CancellationToken cancellation)
+    {
+        var console = engine.Intrinsics.Object.Construct([]);
+        var bytes = 0;
+        var calls = 0;
+        foreach (var level in new[] { "log", "info", "warn", "error", "debug" })
+        {
+            console.CreateDataProperty(level, new ClrFunction(engine, level, (_, arguments) =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (++calls > 128) throw new IOException("judgement_console_limit");
+                foreach (var argument in arguments)
+                {
+                    bytes += JudgementJson.Utf8.GetByteCount(Jint.Runtime.TypeConverter.ToString(argument)) + 1;
+                    if (bytes > 16384) throw new IOException("judgement_console_limit");
+                }
+                return JsValue.Undefined;
+            }));
+        }
+        engine.SetValue("console", console);
+        engine.Execute("Object.freeze(console);");
     }
 }

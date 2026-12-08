@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution;
@@ -17,10 +16,6 @@ internal static class ExecutionFailureTrace
 
     internal static void Record(Guid instanceId, Guid operationId, string stage, Exception error)
         => Write(new { kind = "execution.failure", instanceId, operationId, stage, failures = Describe(error, includeExecutionCodes: true) });
-
-    internal static void RecordJudgement(JudgementWorkerInvocation invocation, IReadOnlyList<JudgementFailure> failures)
-        => Write(new { kind = "execution.judgement.failure", invocation.Identity.Primary.InstanceId,
-            invocation.Identity.Primary.AttemptId, invocation.Generation, failures });
 
     private static void Write(object document)
     {

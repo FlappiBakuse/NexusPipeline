@@ -1,13 +1,16 @@
+using System.Runtime.Versioning;
+using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using System.Runtime.ExceptionServices;
-using System.Runtime.Versioning;
+using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Execution.Judgement;
 
-internal static class JudgementPythonBootstrap
+[SupportedOSPlatform("windows")]
+internal static class JudgementPython
 {
-    internal const string Source = """
+    private const int MaximumResultBytes = 128 * 1024;
+    private const string Bootstrap = """
 import contextlib
 import io
 import json
@@ -21,55 +24,44 @@ def exact(stream, count):
         if not part:
             raise ValueError('judgement_python_input_incomplete')
         result.extend(part)
-    return bytes(result)
+    return result
+
+def read_frame(source, maximum):
+    size = struct.unpack('<i', exact(source, 4))[0]
+    if not 1 <= size <= maximum:
+        raise ValueError('judgement_python_frame_size_invalid')
+    return json.loads(exact(source, size).decode('utf-8', errors='strict'))
+
+def write_frame(target, value, maximum):
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    if not 1 <= len(payload) <= maximum:
+        raise ValueError('judgement_python_frame_size_invalid')
+    target.write(struct.pack('<i', len(payload)))
+    target.write(payload)
+    target.flush()
 
 class ProbeApi:
-    def __init__(self, context, source, target):
-        object.__setattr__(self, 'context', context)
-        object.__setattr__(self, 'source', source)
-        object.__setattr__(self, 'target', target)
-        object.__setattr__(self, 'ordinal', 0)
+    def __init__(self, source, target):
+        object.__setattr__(self, '_source', source)
+        object.__setattr__(self, '_target', target)
 
     def __setattr__(self, name, value):
         raise AttributeError('judgement_probe_api_frozen')
 
     def processes(self, options=None):
-        return self.call('processes', {} if options is None else options)
+        return self._call('processes', options)
 
     def windows(self, options=None):
-        return self.call('windows', {} if options is None else options)
+        return self._call('windows', options)
 
     def httpGet(self, options=None):
-        return self.call('httpGet', {} if options is None else options)
+        return self._call('httpGet', options)
 
-    def call(self, method, options):
-        object.__setattr__(self, 'ordinal', self.ordinal + 1)
-        if self.ordinal > 16 or not isinstance(options, dict):
-            raise ValueError('judgement_probe_options_invalid')
-        request = {'format': 'nexus.execution.judgement-probe-request', 'version': 1,
-            'identity': self.context['identity'], 'generation': self.context['generation'],
-            'inputSha256': self.context['inputSha256'], 'ordinal': self.ordinal,
-            'method': method, 'options': options}
-        payload = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8', errors='strict')
-        maximum = 16384 if method == 'httpGet' else 8192
-        if not 1 <= len(payload) <= maximum:
-            raise ValueError('judgement_probe_options_invalid')
-        self.target.write(struct.pack('<i', len(payload)))
-        self.target.write(payload)
-        self.target.flush()
-        size = struct.unpack('<i', exact(self.source, 4))[0]
-        if not 1 <= size <= 16777216:
-            raise ValueError('judgement_probe_reply_invalid')
-        reply = json.loads(exact(self.source, size).decode('utf-8', errors='strict'))
-        if set(reply) != {'format', 'version', 'identity', 'generation', 'inputSha256', 'ordinal', 'result', 'faultCode'}:
-            raise ValueError('judgement_probe_reply_invalid')
-        if reply['format'] != 'nexus.execution.judgement-probe-reply' or reply['version'] != 1 or any(
-            reply[key] != request[key] for key in ('identity', 'generation', 'inputSha256', 'ordinal')):
-            raise ValueError('judgement_probe_reply_invalid')
+    def _call(self, method, options):
+        write_frame(self._target, {'method': method, 'options': {} if options is None else options}, 16384)
+        reply = read_frame(self._source, 16777216)
         if reply['faultCode'] is not None:
-            raise ValueError('judgement_probe_failed')
-        if not isinstance(reply['result'], dict):
-            raise ValueError('judgement_probe_reply_invalid')
+            raise ValueError(reply['faultCode'])
         return reply['result']
 
 class NexusApi:
@@ -79,181 +71,123 @@ class NexusApi:
     def __setattr__(self, name, value):
         raise AttributeError('judgement_api_frozen')
 
-class ConsoleState:
-    def __init__(self):
-        self.count = 0
-        self.entries = []
-
 class LimitedText(io.TextIOBase):
-    def __init__(self, state, level):
-        self.state = state
-        self.level = level
+    def __init__(self):
+        self.size = 0
     def writable(self):
         return True
     def write(self, value):
-        size = len(value.encode('utf-8', errors='strict'))
-        if self.state.count + size > 16384 or len(self.state.entries) >= 128:
+        self.size += len(value.encode('utf-8', errors='strict'))
+        if self.size > 16384:
             raise ValueError('judgement_python_text_output_exceeded')
-        if value:
-            self.state.entries.append({'level': self.level, 'text': value})
-            self.state.count += size
         return len(value)
 
-wire_input = sys.stdin.buffer
-wire_output = sys.stdout.buffer
-size = struct.unpack('<i', exact(wire_input, 4))[0]
-if not 1 <= size <= 33554432:
-    raise ValueError('judgement_python_input_size_invalid')
-request = json.loads(exact(wire_input, size).decode('utf-8', errors='strict'))
-if set(request) != {'script', 'input', 'identity', 'generation', 'inputSha256', 'probeEvidenceAllowance'} or not isinstance(request['script'], str) or not isinstance(request['input'], dict):
-    raise ValueError('judgement_python_input_unrecognized')
-namespace = {'__name__': '__nexus_judgement__', 'nexus': NexusApi(ProbeApi(request, wire_input, wire_output))}
-console = ConsoleState()
-result = None
-fault = None
-failure_type = None
+source, target = sys.stdin.buffer, sys.stdout.buffer
+request = read_frame(source, 33554432)
+namespace = {'__name__': '__nexus_judgement__', 'nexus': NexusApi(ProbeApi(source, target))}
+console = LimitedText()
 try:
-    with contextlib.redirect_stdout(LimitedText(console, 'log')), contextlib.redirect_stderr(LimitedText(console, 'error')):
-        exec(compile(request['script'], '<frozen-judgement>', 'exec'), namespace)
+    with contextlib.redirect_stdout(console), contextlib.redirect_stderr(console):
+        exec(compile(request['script'], '<judgement>', 'exec'), namespace)
         result = namespace['nexus_judge'](request['input'])
-except Exception as error:
-    fault = 'judgement_worker_execution_failed'
-    name = type(error).__name__
-    failure_type = name if name in ('SyntaxError', 'ValueError', 'TypeError', 'KeyError', 'NameError', 'RuntimeError', 'OSError', 'AssertionError') else 'Exception'
-payload = json.dumps({'result': result, 'faultCode': fault, 'failureType': failure_type, 'console': console.entries},
-    ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8', errors='strict')
-if not 1 <= len(payload) <= 131072:
-    raise ValueError('judgement_python_output_size_invalid')
-wire_output.write(struct.pack('<i', len(payload)))
-wire_output.write(payload)
-wire_output.flush()
+except Exception:
+    write_frame(target, {'faultCode': 'judgement_worker_execution_failed'}, 131072)
+else:
+    write_frame(target, {'result': result}, 131072)
 """;
-}
 
-[SupportedOSPlatform("windows")]
-internal static class JudgementPythonInvocation
-{
-    internal static async Task<BusinessJudgementResult> ExecuteAsync(JudgementWorkerInitialization initialization,
-        JudgementWorkerInvocation invocation, JudgementConsole console, JudgementDiagnostics diagnostics,
-        JudgementProbeBridge probes, Action<OwnedWorkerIdentity> admit, CancellationToken cancellationToken)
+    internal static async Task<BusinessJudgementResult> EvaluateAsync(JudgementSettings settings, JsonElement input,
+        JudgementProbes probes, CancellationToken cancellation)
     {
-        var interpreter = initialization.PythonExecutable ?? throw new IOException("judgement_python_missing");
-        var job = new OwnedWorkerJob(kernelIdentityOnly: true);
-        OwnedProcessOutput? output = null;
-        Task<JudgementWorkerProtocol.DispatchFrame?>? response = null;
-        Task? errors = null;
-        Exception? primary = null;
-        var stage = "python-start";
-        string? scriptFailure = null;
-        long stderrBytes = 0;
-        var familyStopped = false;
+        using var job = new OwnedWorkerJob(kernelIdentityOnly: true);
+        using var output = new OwnedProcessOutput(redirectInput: true);
+        using var pipeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var token = pipeCancellation.Token;
+        var root = job.Start(settings.PythonExecutable!, ["-I", "-B", "-u", "-c", Bootstrap],
+            settings.WorkingDirectory, settings.InstanceId, settings.AttemptId, _ => { }, output);
+        var errors = DrainErrorsAsync(output.StandardError, token);
+        var result = ExchangeAsync(output, settings.Script, input, probes, token);
+        var stopped = false;
         try
         {
-            output = new OwnedProcessOutput(redirectInput: true);
-            var root = job.Start(interpreter, ["-I", "-B", "-u", "-c", JudgementPythonBootstrap.Source], initialization.WorkingDirectory,
-                invocation.Identity.Primary.InstanceId, invocation.Identity.Primary.AttemptId, admit, output);
-            response = ReadReplyAsync(output, probes, cancellationToken);
-            errors = DrainErrorsAsync(output.StandardError, count => Interlocked.Add(ref stderrBytes, count), cancellationToken);
-            stage = "python-send";
-            await JudgementWorkerFraming.WriteAsync(output.StandardInput,
-                JudgementWorkerProtocol.Encode(new JudgementPythonRequest(initialization.Script, invocation.Input, invocation.Identity, invocation.Generation, invocation.InputSha256, invocation.ProbeEvidenceAllowance)), cancellationToken,
-                JudgementWorkerProtocol.MaximumInvocationBytes).ConfigureAwait(false);
-            stage = "python-reply";
-            var reply = await response.ConfigureAwait(false) ?? throw new IOException("judgement_python_result_missing");
-            stage = "python-exit";
+            if (await Task.WhenAny(result, errors).ConfigureAwait(false) == errors)
+                await errors.ConfigureAwait(false);
+            var observed = await result.ConfigureAwait(false);
             output.CompleteInput();
-            var exit = await job.AwaitRootAsync(root, TimeSpan.FromSeconds(initialization.InvocationTimeoutSeconds), cancellationToken).ConfigureAwait(false);
-            if (exit is null) throw new OperationCanceledException("judgement_python_timeout", cancellationToken);
-            stage = "python-stop";
-            familyStopped = await job.StopAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-            if (!familyStopped) throw new IOException("judgement_python_family_not_stopped");
-            stage = "python-exit";
-            if (exit != 0) throw new IOException("judgement_python_exit_failed");
-            if (await JudgementWorkerFraming.ReadAsync(output.StandardOutput, cancellationToken, 2097152).ConfigureAwait(false) is not null)
+            var exitCode = await job.AwaitRootAsync(root, TimeSpan.FromSeconds(settings.TimeoutSeconds), token).ConfigureAwait(false);
+            if (exitCode is null) throw new TimeoutException("judgement_python_timeout");
+            if (exitCode != 0) throw new IOException("judgement_python_exit_failed");
+            await StopFamilyAsync().ConfigureAwait(false);
+            stopped = true;
+            await errors.ConfigureAwait(false);
+            if (await ProcessFrames.ReadAsync(output.StandardOutput, token, MaximumResultBytes).ConfigureAwait(false) is not null)
                 throw new IOException("judgement_python_extra_result");
-            stage = "python-drain"; await errors.ConfigureAwait(false);
-            stage = "python-decode";
-            var decoded = JudgementWorkerProtocol.ReadPythonResponse(reply); console.Import(decoded.Console);
-            if (decoded.FaultCode is not null) { scriptFailure = decoded.FailureType; throw new IOException(decoded.FaultCode); }
-            return decoded.Result!;
-        }
-        catch (Exception error)
-        {
-            primary = error;
-            throw;
+            return observed;
         }
         finally
         {
-            Exception? cleanupFailure = null;
-            var cleanup = new List<(string Stage, Exception Error)>();
             try
             {
-                if (!familyStopped && !await job.StopAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false))
-                    throw new IOException("judgement_python_family_not_stopped");
+                if (!stopped) await StopFamilyAsync().ConfigureAwait(false);
             }
-            catch (Exception error) { cleanupFailure = error; cleanup.Add(("python-stop", error)); }
-            try { output?.Dispose(); }
-            catch (Exception error) { cleanupFailure ??= error; cleanup.Add(("python-release", error)); }
-            await ObserveAsync(response).ConfigureAwait(false);
-            // The read can finish while the invocation is stopping, before it reaches typed decoding.
-            if (response is { IsCompletedSuccessfully: true }) response.Result?.Dispose();
-            await ObserveAsync(errors).ConfigureAwait(false);
-            try { job.Dispose(); }
-            catch (Exception error) { cleanupFailure ??= error; cleanup.Add(("python-release", error)); }
-
-            var bytes = Interlocked.Read(ref stderrBytes);
-            if (scriptFailure is not null) diagnostics.AddPythonFault(scriptFailure, bytes);
-            else if (primary is not null && (primary is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
-                diagnostics.Add(stage, "failed", primary, bytes);
-            foreach (var (cleanupStage, error) in cleanup) diagnostics.Add(cleanupStage, "cleanup", error, bytes);
-            if (primary is null && cleanupFailure is not null) ExceptionDispatchInfo.Capture(cleanupFailure).Throw();
-
-            async Task ObserveAsync(Task? task)
+            finally
             {
-                if (task is null) return;
-                try { await task.ConfigureAwait(false); }
-                catch (Exception error) when (ReferenceEquals(error, primary) || error is OperationCanceledException && cancellationToken.IsCancellationRequested) { }
-                catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
-                { cleanup.Add(("python-drain", error)); }
-                catch (Exception error) { cleanupFailure ??= error; cleanup.Add(("python-drain", error)); }
+                await pipeCancellation.CancelAsync().ConfigureAwait(false);
+                await ObservePipeAsync(result).ConfigureAwait(false);
+                await ObservePipeAsync(errors).ConfigureAwait(false);
             }
         }
-    }
 
-    private static async Task<JudgementWorkerProtocol.DispatchFrame?> ReadReplyAsync(OwnedProcessOutput output, JudgementProbeBridge probes, CancellationToken cancellation)
-    {
-        while (true)
+        async Task StopFamilyAsync()
         {
-            var bytes = await JudgementWorkerFraming.ReadAsync(output.StandardOutput, cancellation, 2097152).ConfigureAwait(false);
-            if (bytes is null) return null;
-            JudgementWorkerProtocol.DispatchFrame? frame = new(bytes);
-            try
-            {
-                if (frame.Format != JudgementProbeProtocol.RequestFormat)
-                {
-                    var response = frame;
-                    frame = null;
-                    return response;
-                }
-                var request = frame.Decode<JudgementProbeRequest>();
-                var reply = await probes.ForwardAsync(request).ConfigureAwait(false);
-                await JudgementWorkerFraming.WriteAsync(output.StandardInput, JudgementWorkerProtocol.Encode(reply), cancellation,
-                    JudgementProbeProtocol.MaximumFrameBytes).ConfigureAwait(false);
-            }
-            finally { frame?.Dispose(); }
+            if (!await job.StopAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+                throw new IOException("judgement_python_family_not_stopped");
         }
     }
 
-    private static async Task DrainErrorsAsync(Stream input, Action<int> onBytes, CancellationToken cancellationToken)
+    private static async Task<BusinessJudgementResult> ExchangeAsync(OwnedProcessOutput output, string script,
+        JsonElement input, JudgementProbes probes, CancellationToken cancellation)
+    {
+        var request = JudgementJson.Encode(new { script, input }, JudgementJson.MaximumInputBytes);
+        await ProcessFrames.WriteAsync(output.StandardInput, request, cancellation, JudgementJson.MaximumInputBytes).ConfigureAwait(false);
+        while (await ProcessFrames.ReadAsync(output.StandardOutput, cancellation, MaximumResultBytes).ConfigureAwait(false) is { } payload)
+        {
+            using var frame = StrictJson.Parse(payload);
+            var value = frame.RootElement;
+            if (value.ValueKind != JsonValueKind.Object) throw new JsonException("judgement_python_reply_invalid");
+            if (value.TryGetProperty("method", out _))
+            {
+                if (payload.Length > JudgementProbes.MaximumRequestBytes)
+                    throw new JsonException("judgement_probe_options_invalid");
+                var probe = JudgementJson.Decode<JudgementProbeRequest>(value);
+                var reply = await probes.ObserveAsync(probe).ConfigureAwait(false);
+                await ProcessFrames.WriteAsync(output.StandardInput, probes.EncodeReply(reply), cancellation, JudgementProbes.MaximumReplyBytes).ConfigureAwait(false);
+            }
+            else
+            {
+                if (value.EnumerateObject().Count() != 1 || !value.TryGetProperty("result", out var result))
+                    throw new IOException("judgement_worker_execution_failed");
+                return JudgementJson.ReadResult(result);
+            }
+        }
+        throw new IOException("judgement_python_result_missing");
+    }
+
+    private static async Task DrainErrorsAsync(Stream input, CancellationToken cancellation)
     {
         var buffer = new byte[4096];
-        long total = 0;
+        var total = 0;
         int count;
-        while ((count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
+        while ((count = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
         {
-            onBytes(count); total += count;
+            total += count;
             if (total > 20 * 1024 * 1024) throw new IOException("judgement_python_error_output_exceeded");
         }
     }
 
+    private static async Task ObservePipeAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or JsonException or OperationCanceledException or ObjectDisposedException) { }
+    }
 }

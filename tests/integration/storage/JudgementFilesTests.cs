@@ -12,25 +12,6 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class JudgementFilesTests
 {
-    [Fact(DisplayName = "A Judgement Write Failure After Real Truncation Is Recorded As An Unconfirmed Effect")]
-    public async Task DiagnosesFailureAfterTruncation()
-    {
-        await using var fixture = new JudgementWorkerFixture("javascript", "globalThis.nexusJudge = () => ({outcome:'succeeded',reason:''});");
-        await fixture.StartAsync();
-        using var input = JsonDocument.Parse(Input(fixture, [], "", []));
-        var diagnostics = new JudgementDiagnostics();
-        var access = new JudgementFileAccess(fixture.Initialization, input.RootElement, diagnostics, CancellationToken.None);
-        var path = Path.Combine(fixture.DirectoryPath, "target.txt");
-        File.WriteAllText(path, "original target bytes");
-        Assert.False(access.WriteText("target.txt", "replacement", () => throw new IOException("private-test-path")));
-        Assert.Empty(File.ReadAllBytes(path));
-        var failure = Assert.Single(diagnostics.Failures!);
-        Assert.Equal("write", failure.Stage);
-        Assert.Equal("partial-or-unknown", failure.Effect);
-        Assert.Equal("IOException", failure.Type);
-        Assert.DoesNotContain("private-test-path", JsonSerializer.Serialize(failure));
-    }
-
     [Fact(DisplayName = "An Opened Directory Capability Rejects A Real Junction Introduced Before Its Next Relative Open")]
     public void RejectsIntroducedJunctions()
     {
@@ -46,7 +27,7 @@ public sealed class JudgementFilesTests
     [Fact(DisplayName = "Actual Javascript File Functions Read Declared Scopes Write Script Files And Keep Configuration Bytes Read Only")]
     public async Task ScopesJavascriptFiles()
     {
-        await using var fixture = new JudgementWorkerFixture("javascript", """
+        var fixture = new JudgementFixture( """
 function nexusJudge(input) {
   const files = nexus.files.list();
   const checks = {
@@ -75,9 +56,8 @@ function nexusJudge(input) {
         var outside = directory + "-outside.txt"; File.WriteAllText(outside, "keep outside");
         var input = Input(fixture, [configuration, externalConfiguration, sharedConfiguration], outside,
             [new { root = "script", path = "source.txt", absolutePath = Path.Combine(directory, "source.txt") }]);
-        await fixture.StartAsync(); var exchange = await fixture.InvokeAsync(1, true, input);
-        await fixture.AssertExitedAsync();
-        var result = Assert.IsType<BusinessJudgementResult>(exchange.Response.Result);
+        var judgement = await fixture.EvaluateAsync(input);
+        var result = Assert.IsType<BusinessJudgementResult>(judgement.Result);
         Assert.True(result.Outcome == BusinessOutcome.Succeeded, result.Reason);
         Assert.Equal("saved 雪", File.ReadAllText(Path.Combine(directory, "nested/result.txt")));
         Assert.Equal("allowed sibling", File.ReadAllText(Path.Combine(shared, "result.txt")));
@@ -94,7 +74,7 @@ function nexusJudge(input) {
     [InlineData("dangling-junction")]
     public async Task RejectsPhysicalAliases(string kind)
     {
-        await using var fixture = new JudgementWorkerFixture("javascript", """
+        var fixture = new JudgementFixture( """
 function nexusJudge(input) {
   const denied = nexus.files.readText(input.relative) === null && !nexus.files.writeText(input.relative, 'must not write');
   return {outcome:denied ? 'succeeded' : 'failed',reason:'physical alias rejected'};
@@ -109,9 +89,8 @@ function nexusJudge(input) {
             ControlledJunction.Create(Path.Combine(fixture.DirectoryPath, "linked"), outsideDirectory);
             if (kind == "dangling-junction") { File.Delete(outside); Directory.Delete(outsideDirectory); }
         }
-        await fixture.StartAsync(); var exchange = await fixture.InvokeAsync(1, true, Input(fixture, [], outside, [], relative));
-        await fixture.AssertExitedAsync();
-        Assert.Equal(BusinessOutcome.Succeeded, Assert.IsType<BusinessJudgementResult>(exchange.Response.Result).Outcome);
+        var judgement = await fixture.EvaluateAsync(Input(fixture, [], outside, [], relative));
+        Assert.Equal(BusinessOutcome.Succeeded, Assert.IsType<BusinessJudgementResult>(judgement.Result).Outcome);
         if (kind == "dangling-junction") Assert.False(Directory.Exists(outsideDirectory));
         else Assert.Equal("keep original bytes", File.ReadAllText(outside));
     }
@@ -119,7 +98,7 @@ function nexusJudge(input) {
     [Fact(DisplayName = "Actual Javascript File Functions Bound Reads And Reject Oversized Writes Before Changing Existing Bytes")]
     public async Task BoundsFileWrites()
     {
-        await using var fixture = new JudgementWorkerFixture("javascript", """
+        var fixture = new JudgementFixture( """
 function nexusJudge(input) {
   const boundary = nexus.files.readText('boundary.txt');
   const oversized = '雪'.repeat(Math.floor(2097152 / 3) + 1);
@@ -133,16 +112,36 @@ function nexusJudge(input) {
         File.WriteAllBytes(boundary, Enumerable.Repeat((byte)'x', JudgementFileAccess.MaximumFileBytes).ToArray());
         File.WriteAllBytes(Path.Combine(directory, "oversized.txt"), new byte[JudgementFileAccess.MaximumFileBytes + 1]);
         File.WriteAllBytes(Path.Combine(directory, "invalid.txt"), [0xff, 0xff]);
-        await fixture.StartAsync(); var exchange = await fixture.InvokeAsync(1, true, Input(fixture, [], "", []));
-        await fixture.AssertExitedAsync();
-        Assert.Equal(BusinessOutcome.Succeeded, Assert.IsType<BusinessJudgementResult>(exchange.Response.Result).Outcome);
+        var judgement = await fixture.EvaluateAsync(Input(fixture, [], "", []));
+        Assert.Equal(BusinessOutcome.Succeeded, Assert.IsType<BusinessJudgementResult>(judgement.Result).Outcome);
         Assert.Equal(new string('x', JudgementFileAccess.MaximumFileBytes), File.ReadAllText(boundary));
         Assert.False(Path.Exists(Path.Combine(directory, "never-created")));
     }
 
-    private static string Input(JudgementWorkerFixture fixture, string[] configurations, string outside, object[] files, string relative = "") =>
+    private static string Input(JudgementFixture fixture, string[] configurations, string outside, object[] files, string relative = "") =>
         JsonSerializer.Serialize(new { format = "nexus.execution.judgement-input", scriptDir = fixture.DirectoryPath,
             configurations = configurations.Select(target => new { targetPath = target }).ToArray(), files, outside, relative });
+
+    private sealed class JudgementFixture
+    {
+        private readonly JudgementRunner _runner;
+        internal string DirectoryPath { get; }
+
+        internal JudgementFixture(string source, int timeoutSeconds = 3)
+        {
+            DirectoryPath = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "judgement-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(DirectoryPath);
+            var settings = new JudgementSettings(Guid.NewGuid(), Guid.NewGuid(), source, null,
+                DirectoryPath, PhysicalObjectIdentity.Read(DirectoryPath), timeoutSeconds, 1);
+            _runner = new(settings, (request, token) => JudgementNativeProbes.ObserveAsync(request, token, null));
+        }
+
+        internal async Task<JudgementResult> EvaluateAsync(string input)
+        {
+            using var document = JsonDocument.Parse(input);
+            return await _runner.EvaluateAsync(1, true, document.RootElement, CancellationToken.None);
+        }
+    }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
