@@ -28,7 +28,6 @@ internal sealed class StepEvidenceCollector : IDisposable
     private readonly AttemptBusinessJudgement _judgement;
     private readonly StepJudgementWorker? _worker;
     private readonly ProviderControlSession? _provider;
-    private BlobReference? _providerControl;
     private readonly Func<RawOutputReference, ValueTask<BlobReference?>>? _observeAdapter;
     private BlobReference? _adapterObservation;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -107,12 +106,13 @@ internal sealed class StepEvidenceCollector : IDisposable
         _observeStall = true;
         _output = new(redirectInput: provider is not null);
         var log = RunFileLocation.ArtifactStem(instance, database, contracts, binding, context.Total) + "_main.log";
-        _raw = new(instance, log, binding, context.Job.FileLogBaseline, decodeLines: true,
+        var logs = ExecutionLogSelectors.Read(instance, contracts, context.Total, binding.StepId);
+        _raw = new(instance, log, binding, logs.Count > 0, decodeLines: true,
             maximumRecordedBytes: bindingAllowance is null ? BindingOutputBudget.Remaining(instance, database, contracts, binding) : RawOutputCodec.MaximumRecordedBytes,
-            bindingAllowance: bindingAllowance, live: lease.LiveLogs.Register(instance, database, contracts, binding, "process"),
+            bindingAllowance: bindingAllowance, live: lease.LiveLogs.Register(binding, "process"),
             observeLine: line => _judgement.ObserveLine(_judgement.InputIdentity, line), captureJudgementLog: worker is not null);
         _activity = new(_raw); _capture = new(_output, _activity, 128, 4096);
-        try { if (context.Job.FileLogBaseline is not null) _files = new(instance, database, contracts, binding, _raw, _activity); }
+        try { if (logs.Count > 0) _files = new(logs, _raw, _activity); }
         catch
         {
             _output.CloseUnstartedEnds(); _raw.CompleteFiles("execution_log_capture_unavailable");
@@ -191,7 +191,7 @@ internal sealed class StepEvidenceCollector : IDisposable
     {
         try
         {
-            if (_provider is not null) _providerControl = await _provider.FinishAsync(stopped, timeout).ConfigureAwait(false);
+            if (_provider is not null) await _provider.FinishAsync(stopped, timeout).ConfigureAwait(false);
             _ = await DrainOutputAsync(timeout).ConfigureAwait(false);
             if (_files is not null)
             {
@@ -229,7 +229,7 @@ internal sealed class StepEvidenceCollector : IDisposable
             if (_observeAdapter is not null) _adapterObservation ??= await _observeAdapter(raw).ConfigureAwait(false);
             _worker?.Publish();
             var evidence = UseNative(stopped, (root, code) => _factory.CreateLive(_binding, raw, true, root, code, _observation, _stopProof,
-                providerControl: _providerControl, taskAdapter: _adapterObservation, workspaceOutput: _provider?.WorkspaceOutput));
+                taskAdapter: _adapterObservation, workspaceOutput: _provider?.WorkspaceOutput));
             var authority = _writer is not null ? StepEvidenceAuthority.Live(_factory, _binding, evidence, _writer, stopped) :
                 StepEvidenceAuthority.Live(_factory, _binding, evidence, _controller!, stopped);
             return new(authority);
@@ -271,7 +271,7 @@ internal sealed class StepEvidenceCollector : IDisposable
     private void Observe(RawOutputReference raw)
     {
         var evidence = UseNative(null, (root, code) => code is null && (_worker is not null || _judgement.Decision is null) ? null :
-            _factory.CreateLive(_binding, raw, false, root, code, _observation, null, null, null, null));
+            _factory.CreateLive(_binding, raw, false, root, code, _observation, null, null, null));
         if (evidence is null) return;
         if (evidence.Engine is EngineOutcome.Running or EngineOutcome.Unknown && evidence.Business == BusinessOutcome.Unverified ||
             _latest is not null && _latest.Engine == evidence.Engine && _latest.Business == evidence.Business) return;

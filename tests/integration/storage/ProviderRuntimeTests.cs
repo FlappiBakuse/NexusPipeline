@@ -29,9 +29,8 @@ public sealed class ProviderRuntimeTests
         Assert.Equal(nativeExit, native.ExitCode);
         Assert.Equal(nativeExit == 0 ? EngineOutcome.Succeeded : EngineOutcome.Failed, native.Engine);
         var terminal = Assert.Single(ProviderTerminalCodec.Read(state.Latest.Root, state.Total));
-        var replay = new ProviderControlReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(item.Binding, terminal.Artifact);
-        Assert.Equal(terminal.Decision, replay.Terminal); Assert.Equal(native.Root, replay.Archive.Peer);
-        Assert.Equal(native.ProviderControl, terminal.Artifact); Assert.True(replay.EventCount >= 2);
+        Assert.Equal(item.Binding, terminal.Binding);
+        Assert.True(terminal.Decision.Sequence >= 2);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadForExecutionEvidence(item.Binding.ParentJournalId, item.Binding.WriterId, item.Binding.JobName, item.Binding.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted); Assert.Contains(native.Root!, closure.Family);
@@ -53,7 +52,7 @@ public sealed class ProviderRuntimeTests
         Assert.Empty(ProviderTerminalCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
         var item = Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
         var native = StepEvidenceCodec.Read(new(fixture.Source.Instance, new()), item.Binding, item.Latest.Artifact);
-        Assert.Equal(0, native.ExitCode); Assert.Equal(EngineOutcome.Succeeded, native.Engine); Assert.NotNull(native.ProviderControl);
+        Assert.Equal(0, native.ExitCode); Assert.Equal(EngineOutcome.Succeeded, native.Engine);
     }
 
     [Fact(DisplayName = "Accepted Cancellation Stops The Actual Provider Without Inventing A Terminal Or Business Fact")]
@@ -93,26 +92,6 @@ public sealed class ProviderRuntimeTests
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
     }
 
-    [Fact(DisplayName = "Saved Provider Transcript Replays After Its Activation And Deployed Images Are Gone")]
-    public async Task ReplaysSavedTranscript()
-    {
-        await using var fixture = await ProviderRuntimeFixture.CreateAsync("terminal-success");
-        _ = await fixture.RunAsync();
-        var state = fixture.State; var terminal = Assert.Single(ProviderTerminalCodec.Read(state.Latest.Root, state.Total));
-        var reader = new ProviderControlReader(fixture.Source.Instance, fixture.Source.Database, new());
-        var original = reader.Read(terminal.Binding, terminal.Artifact); var refs = reader.ReadReferences(terminal.Binding, terminal.Artifact);
-        await fixture.Scope.DisposeAsync(); File.Delete(fixture.Package.Worker); File.Delete(fixture.Source.OtherImage);
-        Assert.Equal(original.Terminal, reader.Read(terminal.Binding, terminal.Artifact).Terminal);
-        Assert.Contains(terminal.Artifact, refs);
-        Assert.Contains(original.Archive.Bootstrap, refs);
-        Assert.All(refs, reference => { using var held = new RuntimePayloadStore(fixture.Source.Instance, new()).OpenVerified(reference); });
-        var parent = new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == fixture.Accepted.JournalId);
-        var content = refs.Where(reference => reference.RelativePath.StartsWith("blobs/content/", StringComparison.Ordinal)).ToArray();
-        Assert.NotEmpty(content);
-        var retained = new PlanReferenceClosure(fixture.Source.Instance, new(),
-            new(fixture.Source.Instance, new()), fixture.Source.Database).Read(parent, fixture.Accepted.Plan, null);
-        Assert.All(content, reference => Assert.Contains(reference, retained));
-    }
     [Theory(DisplayName = "Real Control Frames With Another Identity Sequence Or Length Cannot Publish A Provider Terminal")]
     [InlineData("wrong-attempt")]
     [InlineData("wrong-nonce")]
@@ -126,9 +105,7 @@ public sealed class ProviderRuntimeTests
         Assert.Empty(ProviderTerminalCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
         var result = Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
         var native = StepEvidenceCodec.Read(new(fixture.Source.Instance, new()), result.Binding, result.Latest.Artifact);
-        Assert.Equal(0, native.ExitCode); Assert.Equal(EngineOutcome.Succeeded, native.Engine); Assert.NotNull(native.ProviderControl);
-        var saved = new ProviderControlReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(result.Binding, native.ProviderControl!);
-        Assert.Null(saved.Terminal); Assert.NotNull(saved.Archive.FaultCode);
+        Assert.Equal(0, native.ExitCode); Assert.Equal(EngineOutcome.Succeeded, native.Engine);
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
     }
 

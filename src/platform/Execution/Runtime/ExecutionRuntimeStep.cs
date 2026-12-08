@@ -23,13 +23,14 @@ internal sealed class ExecutionRuntimeStep : IDisposable
     private HookOutputCapture? _hook;
     private StepJudgementWorker? _judgementWorker;
     private ProviderControlSession? _providerControl;
-    private ProviderLauncherProcess? _providerLauncher;
+    private ProviderLauncher? _providerLauncher;
     private PcTargetStage? _target;
     private AndroidTargetStage? _android;
     private WindowCaptureSession? _windowCapture;
     private readonly ExecutionLiveMedia? _liveMediaOwner;
     private readonly TaskAdapterService? _adapters;
     private StepLiveMedia? _liveMedia;
+    private StepEvidenceBinding? _primary;
     private bool _windowCaptureAttempted;
     private CancellationToken _captureCancellation;
     private readonly BindingRawAllowance _rawAllowance;
@@ -37,7 +38,6 @@ internal sealed class ExecutionRuntimeStep : IDisposable
     internal bool IsBindingBudgetExpired => _input.TotalTimeoutSeconds is > 0 && _bindingElapsed() >= TimeSpan.FromSeconds(_input.TotalTimeoutSeconds.Value);
     private readonly PreparedConfigurationRun? _preparedConfiguration;
     private readonly ResourceLeaseManager? _resources;
-    private readonly ITargetPersistenceObserver? _targetObserver;
     private readonly AcceptedExecutionAdmission _accepted;
     private readonly AttemptTerminalStore _terminal;
     private readonly Guid _parentJournalId;
@@ -64,7 +64,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
 
     internal ExecutionRuntimeStep(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         RecoveryIndex index, AcceptedExecutionAdmission accepted, ExecutionPlanStep step, Guid? configurationSessionId,
-        ResourceLeaseManager? resources, ITargetPersistenceObserver? targetObserver, ExecutionLiveMedia? liveMedia,
+        ResourceLeaseManager? resources, ExecutionLiveMedia? liveMedia,
         TaskAdapterService? adapters, PreparedConfigurationRun? preparedConfiguration, BindingRawAllowance? rawAllowance,
         Func<TimeSpan>? bindingElapsed, IConfigurationPersistenceObserver? restorationObserver, AttemptTerminalStore? terminal)
     {
@@ -73,7 +73,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         _bindingElapsed = bindingElapsed ?? (() => TimeSpan.Zero);
         _preparedConfiguration = preparedConfiguration; _rawAllowance = rawAllowance ?? new(BindingOutputBudget.MaximumForStep(step), 0);
         if ((step.Target is not null || step.Provider?.Launcher is not null || step.Hooks?.Any(hook => hook.OnceAfterSuccess || hook.FinalOnly) == true) && resources is null) throw new IOException("execution_target_resource_owner_required");
-        _adapters = adapters; _resources = resources; _targetObserver = targetObserver; _liveMediaOwner = liveMedia;
+        _adapters = adapters; _resources = resources; _liveMediaOwner = liveMedia;
         _accepted = accepted; _index = index; _input = step; _configurationSession = configurationSessionId;
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
         var budget = accepted.Prepared.Total.Plan.ReadWire().Budget;
@@ -126,6 +126,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
             _hook = new(_instance, _database, _contracts, _lease, binding, role, _writer, _controller, _rawAllowance, state);
             return;
         }
+        _primary = binding;
         if (_input.Provider is not null)
             _providerControl = new(_instance, _database, _contracts, _lease, binding,
                 provider ?? throw new IOException("execution_provider_activation_unbound"), _accepted.Prepared.TimeBudget, _writer, _controller, state);
@@ -207,12 +208,12 @@ internal sealed class ExecutionRuntimeStep : IDisposable
             ExecutionStopReason? targetStop;
             if (_input.Target.Kind == "pc")
             {
-                _target = new(_instance, _database, _contracts, _lease, _resources!, _accepted, _input, _targetObserver, () => IsBindingBudgetExpired);
-                targetStop = await _target.RunAsync(hostStopping).ConfigureAwait(false);
+                _target = new(_accepted, _input, () => IsBindingBudgetExpired);
+                targetStop = await _target.RunAsync(readStop, hostStopping).ConfigureAwait(false);
             }
             else if (_input.Target.Kind == "android")
             {
-                _android = new(_instance, _database, _contracts, _lease, _resources!, _accepted, _input, _rawAllowance, _targetObserver, BindingRemaining);
+                _android = new(_accepted, _input, _rawAllowance, BindingRemaining, _database);
                 targetStop = await _android.RunAsync(readStop, hostStopping).ConfigureAwait(false);
             }
             else throw new IOException("execution_target_runtime_unavailable");
@@ -231,17 +232,15 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         if (_input.Provider?.Launcher is not null)
         {
             _controller?.PrepareInstalledForTarget();
-            _providerLauncher ??= new(new ProviderLauncherStore(_instance, _database, _contracts, _lease,
-                _resources!, _accepted, StepId, _targetObserver), _targetObserver);
-            _providerLauncher.Register();
+            _providerLauncher ??= new(_resources!, _accepted, _input);
             if (Stop() is { } beforeLauncher) return beforeLauncher;
             _providerLauncher.Start();
             if (Stop() is { } afterLauncher) return afterLauncher;
         }
         var collector = _collector ?? throw new IOException("execution_capture_not_prepared");
         if (_liveMediaOwner is not null)
-            _liveMedia = new(_liveMediaOwner, _instance, _database, _contracts, _lease, _accepted, _scope!,
-                _writer, _controller, _target, _android, _stopTimeout, _resources ?? throw new IOException("media_resource_owner_required"));
+            _liveMedia = new(_liveMediaOwner, _instance, _lease, _accepted, _scope!,
+                _writer, _controller, _target, _android, _stopTimeout, _primary ?? throw new IOException("execution_capture_primary_missing"));
         _providerControl?.BindDevice(_target, _android, _liveMedia, () => IsBindingBudgetExpired);
         if (_target is not null) _target.StartMain(() => { collector.Start(); });
         else if (_android is not null) _android.StartMain(() => { collector.Start(); });
@@ -348,9 +347,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         if (_liveMedia is not null) await _liveMedia.CloseAsync().ConfigureAwait(false);
         if (_activeCollected)
         {
-            if (_target is not null) await _target.FinishAsync().ConfigureAwait(false);
-            if (_android is not null) await _android.FinishAsync().ConfigureAwait(false);
-            if (_providerLauncher is not null) await _providerLauncher.FinishAsync(_stopTimeout).ConfigureAwait(false);
+            await CloseTargetsAsync().ConfigureAwait(false);
             return;
         }
         if (_scope is null && _writer is null && _controller is null) { _activeCollected = true; return; }
@@ -404,7 +401,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         else
         {
             if (_judgementWorker is not null) await _judgementWorker.StopAsync(_stopTimeout).ConfigureAwait(false);
-            var providerControl = _providerControl is null ? null : await _providerControl.FinishAsync(stopped, _drainTimeout).ConfigureAwait(false);
+            if (_providerControl is not null) await _providerControl.FinishAsync(stopped, _drainTimeout).ConfigureAwait(false);
             if (state.Gate.State == EffectGateState.Entered)
             {
                 var job = state.Jobs.Single(job => job.StepId == StepId && job.Role == _scope.Role);
@@ -413,13 +410,29 @@ internal sealed class ExecutionRuntimeStep : IDisposable
                     _terminal.RecordHookCollected(_parentJournalId, PreparedHookResult.Interrupted(
                         _instance, _database, _contracts, _lease, binding, _scope.Role));
                 else _terminal.RecordCollected(_parentJournalId, new StepEvidenceFactory(_instance, _database, _contracts, _lease)
-                    .CreateInterruptedCollected(binding, providerControl, _providerControl?.WorkspaceOutput));
+                    .CreateInterruptedCollected(binding, _providerControl?.WorkspaceOutput));
             }
         }
         _activeCollected = true;
-        if (_providerLauncher is not null) await _providerLauncher.FinishAsync(_stopTimeout).ConfigureAwait(false);
-        if (_target is not null) await _target.FinishAsync().ConfigureAwait(false);
-            if (_android is not null) await _android.FinishAsync().ConfigureAwait(false);
+        await CloseTargetsAsync().ConfigureAwait(false);
+    }
+
+    private async Task CloseTargetsAsync()
+    {
+        if (_target is null && _android is null && _providerLauncher is null) return;
+        var state = _lease.PublishExecution(() => _scope!.VerifyReadOnly());
+        var outcome = _target?.Outcome ?? _android?.Outcome;
+        if (_target is not null || _android is not null)
+        {
+            var cleanup = TargetResult.Cleanup(state.Total, state.Latest.Root, StepId, outcome);
+            if (_target is not null) await _target.FinishAsync(cleanup).ConfigureAwait(false);
+            if (_android is not null) await _android.FinishAsync(cleanup).ConfigureAwait(false);
+        }
+        if (_providerLauncher is not null)
+            await _providerLauncher.FinishAsync(_stopTimeout,
+                retain: !_providerInterrupted && _scope!.Role == "process" && !state.IsDispatchClosed).ConfigureAwait(false);
+        if (TargetResult.Create(StepId, outcome, _android?.Cleanup, _providerLauncher?.StartFailed == true) is { } result)
+            _lease.PublishExecution(() => TargetResult.Record(_instance, _database, _contracts, _scope!.VerifyReadOnly(), result));
     }
 
     private async Task CaptureBeforeStopAsync(AttemptWriterState state)
@@ -436,22 +449,29 @@ internal sealed class ExecutionRuntimeStep : IDisposable
             var job = state.Jobs.Single(value => value.StepId == StepId && value.Role == "process");
             var binding = StepResultCodec.Binding(state.Latest.Root, job);
             if (new StepEvidenceReader(_instance, _database, _contracts).Context(binding, "process").Root is null) return;
-            if (_target is not null)
+            var id = Guid.NewGuid();
+            var invocation = ExecutionInvocationCodec.OrdinalForJob(state.Latest.Root, StepId, job.JobName);
+            var budget = _accepted.Prepared.TimeBudget;
+            IExecutionCaptureProcess? process = null;
+            try
             {
-                PreparedPcWindow? window = null;
-                try { window = _target.PrepareWindow(); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
-                if (window is not null) _windowCapture = new(_instance, _database, _contracts, _lease, window, runtime, binding,
-                    state.Attempt.ExecutionPlan.Sha256, _writer, _controller, _stopTimeout, _accepted.Prepared.TimeBudget, _targetObserver);
+                if (_target is not null)
+                {
+                    var window = _target.PrepareWindow();
+                    try { process = new WindowCaptureProcess(_instance, id, window, runtime, budget, false, "printWindow", false); }
+                    catch { window.Dispose(); throw; }
+                }
+                else if (_android is { CanRunMain: true })
+                {
+                    var source = _android.PrepareCapture(binding);
+                    process = source.ReadFrozen().Facts.MuMuIndex is null
+                        ? new AndroidCaptureProcess(_instance, id, source, budget, preview: false)
+                        : new MuMuCaptureProcess(_instance, id, source, budget, preview: false);
+                }
             }
-            else if (_android is { CanRunMain: true })
-            {
-                PreparedCaptureContext? android = null;
-                try { android = _android.PrepareCapture(binding); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
-                if (android is not null) _windowCapture = new(_instance, _database, _contracts, _lease, android, binding,
-                    state.Attempt.ExecutionPlan.Sha256, _writer, _controller, _stopTimeout, _accepted.Prepared.TimeBudget, _targetObserver);
-            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+            if (process is not null)
+                _windowCapture = new(_instance, _database, _contracts, _lease, state.Total, binding, invocation, id, process, _stopTimeout);
         }
     }
 

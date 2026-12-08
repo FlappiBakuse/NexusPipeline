@@ -108,7 +108,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
             if (!accept) { Accepted = null!; return; }
             if (mumu)
             {
-                using var discovery = PreparedMuMuDiscovery.Prepare(Source.Instance, new(), Source.Lease, Base.Resources, image, Endpoint);
+                using var discovery = PreparedMuMuDiscovery.Prepare(Source.Instance, Source.Lease, Base.Resources, image, Endpoint, pairedImage);
                 discovery.DiscoverAsync(TimeSpan.FromSeconds(10), default).GetAwaiter().GetResult();
                 Accepted = service.StartWithDiscoveries(Guid.NewGuid(), Subject, Source.Request(new BindingTarget(Source.BindingA)),
                     DateTimeOffset.UtcNow, new Dictionary<Guid, PreparedMuMuDiscovery> { [Source.ScriptId] = discovery });
@@ -159,11 +159,16 @@ internal sealed class AndroidRuntimeFixture : IDisposable
         node["reportedPort"] = port; File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(node));
     }
 
-    internal AndroidCollectedDocument Collected()
+    internal string[][] Commands()
     {
-        var state = State;
-        var intent = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        return new AndroidControlEvidence(Source.Instance, Source.Database, new(), null).Read<AndroidCollectedDocument>(intent.Artifact);
+        var directory = Path.Combine(Directory, "observed");
+        if (!System.IO.Directory.Exists(directory)) return [];
+        return System.IO.Directory.EnumerateFiles(directory, "*.json").OrderBy(File.GetCreationTimeUtc).Select(path =>
+        {
+            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            Assert.Equal(Nonce, document.RootElement.GetProperty("nonce").GetString());
+            return document.RootElement.GetProperty("arguments").EnumerateArray().Select(value => value.GetString()!).ToArray();
+        }).ToArray();
     }
 
     internal void VerifyOriginal()

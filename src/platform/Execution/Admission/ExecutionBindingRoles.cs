@@ -63,44 +63,9 @@ internal static class ExecutionBindingRoles
             main = ProviderFactsPolicy.Compose(main, terminal?.Decision, item.Result?.Latest.Engine != EngineOutcome.NotStarted &&
                 item.Result is not null);
         }
-        if (total.Steps.Single(step => step.StepId == item.StepId).Target?.Kind == "pc")
-        {
-            var stages = PcStageCodec.Read(journal, total, totalPlanSha256 ?? throw new IOException("execution_target_total_reference_required"));
-            var target = stages.SingleOrDefault(stage => stage.Binding.StepId == item.StepId);
-            if (target is not null) main = TargetFactsPolicy.Compose(main, new(target.Outcome, target.ReasonCode), null, null).Combined;
-            else if (TargetJobCodec.Read(journal, total, totalPlanSha256!).Any(job => job.Binding.StepId == item.StepId))
-                main = TargetFactsPolicy.Compose(main, new(TargetExecutionOutcome.UnverifiedDispatch,
-                    "execution_target_dispatch_unverified"), null, null).Combined;
-        }
-        if (total.Steps.Single(step => step.StepId == item.StepId).Target?.Kind == "android")
-        {
-            var digest = totalPlanSha256 ?? throw new IOException("execution_target_total_reference_required");
-            var startup = AndroidStartupCodec.Read(journal, total, digest).SingleOrDefault(stage => stage.Binding.StepId == item.StepId);
-            var collected = AndroidCollectedCodec.Read(journal, total, digest).SingleOrDefault(stage => stage.Binding.StepId == item.StepId);
-            if (startup is not null) main = TargetFactsPolicy.Compose(main, new(startup.Outcome, startup.ReasonCode),
-                collected?.Commands ?? startup.Commands, collected?.Cleanup).Combined;
-            else if (AndroidControlCodec.Read(journal, total, digest).Any(command => command.Binding.StepId == item.StepId))
-                main = TargetFactsPolicy.Compose(main, new(TargetExecutionOutcome.UnverifiedDispatch,
-                    "execution_target_dispatch_unverified"), null, null).Combined;
-        }
-        if (providerStep.Provider?.Launcher is not null)
-        {
-            var launcher = ProviderLauncherCodec.ReadAll(journal, total,
-                totalPlanSha256 ?? throw new IOException("execution_provider_launcher_total_required")).LastOrDefault(value => value.Binding.StepId == item.StepId);
-            if (launcher is not null)
-            {
-                var engine = launcher.Stage is "retained" or "recoveredRetained" ? EngineOutcome.Succeeded : launcher.Stage is "stopped" or "recoveredStopped"
-                    ? launcher.LaunchEngine!.Value : EngineOutcome.Unknown;
-                var reason = engine switch
-                {
-                    EngineOutcome.Succeeded => "execution_provider_launcher_started",
-                    EngineOutcome.Failed => "execution_provider_launcher_start_failed",
-                    EngineOutcome.NotStarted => "execution_provider_launcher_not_started",
-                    _ => "execution_provider_launcher_dispatch_unverified"
-                };
-                main = ProviderFactsPolicy.ComposeLauncher(main, engine, reason);
-            }
-        }
+        if (TargetResult.Read(journal, item.StepId) is { } target &&
+            AttemptFactsPolicy.AggregateEngine([main.Engine, target.Engine]) != main.Engine)
+            main = main with { Engine = target.Engine, ReasonCode = target.Reason };
         var hooks = HookResultCodec.Read(journal, total).Where(hook => hook.StepId == item.StepId).Select(hook =>
             new HookEngineFact(hook.Role == "preHook" ? ExecutionHookRole.Pre : ExecutionHookRole.Post, hook.Engine, hook.ReasonCode)).ToImmutableArray();
         hooks = hooks.AddRange(RetryHookCodec.Read(journal, total).Where(hook => hook.StepId == item.StepId && hook.Role == "preHook")

@@ -285,7 +285,7 @@ internal sealed partial class DebugSimulationData
         Line(ended, "INFO", FormattableString.Invariant($"脚本进程结束：耗时 {duration / 1000.0:F1}s · exitCode={exitCode}"));
         var bytes = log.Position;
         RunLogFile.Append(meta, new(bytes, "end", bytes, null, null, null, null, null, null, null));
-        var raw = new RawOutputReference(relative, segment, 0, bytes, 0, meta.Position, bytes, bytes, 1, bytes, 2, true, true, null, null);
+        var raw = new RawOutputReference(relative, segment, 0, bytes, 0, meta.Position, bytes, bytes, 1, bytes, 2, true, true, null, false);
         return new(new(run.Id, facts.AttemptId, StepId, RunLogRole.Main), 1, binding, raw);
 
         void Source(ProcessOutputSource source) =>

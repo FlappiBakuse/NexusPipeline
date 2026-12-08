@@ -84,7 +84,7 @@ internal sealed class BindingTimeoutStore(RuntimeInstance instance, NexusStateDa
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document);
         _ = BindingTimeoutCodec.Read(JournalDocument.Read(bytes, contracts).Root, state.Total);
         new OperationStateStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, bytes, null, false);
-        ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId), false, null, null, null);
+        ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId), false, null, null);
     });
 }
 

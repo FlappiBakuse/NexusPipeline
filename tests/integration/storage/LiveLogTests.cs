@@ -22,8 +22,8 @@ public sealed class LiveLogTests
         var source = fixture.Base.Source;
         var state = fixture.Scope.VerifyReadOnly();
         var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
-        using var live = source.Lease.LiveLogs.Register(source.Instance, source.Database, new(), binding, "process");
-        using var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding, live: live, baseline: null, decodeLines: false, maximumRecordedBytes: 67108864L, bindingAllowance: null, observeLine: null, captureJudgementLog: false);
+        using var live = source.Lease.LiveLogs.Register(binding, "process");
+        using var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding, live: live, readsFiles: false, decodeLines: false, maximumRecordedBytes: 67108864L, bindingAllowance: null, observeLine: null, captureJudgementLog: false);
         var capture = new ProcessOutputCapture(fixture.Output, raw, 128, 4096);
         var lines = Drain(capture);
         var reader = new LiveLogReader(source.Instance, source.Lease);
@@ -91,6 +91,7 @@ public sealed class LiveLogTests
         var receipt = Assert.IsType<AttemptReceipt>(await running.WaitAsync(TimeSpan.FromSeconds(30)));
         await subscription.Events.Completion.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Throws<IOException>(() => reader.ReadTail(key, 65536));
+        new LogCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
         var historical = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new()).ReadTail(key, 65536);
         Assert.True(historical.Description.IsComplete); Assert.Equal(receipt.Facts.AttemptId, historical.Description.Key.AttemptId);
     }

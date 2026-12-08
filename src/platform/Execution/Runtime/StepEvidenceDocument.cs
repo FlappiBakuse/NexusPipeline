@@ -15,8 +15,6 @@ internal sealed record StepEvidenceDocument(string Format, int Version, StepEvid
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StepStopObservation? Stop { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public BlobReference? ProviderControl { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BlobReference? TaskAdapter { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool DailyAdapterTerminal { get; init; }
@@ -72,13 +70,13 @@ internal static class StepEvidenceCodec
             value.Generation != 0 && value.Stage != "collected") throw Invalid();
         if (value.TaskAdapter is not null && (value.Stage != "collected" || value.RawOutput is null)) throw Invalid();
         if (value.DailyAdapterTerminal && (value.TaskAdapter is null || value.Root is null || value.Stop is not null)) throw Invalid();
-        if (value.WorkspaceOutput is not null && (value.Stage != "collected" || value.ProviderControl is null || value.Root is null)) throw Invalid();
+        if (value.WorkspaceOutput is not null && (value.Stage != "collected" || value.Root is null)) throw Invalid();
         if (value.Stop is { } stop && (value.Stage != "collected" || value.Root is null ||
             stop.ElapsedMilliseconds < 0 || stop.LastOutputElapsedMilliseconds < 0 || stop.LastOutputElapsedMilliseconds > stop.ElapsedMilliseconds ||
             stop.ObservedBytes < 0 || stop.BusinessAcceptedElapsedMilliseconds < 0 || stop.BusinessAcceptedElapsedMilliseconds > stop.ElapsedMilliseconds ||
             stop.ReasonCode is not ("execution_business_failed" or "execution_success_grace_expired" or "execution_step_stall_timeout" or "execution_step_total_timeout")))
             throw Invalid();
-        foreach (var reference in new[] { value.PreviousObservation, value.Closure, value.ProviderControl, value.TaskAdapter,
+        foreach (var reference in new[] { value.PreviousObservation, value.Closure, value.TaskAdapter,
             value.WorkspaceOutput }.OfType<BlobReference>()) Plan(reference);
     }
 

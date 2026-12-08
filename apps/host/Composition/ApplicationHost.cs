@@ -107,9 +107,6 @@ internal static class ApplicationHost
             using (StartupProfile.Begin("storage.payload_reclamation", null))
                 NexusPipeline.Platform.Storage.Sqlite.RuntimePayloadReclamation.AfterRecovery(instance, runtime.Database, instanceLease);
         var providers = new ExecutionProviderRegistry();
-        if (!simulation)
-            using (StartupProfile.Begin("providers.restore", null))
-                providers.RestoreSavedReferences(instance, runtime.Database, contracts, instanceLease, resources);
         var secretService = new SecretFieldService(instance, runtime.Database, instanceLease, resources, runtime.Recovery, contracts);
         var secrets = new SecretsControl(secretService, instance.InstanceId);
         var settingsService = HostStartupSettings.Create(instance, runtime.Database, instanceLease, resources, runtime.Recovery,

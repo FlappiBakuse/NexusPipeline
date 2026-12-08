@@ -15,7 +15,6 @@
     "NexusPipeline.StorageTests.HookInterpreterTests",
     "NexusPipeline.StorageTests.LiveMediaTests",
     "NexusPipeline.StorageTests.PathSyntaxTests",
-    "NexusPipeline.StorageTests.PcRecoveryTests",
     "NexusPipeline.StorageTests.PcStageTests",
     "NexusPipeline.StorageTests.QueueOccurrenceTests",
     "NexusPipeline.StorageTests.RetryConfigurationTests",

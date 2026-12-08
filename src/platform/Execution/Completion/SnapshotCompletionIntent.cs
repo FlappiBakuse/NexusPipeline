@@ -32,12 +32,8 @@ internal static class SnapshotIntentCodec
             if (WriterIntentCodec.IsParticipant(participant) || DispatchIntentCodec.IsParticipant(participant) ||
                 StepResultCodec.IsParticipant(participant) || StepResultCodec.IsUndispatchedParticipant(participant) ||
                 AttemptResultCodec.IsParticipant(participant) || HookResultCodec.IsParticipant(participant) ||
-                RetryHookCodec.IsParticipant(participant) || BindingSuppressionCodec.IsParticipant(participant) || TargetJobCodec.IsParticipant(participant) ||
-                PcStageCodec.IsParticipant(participant) || AndroidControlCodec.IsParticipant(participant) ||
-                AndroidStartupCodec.IsParticipant(participant) || AndroidCollectedCodec.IsParticipant(participant) ||
-                AndroidRetentionCodec.IsParticipant(participant) ||
-                ProviderTerminalCodec.IsParticipant(participant) || ProviderLauncherCodec.IsParticipant(participant) ||
-                ExecutionCaptureCodec.IsParticipant(participant) || PreviewDomainCodec.IsParticipant(participant) ||
+                RetryHookCodec.IsParticipant(participant) || BindingSuppressionCodec.IsParticipant(participant) || TargetResult.Matches(participant) ||
+                ProviderTerminalCodec.IsParticipant(participant) ||
                 BindingSkipCodec.IsParticipant(participant) || ExecutionInvocationCodec.IsParticipant(participant) ||
                 BindingTimeoutCodec.IsParticipant(participant)) continue;
             var identity = participant.GetProperty("identity");

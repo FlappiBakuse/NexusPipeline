@@ -45,12 +45,12 @@ internal static class MuMuCaptureProtocol
     internal static void Require(MuMuCaptureRequest value)
     {
         if (value.Format != RequestFormat || value.Version != 1 || value.Binding?.Primary is null ||
-            value.Binding.CaptureId == Guid.Empty || !ExecutionCaptureCodec.JobName(value.Binding.HelperJobName) ||
+            value.Binding.CaptureId == Guid.Empty || !CaptureJobName.IsValid(value.Binding.HelperJobName) ||
             value.TimeoutMilliseconds is < 1 or > ExecutionCaptureInputs.TimeoutMilliseconds ||
             value.StopTimeoutMilliseconds is < 1 or > 60000 || value.Index is < 0 or > int.MaxValue ||
             value.Endpoint != ExecutionAndroidCommands.Endpoint(value.Endpoint) ||
             !new Uri("http://" + value.Endpoint).IsLoopback || value.Manager is null || value.ScreenshotTool is null) throw Invalid();
-        TargetJobEvidence.RequireIdentity(value.Broker);
+        CaptureJobName.RequireIdentity(value.Broker);
         ExecutionLaunchInputs.RequireImage(value.Manager); ExecutionLaunchInputs.RequireImage(value.ScreenshotTool);
     }
 
@@ -59,9 +59,9 @@ internal static class MuMuCaptureProtocol
         if (value.Format != ChildFormat || value.Version != 1 || value.Binding != request.Binding ||
             value.Sequence != sequence ||
             value.Purpose != MuMuCaptureSequence.Purpose(sequence) ||
-            !ExecutionCaptureCodec.JobName(value.JobName) || value.JobName == request.Binding.HelperJobName ||
+            !CaptureJobName.IsValid(value.JobName) || value.JobName == request.Binding.HelperJobName ||
             value.JobName == request.Binding.Primary.JobName) throw Invalid();
-        TargetJobEvidence.RequireIdentity(value.Process);
+        CaptureJobName.RequireIdentity(value.Process);
         var image = sequence == 2 ? request.ScreenshotTool : request.Manager;
         if (!StringComparer.OrdinalIgnoreCase.Equals(value.Process.ImagePath, image.Path) ||
             value.Process.ImageSha256 != image.Sha256 || value.Process.UserSid != request.Broker.UserSid ||
@@ -80,7 +80,7 @@ internal static class MuMuCaptureProtocol
             sequence != 2 && value.StandardOutputBytes + value.StandardErrorBytes > MuMuCaptureSequence.MaximumInfoBytes ||
             !NexusPipeline.Core.Configuration.FileTreePolicy.Digest(value.StandardOutputSha256) ||
             !NexusPipeline.Core.Configuration.FileTreePolicy.Digest(value.StandardErrorSha256)) throw Invalid();
-        TargetJobEvidence.RequireInventory(value.Stopped, false);
+        CaptureJobName.RequireStopped(value.Stopped);
         if (value.Stopped.ActiveProcesses != 0 || value.Stopped.TotalProcesses == 0 ||
             !value.Stopped.LivingFamily.IsEmpty || value.Stopped.LimitFlags != 0x00002000) throw Invalid();
     }

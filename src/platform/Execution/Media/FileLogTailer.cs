@@ -3,20 +3,21 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Threading.Channels;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Recovery;
-using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
+using System.Globalization;
+using System.Text;
+using NexusPipeline.Extensibility.Protocol;
 
 namespace NexusPipeline.Platform.Execution;
 
 [SupportedOSPlatform("windows")]
 internal sealed class FileLogTailer : IDisposable
 {
-    private sealed class LogCursor(string path, PhysicalObjectIdentity identity, PhysicalObjectIdentity parent)
+    private sealed class LogCursor(string path, PhysicalObjectIdentity identity, PhysicalObjectIdentity parent, FileStream stream)
     {
         internal readonly string Path = path;
         internal readonly PhysicalObjectIdentity Identity = identity, Parent = parent;
-        internal string ReadPath = path;
+        internal readonly FileStream Stream = stream;
         internal long Offset, CheckpointOffset;
         internal long LastSample;
         internal byte[] Checkpoint = [];
@@ -26,7 +27,10 @@ internal sealed class FileLogTailer : IDisposable
         internal int Declaration;
     }
 
-    private readonly FileLogBaseline _baseline;
+    private const int CheckpointBytes = 65536;
+    private readonly record struct Baseline(long Length, long CheckpointOffset, byte[] Checkpoint);
+    private readonly Dictionary<(int Declaration, PhysicalObjectIdentity Identity), Baseline> _baseline = [];
+    private readonly List<(int DeclarationIndex, string AncestorPath)> _scopes = [];
     private readonly IReadOnlyList<ExecutionLogSelector> _selectors;
     private readonly RawOutputRecorder _raw;
     private readonly ExecutionOutputActivity _activity;
@@ -46,24 +50,33 @@ internal sealed class FileLogTailer : IDisposable
     private bool _finished;
     private string? _failure;
 
-    internal FileLogTailer(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        StepEvidenceBinding binding, RawOutputRecorder raw, ExecutionOutputActivity activity)
+    internal FileLogTailer(IReadOnlyList<ExecutionLogSelector> selectors, RawOutputRecorder raw, ExecutionOutputActivity activity)
     {
-        _raw = raw; _activity = activity;
-
-        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
-        var context = new StepEvidenceReader(instance, database, contracts).Context(binding, "process");
-        var reference = context.Job.FileLogBaseline ?? throw new IOException("execution_log_baseline_missing");
-        _selectors = ExecutionLogSelectors.Read(instance, contracts, context.Total, binding.StepId);
-        _baseline = LogBaselineCodec.Read(instance, reference, binding.ParentJournalId, binding.StepId, binding.JobName,
-            context.Total.Steps.Single(step => step.StepId == binding.StepId).LogTargets);
+        _raw = raw; _activity = activity; _selectors = selectors;
         try
         {
-
-            foreach (var scope in _baseline.Scopes)
+            long checkpointBytes = 0;
+            foreach (var selector in selectors)
             {
-                _held.Add(StableDirectoryLease.Acquire(scope.AncestorPath));
-                if (PhysicalObjectIdentity.Read(scope.AncestorPath) != scope.Identity) throw new IOException("execution_log_scope_identity_changed");
+                var declaration = checked((int)selector.Target.DeclarationIndex);
+                var ancestor = selector.Target.Selector == "file" ? Path.GetDirectoryName(selector.Target.ScopePath)! : selector.Target.ScopePath;
+                while (FileLogCandidates.Attributes(ancestor) is null)
+                    ancestor = Path.GetDirectoryName(ancestor) ?? throw new IOException("execution_log_scope_missing");
+                _held.Add(StableDirectoryLease.Acquire(ancestor));
+                _scopes.Add((declaration, ancestor));
+                foreach (var path in FileLogCandidates.Baseline(selector))
+                {
+                    if (_baseline.Count == ExecutionLogSelectors.MaximumCandidates) throw new IOException("execution_log_candidate_limit");
+                    using var input = Open(path);
+                    var length = input.Length;
+                    var offset = Math.Max(0, length - CheckpointBytes);
+                    checkpointBytes += length - offset;
+                    if (checkpointBytes > 4 * 1024 * 1024) throw new IOException("execution_log_checkpoint_limit");
+                    var checkpoint = new byte[checked((int)(length - offset))];
+                    input.Position = offset;
+                    input.ReadExactly(checkpoint);
+                    _baseline[(declaration, PhysicalObjectIdentity.Read(input.SafeFileHandle))] = new(length, offset, checkpoint);
+                }
             }
         }
         catch { foreach (var handle in _held) handle.Dispose(); throw; }
@@ -72,7 +85,7 @@ internal sealed class FileLogTailer : IDisposable
     internal void Start()
     {
         if (_loop is not null || _finished) throw new IOException("execution_log_capture_already_started");
-        foreach (var group in _baseline.Scopes.GroupBy(scope => scope.AncestorPath, StringComparer.OrdinalIgnoreCase))
+        foreach (var group in _scopes.GroupBy(scope => scope.AncestorPath, StringComparer.OrdinalIgnoreCase))
         {
             var watcher = new FileSystemWatcher(group.Key)
             {
@@ -116,7 +129,7 @@ internal sealed class FileLogTailer : IDisposable
             force |= Interlocked.Exchange(ref _rescan, 0) != 0;
             _lastSample = Stopwatch.GetTimestamp();
             var sampledAt = DateTimeOffset.UtcNow;
-            var buffer = ArrayPool<byte>.Shared.Rent(LogBaselineCodec.CheckpointBytes);
+            var buffer = ArrayPool<byte>.Shared.Rent(CheckpointBytes);
             try { SampleFiles(sampledAt, buffer, force); }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
@@ -131,72 +144,31 @@ internal sealed class FileLogTailer : IDisposable
         {
             var path = FileLogCandidates.Select(selector, sampledAt);
             if (path is null) continue;
-            using var input = LogBaselineCodec.Open(path);
-            var identity = PhysicalObjectIdentity.Read(input.SafeFileHandle);
-            var key = (checked((int)selector.Target.DeclarationIndex), identity);
-            if (!_open.TryGetValue(key, out var item))
+            var declaration = checked((int)selector.Target.DeclarationIndex);
+            var identity = PhysicalObjectIdentity.Read(path);
+            var key = (declaration, identity);
+            if (!_open.TryGetValue(key, out var file))
             {
-                // Drain the displaced file before admitting the replacement's first bytes.
-                foreach (var previous in _open.Values.Where(file => file.Declaration == key.Item1 &&
-                    StringComparer.OrdinalIgnoreCase.Equals(file.Path, path)))
-                    ReadDisplaced(previous, sampledAt, buffer, force: true);
-                var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!);
-                if (PhysicalObjectIdentity.Read(path) != identity) throw new IOException("execution_log_identity_changed");
-                item = new LogCursor(path, identity, parent) { Declaration = key.Item1 };
-                var before = _baseline.Candidates.FirstOrDefault(candidate => candidate.DeclarationIndex == item.Declaration && candidate.Identity == identity);
-                if (before is not null)
+                foreach (var previous in _open.Values.Where(value => value.Declaration == declaration && value.LastSample != _lastSample))
+                    Read(previous, previous.Stream, sampledAt, buffer, force);
+                var input = Open(path);
+                try
                 {
-                    item.Offset = before.Length; item.CheckpointOffset = before.CheckpointOffset;
-                    item.Checkpoint = before.Checkpoint;
+                    var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!);
+                    if (PhysicalObjectIdentity.Read(input.SafeFileHandle) != identity) throw new IOException("execution_log_identity_changed");
+                    var existed = _baseline.TryGetValue(key, out var before);
+                    file = new(path, identity, parent, input) { Declaration = declaration, Offset = before.Length,
+                        CheckpointOffset = before.CheckpointOffset, Checkpoint = before.Checkpoint ?? [] };
+                    file.Epoch = _raw.OpenFile(new(0, declaration, path, identity, parent, sampledAt, file.Offset,
+                        existed ? "baseline" : "created", null, null, true));
+                    _open.Add(key, file);
                 }
-                item.Epoch = _raw.OpenFile(new(0, item.Declaration, path, identity, parent, sampledAt, item.Offset,
-                    before is null ? "created" : "baseline", null, null, true));
-                _open.Add(key, item);
+                catch { input.Dispose(); throw; }
             }
-            item.ReadPath = path;
-            Read(item, input, sampledAt, buffer, force);
+            Read(file, file.Stream, sampledAt, buffer, force);
         }
-        foreach (var file in _open.Values) ReadDisplaced(file, sampledAt, buffer, force);
-    }
-
-    private void ReadDisplaced(LogCursor cursor, DateTimeOffset sampledAt, byte[] buffer, bool force)
-    {
-        if (cursor.LastSample == _lastSample) return;
-        using var current = TryOpen(cursor.ReadPath, cursor.Identity);
-        if (current is not null)
-        {
-            Read(cursor, current, sampledAt, buffer, force);
-            return;
-        }
-        var directory = Path.GetDirectoryName(cursor.Path)!;
-        if (!Directory.Exists(directory)) return;
-        var candidates = Directory.EnumerateFiles(directory).Take(ExecutionLogSelectors.MaximumCandidates + 1).ToArray();
-        if (candidates.Length > ExecutionLogSelectors.MaximumCandidates) throw new IOException("execution_log_candidate_limit");
-        foreach (var path in candidates)
-        {
-            using var renamed = TryOpen(path, cursor.Identity);
-            if (renamed is null) continue;
-            cursor.ReadPath = path;
-            Read(cursor, renamed, sampledAt, buffer, force: true);
-            return;
-        }
-    }
-
-    private static FileStream? TryOpen(string path, PhysicalObjectIdentity expected)
-    {
-        if (!File.Exists(path)) return null;
-        FileStream? stream = null;
-        try
-        {
-            if (PhysicalObjectIdentity.Read(path) != expected) return null;
-            stream = LogBaselineCodec.Open(path);
-            if (PhysicalObjectIdentity.Read(stream.SafeFileHandle) != expected) return null;
-            var result = stream;
-            stream = null;
-            return result;
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
-        finally { stream?.Dispose(); }
+        foreach (var file in _open.Values.Where(value => value.LastSample != _lastSample))
+            Read(file, file.Stream, sampledAt, buffer, force);
     }
 
     private void Read(LogCursor file, FileStream input, DateTimeOffset sampledAt, byte[] buffer, bool force)
@@ -228,7 +200,7 @@ internal sealed class FileLogTailer : IDisposable
             if (count == 0) throw new IOException("execution_log_read_incomplete");
             _activity.FileBytes(count); _raw.WriteFile(file.Epoch, file.Offset, buffer.AsSpan(0, count)); file.Offset += count;
         }
-        file.CheckpointOffset = Math.Max(0, file.Offset - LogBaselineCodec.CheckpointBytes);
+        file.CheckpointOffset = Math.Max(0, file.Offset - CheckpointBytes);
         var checkpointLength = checked((int)(file.Offset - file.CheckpointOffset));
         if (file.Checkpoint.Length != checkpointLength) file.Checkpoint = new byte[checkpointLength];
         input.Position = file.CheckpointOffset; input.ReadExactly(file.Checkpoint);
@@ -260,7 +232,84 @@ internal sealed class FileLogTailer : IDisposable
     {
         if (!_finished) throw new IOException("execution_log_collection_pending");
         foreach (var watcher in _watchers) watcher.Dispose();
+        foreach (var file in _open.Values) file.Stream.Dispose();
         foreach (var handle in _held) handle.Dispose();
         _stop.Dispose(); _gate.Dispose();
+    }
+
+    private static FileStream Open(string path)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        _ = PhysicalPathPolicy.NormalizeWithoutLinks(path);
+        using var lease = StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!);
+        using var directory = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!, null);
+        var handle = directory.OpenReadFile(Path.GetFileName(path));
+        try
+        {
+            var identity = PhysicalObjectIdentity.Read(handle);
+            PhysicalObjectIdentity.RequireSingleLink(path);
+            if (PhysicalObjectIdentity.Read(path) != identity) throw new IOException("execution_log_identity_changed");
+            // Another process mutates this same handle's file between samples; cached bytes would conceal rewrites.
+            return new(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+
+}
+
+internal static class FileLogCandidates
+{
+    internal static IReadOnlyList<string> Baseline(ExecutionLogSelector selector)
+    {
+        var scope = selector.Target.ScopePath;
+        if (selector.Target.Selector == "file") return Attributes(scope) is { } attributes
+            ? (attributes & FileAttributes.Directory) == 0 ? [scope] : throw new IOException("execution_log_file_shape_changed") : [];
+        var depth = selector.Target.Selector == "latestFile" ? 1 :
+            Path.GetRelativePath(scope, selector.Expand(DateTimeOffset.UnixEpoch)).Split(Path.DirectorySeparatorChar).Length;
+        var files = new List<string>(); var pending = new Queue<(string Path, int Depth)>(); var visited = 0; pending.Enqueue((scope, 0));
+        while (pending.TryDequeue(out var directory))
+        {
+            _ = PhysicalPathPolicy.NormalizeWithoutLinks(directory.Path);
+            if (Attributes(directory.Path) is not { } attributes) continue;
+            if ((attributes & FileAttributes.Directory) == 0) throw new IOException("execution_log_scope_shape_changed");
+            var entries = Directory.EnumerateFileSystemEntries(directory.Path).Take(ExecutionLogSelectors.MaximumCandidates + 1).ToArray();
+            if (entries.Length > ExecutionLogSelectors.MaximumCandidates) throw new IOException("execution_log_candidate_limit");
+            foreach (var path in entries.Order(StringComparer.Ordinal))
+            {
+                if (++visited > ExecutionLogSelectors.MaximumCandidates) throw new IOException("execution_log_candidate_limit");
+                _ = PhysicalPathPolicy.NormalizeWithoutLinks(path);
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) { if (directory.Depth + 1 < depth) pending.Enqueue((path, directory.Depth + 1)); }
+                else if (directory.Depth + 1 == depth && (selector.Target.Selector != "latestMatchingFile" || selector.Potential(path))) files.Add(path);
+                if (files.Count + pending.Count > ExecutionLogSelectors.MaximumCandidates) throw new IOException("execution_log_candidate_limit");
+            }
+        }
+        return files;
+    }
+
+    internal static string? Select(ExecutionLogSelector selector, DateTimeOffset sampledAt)
+    {
+        var path = selector.Expand(sampledAt);
+        if (selector.Target.Selector == "file") return Attributes(path) is { } attributes
+            ? (attributes & FileAttributes.Directory) == 0 ? PhysicalPathPolicy.NormalizeWithoutLinks(path) : throw new IOException("execution_log_file_shape_changed") : null;
+        var directory = selector.Target.Selector == "latestFile" ? path : Path.GetDirectoryName(path)!;
+        var pattern = selector.Target.Selector == "latestFile" ? "*" : Path.GetFileName(path);
+        _ = PhysicalPathPolicy.NormalizeWithoutLinks(directory);
+        if (Attributes(directory) is not { } directoryAttributes) return null;
+        if ((directoryAttributes & FileAttributes.Directory) == 0) throw new IOException("execution_log_scope_shape_changed");
+        var entries = Directory.EnumerateFileSystemEntries(directory).Take(ExecutionLogSelectors.MaximumCandidates + 1).ToArray();
+        if (entries.Length > ExecutionLogSelectors.MaximumCandidates) throw new IOException("execution_log_candidate_limit");
+        var candidates = entries.Where(candidate => (File.GetAttributes(PhysicalPathPolicy.NormalizeWithoutLinks(candidate)) & FileAttributes.Directory) == 0 &&
+            System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(candidate), ignoreCase: true)).ToArray();
+        foreach (var candidate in candidates) _ = PhysicalPathPolicy.NormalizeWithoutLinks(candidate);
+        return candidates.OrderByDescending(File.GetLastWriteTimeUtc).ThenBy(value => value, StringComparer.Ordinal).FirstOrDefault();
+    }
+
+    internal static FileAttributes? Attributes(string path)
+    {
+        _ = PhysicalPathPolicy.NormalizeWithoutLinks(path);
+        try { return File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 }

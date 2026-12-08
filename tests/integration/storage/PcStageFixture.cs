@@ -33,7 +33,6 @@ internal sealed class PcStageFixture : IDisposable
         AttemptWriterState.Read(Source.Instance, Source.Database, new(), Accepted.JournalId));
     private OwnedWorkerJob? _external;
     private Process? _game;
-    private readonly List<SafeKernelHandle> _ownedFamily = [];
     private bool _disposed;
 
     internal PcStageFixture(bool configuration = false, bool launch = true, bool forceClose = true,
@@ -205,29 +204,6 @@ internal sealed class PcStageFixture : IDisposable
         if (original is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(original).Throw();
     }
 
-    private void HoldCleanupGame()
-    {
-        var state = State;
-        var target = TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).SingleOrDefault();
-        if (target is null) return;
-        var candidates = new List<ProcessIdentity>();
-        if (TargetRootFacts.Read(Source.Database, target.Binding) is { } root) candidates.Add(root);
-        var evidence = new TargetJobEvidence(Source.Instance, Source.Database, new(), null);
-        if (target.Stage == "retained") candidates.AddRange(evidence.Read<TargetRetainedDocument>(target.Evidence!).Native.Inventory.AllFamily);
-        if (target.Stage == "retentionPrepared") candidates.AddRange(evidence.Read<TargetRetentionDocument>(target.Evidence!).Inventory.AllFamily);
-        foreach (var identity in candidates.Distinct())
-        {
-            var process = JobNative.OpenProcess(0x101001, false, identity.ProcessId);
-            try
-            {
-                if (process.IsInvalid || JobNative.WaitForSingleObject(process, 0) != 258 ||
-                    ProcessIdentityReader.Read(process, identity.ProcessId) != identity || JobNative.WaitForSingleObject(process, 0) != 258) continue;
-                _ownedFamily.Add(process); process = null!;
-            }
-            finally { process?.Dispose(); }
-        }
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -239,12 +215,18 @@ internal sealed class PcStageFixture : IDisposable
                 if (!_external.StopAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()) throw new IOException("fixture_external_stop_unknown");
                 _external.Dispose();
             }
-            if (_accepted is not null) HoldCleanupGame();
-            foreach (var member in _ownedFamily)
-                if (JobNative.WaitForSingleObject(member, 0) == 258 &&
-                    (!JobNative.TerminateProcess(member, 1) || JobNative.WaitForSingleObject(member, 10000) != 0))
-                    throw new IOException("fixture_retained_game_cleanup_pending");
-            foreach (var member in _ownedFamily) member.Dispose();
+            if (_game is null && File.Exists(GameMarker))
+            {
+                using var marker = JsonDocument.Parse(File.ReadAllBytes(GameMarker));
+                try { _game = Process.GetProcessById(marker.RootElement.GetProperty("processId").GetInt32()); }
+                catch (ArgumentException) { }
+            }
+            if (_game is { HasExited: false } game &&
+                StringComparer.OrdinalIgnoreCase.Equals(game.MainModule?.FileName, GameImage))
+            {
+                game.Kill();
+                if (!game.WaitForExit(10000)) throw new IOException("fixture_retained_game_cleanup_pending");
+            }
             _game?.Dispose();
         }
         catch (Exception error) { failure = error; }

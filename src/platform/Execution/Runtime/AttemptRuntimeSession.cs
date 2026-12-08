@@ -29,7 +29,6 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     private readonly ResourceLeaseManager _resources;
     private readonly RecoveryIndex _index;
     private readonly AcceptedExecutionAdmission _accepted;
-    private readonly ITargetPersistenceObserver? _targetObserver;
     private readonly ExecutionPlan _total;
     private readonly RunAttemptPlan _attempt;
     private readonly RegisteredJournal _parent;
@@ -52,7 +51,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     public bool HasEnteredEffect => new JournalEffectGate(_database).Read(_parent.JournalId).State == EffectGateState.Entered;
 
     internal AttemptRuntimeSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex index, AcceptedExecutionAdmission accepted, ITargetPersistenceObserver? targetObserver,
+        ResourceLeaseManager resources, RecoveryIndex index, AcceptedExecutionAdmission accepted,
         ExecutionLiveMedia? liveMedia, TaskAdapterService? adapters, ExecutionProgress? progress,
         IConfigurationPersistenceObserver? restorationObserver, Action<Guid>? hookResultFlushed)
     {
@@ -61,7 +60,6 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
         if (!resources.UsesRecoveryIndex(index) || !accepted.Root.IsActive || accepted.Root.OperationId != accepted.Identity.OperationId)
             throw new IOException("execution_runtime_ownership_unbound");
         _progress = progress; _adapters = adapters; _liveMedia = liveMedia; _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources; _index = index; _accepted = accepted;
-        _targetObserver = targetObserver;
         _total = accepted.Prepared.Total.Plan.ReadWire(); _attempt = accepted.Prepared.Attempt.Plan.ReadWire();
         _currentConfigurations = accepted.Prepared.Configurations.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
         _parent = new(accepted.Receipt.JournalId, accepted.Identity.OperationId, JournalKind.RunAttempt, JournalPhase.Prepared, 1,
@@ -114,7 +112,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
             PublishVerified();
         }
         var step = new ExecutionRuntimeStep(_instance, _database, _contracts, _lease, _index, _accepted, input,
-            _configurationSessions.TryGetValue(stepId, out var sessionId) ? sessionId : null, _resources, _targetObserver, _liveMedia, _adapters, prepared,
+            _configurationSessions.TryGetValue(stepId, out var sessionId) ? sessionId : null, _resources, _liveMedia, _adapters, prepared,
             _rawAllowances.TryGetValue(stepId, out var allowance) ? allowance : _rawAllowances[stepId] = new(BindingOutputBudget.MaximumForStep(input), 0),
             () => BindingElapsed(stepId), _restorationObserver, _terminal);
         _steps.Add(stepId, step); step.InitializeCapture();

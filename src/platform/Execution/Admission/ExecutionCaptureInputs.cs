@@ -2,6 +2,13 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Processes;
+using System.Collections.Immutable;
+using System.Runtime.Versioning;
+using NexusPipeline.Core.Media;
+using NexusPipeline.Platform.Media;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace NexusPipeline.Platform.Execution;
 

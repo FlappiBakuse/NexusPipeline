@@ -113,19 +113,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
         if (existing is null)
         {
             if (_jobName is not null) throw new IOException("execution_writer_job_unbound");
-            var held = new List<IDisposable>();
-            try
-            {
-                if (_role == "process" && state.Total.Steps.Single(step => step.StepId == _stepId).LogTargets.Count != 0)
-                {
-                    var binding = StepResultCodec.Binding(state.Latest.Root, new(_stepId, job.Name, writer.WriterId, current.SessionId, null));
-                    var log = RunFileLocation.ArtifactStem(_instance, _database, _contracts, binding, state.Total) + "_main.log";
-                    item = item with { FileLogBaseline = LogBaselineCodec.Capture(_instance, log, _journalId,
-                        _stepId, job.Name, ExecutionLogSelectors.Read(_instance, _contracts, state.Total, _stepId), held) };
-                }
-                _jobName = job.Name; Append(state, item, state.Latest.Phase);
-            }
-            finally { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); }
+            _jobName = job.Name; Append(state, item, state.Latest.Phase);
         }
         else if (existing.JobName != job.Name || existing.WriterId != writer.WriterId || existing.SessionId != current.SessionId || existing.ClosedElapsedMilliseconds is not null)
             throw new IOException("execution_writer_job_unbound");
@@ -249,7 +237,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             if (closed != elapsedMilliseconds) throw new IOException("execution_writer_elapsed_changed");
         }
         else Append(state, new StepWriterIntent(WriterIntentCodec.Format, 1, _stepId, "closed", step.JobName, step.WriterId, step.SessionId, elapsedMilliseconds)
-            { Role = _role, JudgementOwnerId = _judgementOwnerId, FileLogBaseline = step.FileLogBaseline }, state.Latest.Phase);
+            { Role = _role, JudgementOwnerId = _judgementOwnerId }, state.Latest.Phase);
         Synchronize();
         _closedStep = step with { ClosedElapsedMilliseconds = elapsedMilliseconds };
     }
@@ -359,7 +347,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
     private StepWriterState RequiredStep(AttemptWriterState state) => state.Jobs.SingleOrDefault(step => step.StepId == _stepId && step.Role == _role &&
         step.JudgementOwnerId == _judgementOwnerId && step.JobName == _jobName)
         ?? throw new IOException("execution_writer_job_unbound");
-    private void Synchronize() => ExecutionAttemptProjection.Synchronize(_instance, _database, _contracts, Read(), false, null, null, null);
+    private void Synchronize() => ExecutionAttemptProjection.Synchronize(_instance, _database, _contracts, Read(), false, null, null);
     private void Append(AttemptWriterState state, StepWriterIntent? item, JournalPhase phase)
     {
         var document = JsonNode.Parse(state.Latest.Export())!.AsObject();

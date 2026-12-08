@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Execution;
 internal static class BindingOutputBudget
 {
     internal static long MaximumForStep(ExecutionPlanStep step) => step.Target?.Kind == "android"
-        ? AndroidControlCapacity.MaximumBindingRawBytes : RawOutputCodec.MaximumRecordedBytes;
+        ? AndroidControlSession.MaximumBindingRawBytes : RawOutputCodec.MaximumRecordedBytes;
 
     internal static long Remaining(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, StepEvidenceBinding binding)
     {
@@ -61,22 +61,18 @@ internal static class BindingOutputBudget
     {
         var parentJournalId = Guid.Parse(attempt.JournalId);
         var document = new OperationStateStore(instance, contracts).Read(parentJournalId);
-        return UsedCore(instance, database, contracts, attempt, total, document, null, stepId, null);
+        return UsedCore(instance, database, contracts, attempt, total, document, null, stepId);
     }
 
     internal static long UsedFromValidatedRead(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        RegisteredJournal registered, RunAttemptPlan attempt, ExecutionPlan total, JournalDocument latest, string stepId,
-        AndroidControlEvidence? android) =>
-        UsedCore(instance, database, contracts, attempt, total, latest, registered, stepId, android);
+        RegisteredJournal registered, RunAttemptPlan attempt, ExecutionPlan total, JournalDocument latest, string stepId) =>
+        UsedCore(instance, database, contracts, attempt, total, latest, registered, stepId);
 
     private static long UsedCore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        RunAttemptPlan attempt, ExecutionPlan total, JournalDocument document, RegisteredJournal? registered, string stepId,
-        AndroidControlEvidence? android)
+        RunAttemptPlan attempt, ExecutionPlan total, JournalDocument document, RegisteredJournal? registered, string stepId)
     {
         var blobs = new RuntimePayloadStore(instance, contracts);
-        var invocationViews = ExecutionInvocationCodec.Views(document.Root).GroupBy(view => ExecutionInvocationCodec.Ordinal(view, stepId)).Select(group => group.Last());
-        long used = invocationViews.Sum(view => (android ?? new AndroidControlEvidence(instance, database, contracts, null))
-            .OutputBytes(view, total, attempt.ExecutionPlan.Sha256, stepId));
+        long used = 0;
         foreach (var hook in HookResultCodec.ReadHistory(document.Root, total).Where(item => item.StepId == stepId))
         {
             var reader = new HookEvidenceReader(instance, database, contracts);

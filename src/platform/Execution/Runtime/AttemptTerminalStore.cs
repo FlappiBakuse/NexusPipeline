@@ -136,7 +136,6 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         AttemptTerminalEvidence.RequireCollected(database, state);
-        new TargetJobEvidence(instance, database, contracts, null).RequireResolved(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
         using var restored = state.Latest.Phase == JournalPhase.Quarantined ? HoldRestored(state, requireCompletedGroups: false, allowUnregistered: false) : null;
         Append(state, JournalPhase.Applied, _ => { }, verifiedRecovery: state.Latest.Phase == JournalPhase.Quarantined, noEffects: false, preflight: null);
         Synchronize(parentJournalId, false, null);
@@ -154,7 +153,6 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
             AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
             AttemptTerminalEvidence.RequireCollected(database, state);
-            new TargetJobEvidence(instance, database, contracts, null).RequireResolved(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
         }
         using var restored = state.Journal.Phase == JournalPhase.Quarantined && state.Latest.Phase == JournalPhase.Applied
             ? HoldRestored(state, requireCompletedGroups: false, allowUnregistered: false) : null;
@@ -287,7 +285,6 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         AttemptTerminalEvidence.RequireCollected(database, state);
-        new TargetJobEvidence(instance, database, contracts, null).RequireResolved(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
         using var restored = HoldRestored(state, requireCompletedGroups: true, allowUnregistered: false);
         var steps = AttemptTerminalEvidence.Steps(state);
         if (terminal == LifecycleOutcome.Completed && steps.All(step => step.Engine == EngineOutcome.NotStarted))
@@ -366,7 +363,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
             noEffects ? new(true, false, false, false) : null, verifiedRecovery);
     }
     private void Synchronize(Guid parentJournalId, bool verifiedNoEffects, PreparedBudgetTerminal? budget) =>
-        ExecutionAttemptProjection.Synchronize(instance, database, contracts, Read(parentJournalId), verifiedNoEffects, budget: budget, observer: null, previewClosure: null);
+        ExecutionAttemptProjection.Synchronize(instance, database, contracts, Read(parentJournalId), verifiedNoEffects, budget: budget, observer: null);
     private AttemptReceipt Receipt(AttemptWriterState state) => new AttemptReceiptStore(database).Read(Guid.Parse(state.Attempt.AttemptId))
         ?? throw new IOException("attempt_receipt_projection_unbound");
     internal bool RecordRetryHook(Guid parentJournalId, PreparedHookDecision proof)
@@ -433,11 +430,10 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateD
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         var close = DispatchIntentCodec.Read(state.Latest.Root, state.Total);
         if (state.Cancellation is not null && close is null) throw new IOException("execution_cancel_projection_required");
-        var targetStage = PcStageCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
-            .SingleOrDefault(item => item.Binding.StepId == stepId);
+        var target = TargetResult.Read(state.Latest.Root, stepId);
         var localReason = BindingTimeoutCodec.Read(state.Latest.Root, state.Total).Any(timeout => timeout.StepId == stepId)
-            ? BindingTimeoutCodec.Reason : targetStage?.Outcome is TargetExecutionOutcome.LaunchFailed or TargetExecutionOutcome.ReadinessTimedOut
-            ? targetStage.ReasonCode : "execution_pre_hook_failed";
+            ? BindingTimeoutCodec.Reason : target?.Reason is "execution_target_launch_failed" or "execution_target_readiness_timeout"
+            ? target.Reason : "execution_pre_hook_failed";
         var item = new ExecutionBindingSuppression(BindingSuppressionCodec.Format, 1, stepId, missing,
             close?.ReasonCode ?? localReason, close?.CancellationOperationId);
         Append(state, state.Latest.Phase, document => document["participants"]!.AsArray().Add(

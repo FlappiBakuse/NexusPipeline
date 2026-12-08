@@ -48,13 +48,6 @@ internal static class StepWritersEvidence
         using var parsed = new AttemptReadScope(history, total, null);
         if (!ExecutionInvocationCodec.Plans(document.Root, total, attempt).Any(item => item.StepId == stepId && item.Plan.RelativePath == child.PlanPath && item.Plan.Sha256 == child.PlanDigest))
             throw new IOException("execution_configuration_membership_unbound");
-        PreviewDomainEvidence.RequireStopped(database,
-            verifiedParent ?? AttemptWriterState.Read(instance, database, contracts, parentId), stepId);
-        new CaptureEvidenceReader(instance, database, contracts).RequireResolvedForRecovery(parent, attempt, total,
-            history, stepId);
-        new TargetJobEvidence(instance, database, contracts, null).RequireResolved(document.Root, total, attempt.ExecutionPlan.Sha256, stepId);
-        new ProviderLauncherEvidence(instance, database, contracts).RequireResolved(document.Root, total, attempt.ExecutionPlan.Sha256, stepId);
-        new AndroidControlEvidence(instance, database, contracts, null).RequireStopped(document.Root, total, attempt.ExecutionPlan.Sha256, stepId);
         var jobs = WriterIntentCodec.ReadJobs(document.Root, total);
         var stepJobs = jobs.Where(item => item.StepId == stepId).ToArray();
         var primary = stepJobs.SingleOrDefault(item => item.Role == "process");

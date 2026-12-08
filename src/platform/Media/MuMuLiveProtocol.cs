@@ -32,14 +32,14 @@ internal static class MuMuLiveProtocol
             primary.InstanceId == Guid.Empty || primary.RunId == Guid.Empty || primary.AttemptId == Guid.Empty ||
             primary.ParentOperationId == Guid.Empty || primary.ParentJournalId == Guid.Empty || primary.WriterId == Guid.Empty ||
             string.IsNullOrWhiteSpace(primary.StepId) || primary.StepId.Length > 80 || primary.SessionId < 0 ||
-            !FileTreePolicy.Digest(primary.PlanDigest) || !ExecutionCaptureCodec.JobName(primary.JobName) ||
+            !FileTreePolicy.Digest(primary.PlanDigest) || !CaptureJobName.IsValid(primary.JobName) ||
             value.Binding.CaptureId == Guid.Empty || !FileTreePolicy.Digest(value.Binding.TotalPlanSha256) ||
-            !ExecutionCaptureCodec.JobName(value.Binding.HelperJobName) || value.Binding.HelperJobName == primary.JobName ||
+            !CaptureJobName.IsValid(value.Binding.HelperJobName) || value.Binding.HelperJobName == primary.JobName ||
             value.TimeoutMilliseconds is < 1 or > ExecutionCaptureInputs.TimeoutMilliseconds ||
             value.StopTimeoutMilliseconds is < 1 or > 60000 || value.Index is < 0 or > int.MaxValue ||
             value.Endpoint != ExecutionAndroidCommands.Endpoint(value.Endpoint) ||
             !new Uri("http://" + value.Endpoint).IsLoopback || value.Manager is null || value.ScreenshotTool is null) throw Invalid();
-        TargetJobEvidence.RequireIdentity(value.Broker);
+        CaptureJobName.RequireIdentity(value.Broker);
         ExecutionLaunchInputs.RequireImage(value.Manager); ExecutionLaunchInputs.RequireImage(value.ScreenshotTool);
     }
 
@@ -47,9 +47,9 @@ internal static class MuMuLiveProtocol
     {
         if (value.Format != ReadyFormat || value.Version != 1 || value.Binding != request.Binding ||
             value.Sequence != sequence || sequence is < 1 or > 3 ||
-            !ExecutionCaptureCodec.JobName(value.JobName) || value.JobName == request.Binding.HelperJobName ||
+            !CaptureJobName.IsValid(value.JobName) || value.JobName == request.Binding.HelperJobName ||
             value.JobName == request.Binding.Primary.JobName) throw Invalid();
-        TargetJobEvidence.RequireIdentity(value.Process);
+        CaptureJobName.RequireIdentity(value.Process);
         var image = sequence == 2 ? request.ScreenshotTool : request.Manager;
         if (!StringComparer.OrdinalIgnoreCase.Equals(value.Process.ImagePath, image.Path) ||
             value.Process.ImageSha256 != image.Sha256 || value.Process.UserSid != request.Broker.UserSid ||
@@ -66,7 +66,7 @@ internal static class MuMuLiveProtocol
             value.StandardErrorBytes < 0 || value.StandardErrorBytes > MuMuCaptureSequence.MaximumErrorBytes ||
             sequence != 2 && value.StandardOutputBytes + value.StandardErrorBytes > MuMuCaptureSequence.MaximumInfoBytes ||
             !FileTreePolicy.Digest(value.StandardOutputSha256) || !FileTreePolicy.Digest(value.StandardErrorSha256)) throw Invalid();
-        TargetJobEvidence.RequireInventory(value.Stopped, false);
+        CaptureJobName.RequireStopped(value.Stopped);
         if (value.Stopped.ActiveProcesses != 0 || value.Stopped.TotalProcesses == 0 ||
             !value.Stopped.LivingFamily.IsEmpty || value.Stopped.LimitFlags != 0x00002000) throw Invalid();
     }

@@ -58,7 +58,7 @@ public sealed class InstalledBettergiTests
         var observed = AdapterObservationCodec.Read(blobs, evidence.Binding, document.RawOutput!, step, document.TaskAdapter!, 0, null);
         Assert.Equal(AdapterObservationState.Failed, Assert.Single(observed.Observations).State);
         Assert.Equal("bettergi:mail", Assert.Single(observed.ProposedRetry));
-        var report = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new())
+        var report = new ExecutionRunReport(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadReport(receipt.Facts.RunId, receipt.Facts.AttemptId);
         var taskReport = Assert.Single(Assert.Single(report.Steps).Tasks);
         Assert.Equal(task.TaskId, taskReport.TaskId);
@@ -114,7 +114,7 @@ public sealed class InstalledBettergiTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Adapters.SelectRetryAsync(new(attempt, wire.RetryPolicy.IdempotencyKey,
             [new("bettergi:mail", AdapterObservationState.Failed, "caller", default)]), default).AsTask());
         using var session = new AttemptRuntimeSession(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
-            fixture.Execution.Resources, fixture.Execution.Index, accepted, adapters: fixture.Adapters, targetObserver: null, liveMedia: null, progress: null, restorationObserver: null, hookResultFlushed: null);
+            fixture.Execution.Resources, fixture.Execution.Index, accepted, adapters: fixture.Adapters, liveMedia: null, progress: null, restorationObserver: null, hookResultFlushed: null);
         var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery); Assert.False(accepted.Root.IsActive);
         fixture.Inputs.VerifyUnchanged();

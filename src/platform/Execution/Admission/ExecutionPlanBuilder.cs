@@ -154,7 +154,7 @@ public sealed class ExecutionPlanBuilder
                         : (_emulators ?? throw new IOException("emulator_service_unavailable")).Capture(item.Script, managed, vendor);
                     emulators.Add(item.Ordinal, emulator);
                 }
-                var input = ExecutionStepInputs.Read(item, configurations, new(_instance, _contracts), lease, _judgementRuntime, emulator, initialize);
+                var input = ExecutionStepInputs.Read(item, configurations, new(_instance, _contracts), lease, _judgementRuntime, emulator, initialize, discoveries?.GetValueOrDefault(item.Script.Id));
                 if (adapter is not null)
                 {
                     input = input with { Step = input.Step with { ExtensionId = item.Script.ExtensionId, Adapter = adapter.Descriptor, ExclusiveProgram = adapter.ExclusiveProgram ? true : null,

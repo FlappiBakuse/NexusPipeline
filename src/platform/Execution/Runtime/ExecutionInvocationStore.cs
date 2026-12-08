@@ -67,7 +67,7 @@ internal sealed class ExecutionInvocationStore(RuntimeInstance instance, NexusSt
         if (budget.Read().Remaining <= TimeSpan.Zero) return false;
         new OperationStateStore(instance, contracts).Append(journalId, state.Latest.Revision, bytes, null, false);
         ExecutionAttemptProjection.Synchronize(instance, database, contracts,
-            AttemptWriterState.Read(instance, database, contracts, journalId), false, null, null, null);
+            AttemptWriterState.Read(instance, database, contracts, journalId), false, null, null);
         return true;
     });
 
@@ -83,12 +83,6 @@ internal sealed class ExecutionInvocationStore(RuntimeInstance instance, NexusSt
             item.BeforeRevision != before.Revision || item.Ordinal != ExecutionInvocationCodec.Ordinal(before.Root, item.StepId) + 1 ||
             jobs.LastOrDefault()?.StepId != item.StepId || jobs.Last(job => job.StepId == item.StepId).JobName != item.PreviousJobName ||
             jobs.Where(job => job.StepId == item.StepId).Any(job => job.ClosedElapsedMilliseconds is null)) throw ExecutionInvocationCodec.Invalid();
-        ProviderLauncherCodec.RequireResolved(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, item.StepId);
-        AndroidCollectedCodec.RequireResolved(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, item.StepId);
-        ExecutionCaptureCodec.RequireResolved(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, item.StepId);
-        PreviewDomainCodec.RequireResolved(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, item.StepId);
-        if (TargetJobCodec.Read(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).Any(job => job.Binding.StepId == item.StepId &&
-            job.Stage is not ("stopped" or "retained" or "recoveredStopped" or "recoveredRetained"))) throw ExecutionInvocationCodec.Invalid();
         var blobs = new RuntimePayloadStore(instance, contracts);
         var codec = new ConfigurationPlanCodec(instance, blobs);
         var states = new RunStateCodec(instance, blobs);
@@ -198,9 +192,8 @@ internal static class ExecutionInvocationCodec
     {
         WriterIntentCodec.Format, StepResultCodec.Format, HookResultCodec.Format,
         RetryHookCodec.Format, BindingSuppressionCodec.Format, ProviderTerminalCodec.Format,
-        TargetJobCodec.Format, PcStageCodec.Format, AndroidControlCodec.RegistrationFormat,
-        AndroidStartupCodec.Format, AndroidCollectedCodec.Format, ProviderLauncherCodec.Format,
-        ExecutionCaptureCodec.Format, PreviewDomainCodec.Format, BindingTimeoutCodec.Format
+        TargetResult.FormatId,
+        BindingTimeoutCodec.Format
     };
 
     internal static bool IsParticipant(JsonElement participant)

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -7,18 +8,16 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Execution;
 
 internal sealed record ProviderOutputArchive(string Format, int Version, StepEvidenceBinding Binding,
-    BlobReference ProviderControl, BlobReference Closure, ArchivedFileTree Tree);
+    BlobReference Closure, ArchivedFileTree Tree);
 
-internal static class ProviderOutputCodec
+internal static class ProviderWorkspaceOutput
 {
     private const string Format = "nexus.execution.provider-output";
     private const long MaximumBytes = 64L * 1024 * 1024;
 
     internal static BlobReference Capture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        StepEvidenceBinding binding, BlobReference control, Action<BlobReference> hold, CancellationToken cancellation)
+        StepEvidenceBinding binding, ExecutionWorkspace grant, Action<BlobReference> hold, CancellationToken cancellation)
     {
-        var bootstrap = new ProviderControlReader(instance, database, contracts).Bootstrap(binding, control);
-        var grant = bootstrap.Workspace ?? throw Invalid();
         var closure = new StepEvidenceReader(instance, database, contracts).ClosureReference(binding);
         if (new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
             binding.WriterId, binding.JobName, binding.SessionId, null) is not { WasExecuted: true }) throw Invalid();
@@ -30,52 +29,31 @@ internal static class ProviderOutputCodec
         RequireTree(path, cancellation);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var tree = new RuntimeTreeTransfer(new(new(256, MaximumBytes)), blobs).Capture(path, cancellation);
-        var document = new ProviderOutputArchive(Format, 1, binding, control, closure, tree);
-        Validate(instance, database, contracts, document, binding, control, closure, verifyContents: true);
+        var document = new ProviderOutputArchive(Format, 1, binding, closure, tree);
+        Validate(instance, database, contracts, document, binding, closure, verifyContents: true);
         foreach (var reference in tree.Contents) hold(reference);
         var result = blobs.PersistPlan(BoundedJson.Serialize(document, StepResultCodec.Options)); hold(result); return result;
     }
 
-    internal static BlobReference? Recover(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        StepEvidenceBinding binding, BlobReference control)
-    {
-        if (new ProviderControlReader(instance, database, contracts).Bootstrap(binding, control).Workspace is null) return null;
-        var held = new List<IDisposable>();
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var blobs = new RuntimePayloadStore(instance, contracts);
-            return Capture(instance, database, contracts, binding, control, reference => held.Add(blobs.OpenVerified(reference)), timeout.Token);
-        }
-        finally { foreach (var item in held) item.Dispose(); }
-    }
-
     internal static IReadOnlyList<BlobReference> Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        StepEvidenceBinding binding, BlobReference reference, BlobReference control, BlobReference closure, bool verifyContents)
+        StepEvidenceBinding binding, BlobReference reference, BlobReference closure, bool verifyContents)
     {
         StepEvidenceCodec.Plan(reference);
         var blobs = new RuntimePayloadStore(instance, contracts);
         using var input = blobs.OpenVerified(reference); var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         using var parsed = StrictJson.Parse(bytes);
         var document = StrictJson.DecodeExact<ProviderOutputArchive>(parsed.RootElement, StepResultCodec.Options) ?? throw Invalid();
-        Validate(instance, database, contracts, document, binding, control, closure, verifyContents);
+        Validate(instance, database, contracts, document, binding, closure, verifyContents);
         return new[] { reference }.Concat(document.Tree.Contents).ToArray();
     }
 
     private static void Validate(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        ProviderOutputArchive document, StepEvidenceBinding binding, BlobReference control, BlobReference closure, bool verifyContents)
+        ProviderOutputArchive document, StepEvidenceBinding binding, BlobReference closure, bool verifyContents)
     {
-        if (document.Format != Format || document.Version != 1 || document.Binding != binding || document.ProviderControl != control ||
+        if (document.Format != Format || document.Version != 1 || document.Binding != binding ||
             document.Closure != closure || document.Tree is null || document.Tree.Snapshot.Shape != FileObjectKind.Directory ||
             document.Tree.Snapshot.Entries.Count > 256 || document.Tree.Snapshot.Entries.Sum(entry => entry.SizeBytes) > MaximumBytes) throw Invalid();
         RuntimeTreeTransfer.ValidateArchive(document.Tree);
-        var bootstrap = new ProviderControlReader(instance, database, contracts).Bootstrap(binding, control);
-        var grant = bootstrap.Workspace ?? throw Invalid();
-        var expected = new PhysicalObjectIdentity(grant.OutputIdentity.VolumeSerial, grant.OutputIdentity.FileId);
-        if (document.Tree.OriginalIdentity != expected || document.Tree.OriginalObjects.Count != document.Tree.Snapshot.Entries.Count ||
-            document.Tree.OriginalObjects.Select(item => item.RelativePath).Distinct(StringComparer.Ordinal).Count() != document.Tree.OriginalObjects.Count ||
-            document.Tree.OriginalObjects.Any(item => !document.Tree.Snapshot.Entries.Any(entry => entry.RelativePath == item.RelativePath) ||
-                item.Identity is null || !Hex(item.Identity.VolumeSerial, 16) || !Hex(item.Identity.FileId, 32))) throw Invalid();
         if (closure != new StepEvidenceReader(instance, database, contracts).ClosureReference(binding) ||
             new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
                 binding.WriterId, binding.JobName, binding.SessionId, null) is not { WasExecuted: true }) throw Invalid();
@@ -83,7 +61,6 @@ internal static class ProviderOutputCodec
         var blobs = new RuntimePayloadStore(instance, contracts);
         foreach (var content in document.Tree.Contents) using (blobs.OpenVerified(content)) { }
     }
-    private static bool Hex(string value, int length) => value.Length == length && value.All(character => char.IsAsciiHexDigitLower(character));
     private static void RequireTree(string root, CancellationToken cancellation)
     {
         var pending = new Stack<string>(); pending.Push(PhysicalPathPolicy.NormalizeWithoutLinks(root));

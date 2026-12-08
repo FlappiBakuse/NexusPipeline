@@ -98,7 +98,7 @@ public sealed class ExecutionRunner
         var progress = Queue.Track(accepted);
         try
         {
-            session = new(_instance, _database, _contracts, _lease, _resources, _index, accepted, liveMedia: _liveMedia, adapters: _adapters, progress: progress, restorationObserver: _restorationObserver, targetObserver: null, hookResultFlushed: null);
+            session = new(_instance, _database, _contracts, _lease, _resources, _index, accepted, liveMedia: _liveMedia, adapters: _adapters, progress: progress, restorationObserver: _restorationObserver, hookResultFlushed: null);
             var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, hostStopping).ConfigureAwait(false);
             ObserveTerminal(receipt);
             return receipt;

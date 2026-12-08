@@ -19,7 +19,7 @@ internal sealed class StepEvidenceFactory(RuntimeInstance instance, NexusStateDa
     private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private readonly StepEvidenceReader _reader = new(instance, database, contracts);
 
-    internal PreparedStepResult CreateInterruptedCollected(StepEvidenceBinding binding, BlobReference? providerControl, BlobReference? workspaceOutput)
+    internal PreparedStepResult CreateInterruptedCollected(StepEvidenceBinding binding, BlobReference? workspaceOutput)
     {
         lease.VerifyHeld(instance);
         using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
@@ -32,10 +32,6 @@ internal sealed class StepEvidenceFactory(RuntimeInstance instance, NexusStateDa
         var closure = new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
             binding.WriterId, binding.JobName, binding.SessionId, null) ?? throw new IOException("writer_job_closure_missing");
         StepEvidenceDocument? observation = prior is null ? null : StepEvidenceCodec.Read(_blobs, binding, prior.Latest.Artifact);
-        providerControl ??= observation?.ProviderControl ?? ProviderTerminalCodec.Read(latest.Root, context.Total)
-            .SingleOrDefault(item => item.Binding == binding)?.Artifact;
-        if (workspaceOutput is null && providerControl is not null)
-            workspaceOutput = ProviderOutputCodec.Recover(instance, database, contracts, binding, providerControl);
         var engine = observation?.Engine is EngineOutcome.Succeeded or EngineOutcome.Failed ? observation.Engine :
             closure.WasExecuted ? EngineOutcome.Unknown : EngineOutcome.NotStarted;
         var business = observation?.Business ?? BusinessOutcome.Unverified;
@@ -43,21 +39,19 @@ internal sealed class StepEvidenceFactory(RuntimeInstance instance, NexusStateDa
             ? observation!.ReasonCode : "host_interrupted";
         var artifact = StepEvidenceCodec.Write(_blobs, new(StepEvidenceCodec.Format, 1, binding, "collected", null,
             context.Root, observation?.ExitCode, engine, business, observation?.Generation ?? 0, reason,
-            prior?.Latest.Artifact, _reader.ClosureReference(binding)) { ProviderControl = providerControl ?? observation?.ProviderControl,
-                WorkspaceOutput = workspaceOutput ?? observation?.WorkspaceOutput });
+            prior?.Latest.Artifact, _reader.ClosureReference(binding)) { WorkspaceOutput = workspaceOutput ?? observation?.WorkspaceOutput });
         return new(StepEvidenceAuthority.Recovery(this, binding, _reader.Read(binding, artifact, true)));
     }
 
     internal ExecutionStepEvidence CreateLive(StepEvidenceBinding binding, RawOutputReference rawOutput, bool collected,
         ProcessIdentity? root, int? exitCode, BlobReference? previousObservation, StepStopProof? stopProof,
-        BlobReference? providerControl, BlobReference? taskAdapter, BlobReference? workspaceOutput)
+        BlobReference? taskAdapter, BlobReference? workspaceOutput)
     {
         lease.VerifyHeld(instance);
         using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
         var context = _reader.Context(binding, "process");
         if (root != context.Root) throw new IOException("execution_step_native_root_unbound");
         var raw = RawOutputCodec.Read(_blobs, binding, rawOutput);
-        _ = FileLogEvidence.Require(instance, contracts, context.Total, binding, context.Job.FileLogBaseline, raw);
         var definition = _reader.Judgement(context.Total, binding.StepId);
         var judgement = definition.Language == NexusPipeline.Core.Automation.AutomationJudgementLanguage.Keywords ? new AttemptBusinessJudgement(binding.AttemptId, definition) : null;
         var continuous = false;
@@ -141,7 +135,7 @@ internal sealed class StepEvidenceFactory(RuntimeInstance instance, NexusStateDa
         if (stop is not null) reason = stop.ReasonCode;
         var artifact = StepEvidenceCodec.Write(_blobs, new(StepEvidenceCodec.Format, 1, binding,
             collected ? "collected" : "observed", rawOutput, root, exitCode, engine, business, script?.Generation ?? 0, reason, previousObservation,
-            collected ? _reader.ClosureReference(binding) : null) { Stop = stop, ProviderControl = providerControl, TaskAdapter = taskAdapter,
+            collected ? _reader.ClosureReference(binding) : null) { Stop = stop, TaskAdapter = taskAdapter,
                 WorkspaceOutput = workspaceOutput, DailyAdapterTerminal = dailyAdapterTerminal });
         return _reader.Read(binding, artifact, collected);
     }

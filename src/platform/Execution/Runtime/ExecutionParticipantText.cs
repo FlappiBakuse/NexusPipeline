@@ -19,11 +19,6 @@ internal static class ExecutionParticipantText
     internal static T Read<T>(JsonElement identity, JsonSerializerOptions options,
         Func<Exception> invalid) where T : class
     {
-        if (typeof(T) != typeof(StepWriterIntent) && typeof(T) != typeof(ExecutionCaptureIntent) &&
-            typeof(T) != typeof(AndroidCommandRegistration) && typeof(T) != typeof(AndroidStartupIntent) &&
-            typeof(T) != typeof(AndroidCollectedIntent) && typeof(T) != typeof(PreviewDomainIntent) &&
-            typeof(T) != typeof(AndroidRetentionIntent) && typeof(T) != typeof(TargetJobIntent) && typeof(T) != typeof(PcStageIntent))
-            throw new ArgumentException("execution_participant_type_not_immutable");
         var key = new TextKey(typeof(T), options, identity.GetRawText());
         // Exact owned text and fixed serializer identity reuse only immutable decoding, never a binding or admission decision.
         lock (Gate)

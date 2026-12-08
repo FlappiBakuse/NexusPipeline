@@ -72,12 +72,7 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
     {
         var steps = WriterIntentCodec.ReadAllJobs(projected.Root, total);
         RequireCursor(connection, transaction, journal, gate.State, true);
-        AndroidControlRows.VerifyInside(connection, transaction, journal.JournalId,
-            ExecutionInvocationCodec.Views(projected.Root).SelectMany(view => AndroidControlCodec.Read(view, total, totalSha256))
-                .DistinctBy(item => item.Binding.TargetId).ToArray());
         RequireOwnedJobs(projected.Root, total, totalSha256);
-        foreach (var domain in PreviewDomainCodec.Read(projected.Root, total, totalSha256))
-            PreviewDomainEvidence.RequireSourceInside(connection, transaction, domain.Source);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT b.job_name,b.writer_id,b.session_id,r.image_path,r.image_sha256 " +
             "FROM main.journal_writer_jobs b LEFT JOIN main.journal_writer_job_roots r " +
@@ -126,12 +121,7 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
         var names = new Dictionary<string, (string Step, int Ordinal)>(StringComparer.Ordinal);
         foreach (var view in ExecutionInvocationCodec.Views(journal))
         {
-            var current = WriterIntentCodec.ReadJobs(view, total).Select(item => (Name: item.JobName, Step: item.StepId))
-                .Concat(TargetJobCodec.Read(view, total, totalSha256).Select(item => (item.Binding.JobName, item.Binding.StepId)))
-                .Concat(ProviderLauncherCodec.Read(view, total, totalSha256).Select(item => (item.Binding.JobName, item.Binding.StepId)))
-                .Concat(AndroidControlCodec.Read(view, total, totalSha256).Select(item => (item.Binding.JobName, item.Binding.StepId)))
-                .Concat(ExecutionCaptureCodec.Read(view, total, totalSha256).Select(item => (item.Binding.HelperJobName, item.Binding.Primary.StepId)))
-                .Concat(PreviewDomainCodec.Read(view, total, totalSha256).Select(item => (item.Source.JobName, item.Source.Primary.StepId))).ToArray();
+            var current = WriterIntentCodec.ReadJobs(view, total).Select(item => (Name: item.JobName, Step: item.StepId)).ToArray();
             if (current.Select(item => item.Item1).Distinct(StringComparer.Ordinal).Count() != current.Length) throw new IOException("execution_owned_job_capacity_exceeded");
             foreach (var item in current)
             {
@@ -171,7 +161,6 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
 internal sealed class AttemptValidatedRead
 {
     private readonly ImmutableArray<JournalDocument> _history;
-    private readonly ImmutableArray<CaptureSavedEvidence> _captures;
     private readonly string _totalSha256;
     private readonly ExecutionPlan _ownedTotal;
     private readonly object _viewGate = new();
@@ -180,21 +169,17 @@ internal sealed class AttemptValidatedRead
     private ImmutableArray<ExecutionStepCompletion> _coverage;
     internal ImmutableDictionary<string, int> PreviousInvocations { get; }
     internal ImmutableArray<JournalDocument> History => _history;
-    internal ImmutableArray<CaptureSavedEvidence> Captures => _captures;
 
     internal AttemptValidatedRead(IReadOnlyList<JournalDocument> history,
-        ImmutableArray<CaptureSavedEvidence> captures, ExecutionPlan total, string totalSha256, ImmutableDictionary<string, int> previousInvocations)
+        ExecutionPlan total, string totalSha256, ImmutableDictionary<string, int> previousInvocations)
     {
         if (history.Count == 0) throw Invalid();
         _history = history.ToImmutableArray(); _ownedTotal = total; _totalSha256 = totalSha256; PreviousInvocations = previousInvocations;
-        _captures = captures.Select(value => value with { Source = value.Source with {
-            HelperImage = value.Source.HelperImage with {
-                RuntimeFiles = value.Source.HelperImage.RuntimeFiles.ToImmutableArray() } } }).ToImmutableArray();
     }
 
     private AttemptValidatedRead(ImmutableArray<JournalDocument> history,
-        ImmutableArray<CaptureSavedEvidence> captures, ExecutionPlan total, string totalSha256, ImmutableDictionary<string, int> previousInvocations)
-    { _history = history; _captures = captures; _ownedTotal = total; _totalSha256 = totalSha256; PreviousInvocations = previousInvocations; }
+        ExecutionPlan total, string totalSha256, ImmutableDictionary<string, int> previousInvocations)
+    { _history = history; _ownedTotal = total; _totalSha256 = totalSha256; PreviousInvocations = previousInvocations; }
 
     internal AttemptValidatedRead WithCoherentFreshHistory(IReadOnlyList<JournalDocument> fresh)
     {
@@ -202,17 +187,7 @@ internal sealed class AttemptValidatedRead
         for (var index = 0; index < fresh.Count; index++)
             if (!fresh[index].HasSameBytes(_history[index])) throw Invalid();
         if (fresh.Select((document, index) => ReferenceEquals(document, _history[index])).All(value => value)) return this;
-        return new(fresh.ToImmutableArray(), _captures, _ownedTotal, _totalSha256, PreviousInvocations);
-    }
-
-    internal void RequirePreviewHistory(IReadOnlyList<JournalDocument> fresh, ExecutionPlan total)
-    {
-        var samePrefix = ReferenceEquals(total, _ownedTotal) && fresh.Count >= _history.Length;
-        for (var index = 0; samePrefix && index < _history.Length; index++)
-            samePrefix = fresh[index].HasSameBytes(_history[index]);
-        if (samePrefix && fresh.Count == _history.Length) return;
-        PreviewDomainCodec.RequireHistory(samePrefix ? fresh.Skip(_history.Length) : fresh,
-            total, _totalSha256, samePrefix ? _history[^1] : null);
+        return new(fresh.ToImmutableArray(), _ownedTotal, _totalSha256, PreviousInvocations);
     }
 
     internal ImmutableArray<StepWriterState> Jobs(AttemptWriterState state, bool all)

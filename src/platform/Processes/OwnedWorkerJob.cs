@@ -53,7 +53,7 @@ public sealed class OwnedWorkerJob : IDisposable
             _job.Dispose();
             throw error;
         }
-        _targetLifetime = new(this, _job);
+        _targetLifetime = new(_job);
     }
 
     public ProcessStartObserver ObserveProcessStarts(Action<int> observe)
@@ -445,13 +445,7 @@ public sealed class OwnedWorkerJob : IDisposable
             after.TotalProcesses, after.ActiveProcesses, handles.Length, _targetLifetime.ReadFlags());
     }
 
-    internal bool HasTargetLifetimeChange => _targetLifetime.HasChange;
-
-    internal OwnedTargetHandoff HandoffTarget(NexusPipeline.Platform.Execution.PreparedRetentionIntent intent) =>
-        _targetLifetime.Handoff(intent);
-
-    internal T UseTargetHandoff<T>(OwnedTargetHandoff handoff, Func<T> callback) =>
-        _targetLifetime.UseHandoff(handoff, callback);
+    internal void RetainTarget() => _targetLifetime.Retain();
 
     private void ReserveObservedIdentity(SafeKernelHandle process, int pid)
     {

@@ -73,12 +73,11 @@ internal sealed class PlanReferenceClosure(RuntimeInstance instance, ContractRea
             throw new IOException("execution_reference_history_missing");
         if (hasState)
         {
-            var terminalOnly = registered.Phase == JournalPhase.Committed && total.CaptureRuntime is null;
+            var terminalOnly = registered.Phase == JournalPhase.Committed;
             if (!terminalOnly) AttemptPlanReadScope.SelectParent(instance, contracts, registered.JournalId);
             var document = terminalOnly
                 ? CommittedAttemptJournal.Read(instance, database, contracts, registered, attempt)
                 : new OperationStateStore(instance, contracts).Read(registered.JournalId);
-            var captures = document.Root.GetProperty("participants").EnumerateArray().Any(ExecutionCaptureCodec.IsParticipant);
             foreach (var invocation in ExecutionInvocationCodec.Read(document.Root, total))
             foreach (var referenceToChild in invocation.ConfigurationPlans)
             {
@@ -90,22 +89,7 @@ internal sealed class PlanReferenceClosure(RuntimeInstance instance, ContractRea
                 contents.Add(referenceToChild); contents.AddRange(codec.References(child));
             }
             ExecutionCaptureInputs.Require(total);
-            if (captures)
-            {
-                AttemptPlanReadScope.SelectParent(instance, contracts, registered.JournalId);
-                var history = new OperationStateStore(instance, contracts).ReadAllRevisions(registered.JournalId);
-                if (!history[^1].HasSameBytes(document)) throw new IOException("execution_reference_history_changed");
-                contents.AddRange(new CaptureEvidenceReader(instance, database, contracts).ReadReferences(registered, attempt, total, history));
-            }
-            contents.AddRange(new TargetJobEvidence(instance, database, contracts, null).RequireAll(document.Root, total, attempt.ExecutionPlan.Sha256));
-            contents.AddRange(new ProviderLauncherEvidence(instance, database, contracts).RequireAll(document.Root, total, attempt.ExecutionPlan.Sha256, verifyContents: false));
-            contents.AddRange(new PcStageEvidence(instance, database, contracts, null).RequireAll(document.Root, total, attempt.ExecutionPlan.Sha256));
-            contents.AddRange(new AndroidControlEvidence(instance, database, contracts, null).ReadReferences(document.Root, total, attempt.ExecutionPlan.Sha256));
             _ = StepResultCodec.Coverage(document.Root, total);
-            foreach (var provider in ProviderTerminalCodec.ReadHistory(document.Root, total))
-                contents.AddRange(new ProviderControlReader(instance, database, contracts).ReadValidatedReferences(provider.Binding, provider.Artifact,
-                    new StepEvidenceReader(instance, database, contracts).ContextFromValidatedRead(provider.Binding, registered, attempt, total, document, "process"),
-                    attempt.AttemptOrdinal));
             contents.AddRange(new RetryHookEvidence(instance, database, contracts).RequireAll(attempt, total, document.Root, verifyContents: false));
             foreach (var hook in HookResultCodec.ReadHistory(document.Root, total))
                 contents.AddRange(new HookEvidenceReader(instance, database, contracts).ReadValidatedReferences(hook.Binding, hook.Role, hook.Artifact,

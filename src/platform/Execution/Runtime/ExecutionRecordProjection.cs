@@ -144,7 +144,7 @@ internal static class BindingRecordProjection
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.run_records WHERE run_id=$run);";
         command.Parameters.AddWithValue("$run", runId.ToString("D"));
         if ((long)command.ExecuteScalar()! != 0) return [];
-        var reports = new ExecutionLogReader(instance, database, contracts);
+        var reports = new ExecutionRunReport(instance, database, contracts);
         var final = reports.ReadReport(runId, attemptId).Steps;
         if (final.Where(step => step.BindingId is not null).All(step => step.Phase == "collected"))
             return final.Where(step => step.BindingId is not null).ToArray();

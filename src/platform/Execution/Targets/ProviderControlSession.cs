@@ -35,9 +35,7 @@ internal sealed class ProviderControlSession : IDisposable
     private readonly ExecutionProviderSession _identity;
     private readonly ProviderProtocolState _protocol;
     private readonly NamedPipeServerStream _pipe;
-    private readonly BlobReference _bootstrap;
     private readonly byte[] _bootstrapBytes;
-    private readonly MemoryStream _frames = new();
     private readonly List<IDisposable> _held = [];
     private readonly CancellationTokenSource _readDeadline = new();
     private readonly Task _receive;
@@ -48,12 +46,10 @@ internal sealed class ProviderControlSession : IDisposable
     private readonly TaskCompletionSource<ExecutionProviderDecision> _decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ProcessIdentity? _peer;
     private OwnedProcessOutput? _output;
-    private BlobReference? _artifact, _faultFrame;
-    private string? _fault;
     private bool _started, _disposed;
     private bool _acknowledged, _stopSent;
     internal Task<ExecutionProviderDecision> Terminal => _decision.Task;
-    internal bool HasTerminal { get { lock (_gate) return _protocol.Decision is not null; } }
+    internal bool HasTerminal => _decision.Task.IsCompletedSuccessfully;
     internal BlobReference? WorkspaceOutput { get; private set; }
 
     internal ProviderControlSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
@@ -69,7 +65,7 @@ internal sealed class ProviderControlSession : IDisposable
             preparedState.Journal, preparedState.Attempt, preparedState.Total, preparedState.Latest, "process");
         var step = context.Total.Steps.Single(step => step.StepId == binding.StepId);
         var provider = step.Provider ?? throw new IOException("execution_provider_missing");
-        _identity = ProviderControlReader.Identity(binding, step, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
+        _identity = ProviderControlInputs.Identity(binding, step, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
         _protocol = new(_identity);
         _authority.Use(package =>
         {
@@ -82,9 +78,7 @@ internal sealed class ProviderControlSession : IDisposable
         {
             if (step.Adapter?.Compiled is not null) _workspace = new(instance, lease, _identity);
             var bootstrap = ProviderControlInputs.Build(step, _identity, ordinal) with { Workspace = _workspace?.Grant };
-            ProviderControlReader.RequireBootstrap(instance, context.Total, binding, _identity, bootstrap, ordinal);
             _bootstrapBytes = ExecutionProviderFrames.Encode(bootstrap, ExecutionProviderFrames.MaximumBootstrapBytes);
-            _bootstrap = _blobs.PersistPlan(_bootstrapBytes); Hold(_bootstrap);
             _pipe = new NamedPipeServerStream(bootstrap.PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             var remaining = budget.Read().Remaining;
@@ -166,7 +160,6 @@ internal sealed class ProviderControlSession : IDisposable
 
     private async Task ReceiveAsync()
     {
-        byte[]? pending = null;
         try
         {
             await _pipe.WaitForConnectionAsync(_readDeadline.Token).ConfigureAwait(false);
@@ -185,59 +178,28 @@ internal sealed class ProviderControlSession : IDisposable
             lock (_gate) _acknowledged = true;
             while (true)
             {
-                pending = await ExecutionProviderFrames.ReadAsync(_pipe, ExecutionProviderFrames.MaximumEventBytes, _readDeadline.Token).ConfigureAwait(false);
-                // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Terminal events cross the plugin process boundary and can finalize an execution.
-                var frame = _contracts.Read<ExecutionProviderEvent>(pending, "execution-provider-event.schema.json");
+                var bytes = await ExecutionProviderFrames.ReadAsync(_pipe, ExecutionProviderFrames.MaximumEventBytes,
+                    _readDeadline.Token).ConfigureAwait(false);
+                // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate events from the external provider process.
+                var frame = _contracts.Read<ExecutionProviderEvent>(bytes, "execution-provider-event.schema.json");
                 ExecutionProviderDecision? terminal;
                 lock (_gate)
                 {
-                    if (_disposed || !_protocol.Observe(ProviderControlReader.Signal(frame), checked(pending.Length + 4)))
+                    if (_disposed || !_protocol.Observe(ProviderControlInputs.Signal(frame), checked(bytes.Length + 4)))
                         throw new IOException("execution_provider_admission_closed");
-                    var prefix = new byte[4]; System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(prefix, pending.Length);
-                    _frames.Write(prefix); _frames.Write(pending); pending = null;
                     terminal = _protocol.Decision;
-                    if (terminal is not null) _artifact = PersistLocked();
                 }
                 if (terminal is null) continue;
-                var proof = PreparedProviderTerminal.FromNative(this);
-                try { new ProviderTerminalStore(_instance, _database, _contracts, _lease).Record(proof); }
-                catch (Microsoft.Data.Sqlite.SqliteException)
-                {
-                    // Collection reconciles the same immutable intent; a failed SQL projection is not a channel fault.
-                    return;
-                }
-                _decision.TrySetResult(terminal); return;
+                if (new ProviderTerminalStore(_instance, _database, _contracts, _lease).Record(_binding, terminal))
+                    _decision.TrySetResult(terminal);
+                return;
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or
-            ObjectDisposedException or System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
-        {
-            lock (_gate)
-            {
-                _fault ??= error is OperationCanceledException ? "execution_provider_channel_deadline" :
-                    error.Message == "execution_provider_admission_closed" ? "execution_provider_admission_closed" :
-                    pending is not null ? "execution_provider_protocol_invalid" : "execution_provider_channel_incomplete";
-                if (pending is not null) { _faultFrame = _blobs.PersistContent(pending, default); Hold(_faultFrame); }
-            }
-        }
+            ObjectDisposedException or System.Text.Json.JsonException or ArgumentException or InvalidOperationException) { }
     }
 
-    internal T UseTerminal<T>(Func<StepEvidenceBinding, BlobReference, ExecutionProviderDecision, T> effect) =>
-        UseNative(null, (root, _) =>
-        {
-            _lease.VerifyHeld(_instance);
-            BlobReference artifact; ExecutionProviderDecision decision;
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                if (!_started || root is null || root != _peer || _artifact is null || _protocol.Decision is null)
-                    throw new IOException("execution_provider_terminal_unbound");
-                artifact = _artifact; decision = _protocol.Decision;
-            }
-            return effect(_binding, artifact, decision);
-        });
-
-    internal async Task<BlobReference?> FinishAsync(StoppedConfigurationEditor stopped, TimeSpan timeout)
+    internal async Task FinishAsync(StoppedConfigurationEditor stopped, TimeSpan timeout)
     {
         await CloseDeviceAsync().ConfigureAwait(false);
         if (_project is not null) await _project.FinishAsync().ConfigureAwait(false);
@@ -249,31 +211,12 @@ internal sealed class ProviderControlSession : IDisposable
             _readDeadline.Cancel(); _pipe.Dispose();
             await _receive.ConfigureAwait(false);
         }
-        bool hasTerminal;
-        lock (_gate) hasTerminal = _protocol.Decision is not null && _artifact is not null;
-        if (hasTerminal)
-        {
-            var proof = PreparedProviderTerminal.FromNative(this);
-            try
-            {
-                new ProviderTerminalStore(_instance, _database, _contracts, _lease).Record(proof);
-                _decision.TrySetResult(proof.Decision);
-            }
-            catch (IOException error) when (error.Message == "execution_provider_admission_closed") { }
-        }
-        BlobReference? control;
-        lock (_gate)
-        {
-            if (_peer is null) return null;
-            control = _artifact ??= PersistLocked();
-        }
-        if (_workspace is not null && WorkspaceOutput is null)
+        if (_workspace is not null && WorkspaceOutput is null && _peer is not null)
         {
             using var deadline = new CancellationTokenSource(timeout);
             WorkspaceOutput = UseNative(stopped, (root, _) => root is null ? throw new IOException("execution_provider_output_root_missing") :
-                ProviderOutputCodec.Capture(_instance, _database, _contracts, _binding, control, Hold, deadline.Token));
+                ProviderWorkspaceOutput.Capture(_instance, _database, _contracts, _binding, _workspace.Grant, Hold, deadline.Token));
         }
-        return control;
     }
 
     internal async Task<bool> RequestStopAsync(TimeSpan timeout)
@@ -295,18 +238,6 @@ internal sealed class ProviderControlSession : IDisposable
             return true;
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { return false; }
-    }
-
-    private BlobReference PersistLocked()
-    {
-        var bytes = _frames.ToArray();
-        var parts = bytes.Length == 0 ? ImmutableArray<BlobReference>.Empty :
-            JudgementFrameParts.Write(_blobs, bytes, ProviderProtocolState.MaximumEncodedBytes, Hold);
-        var document = new ProviderControlArchive(ProviderControlReader.Format, 1, _binding, _identity,
-            _bootstrap, _peer ?? throw new IOException("execution_provider_peer_unbound"), bytes.Length,
-            // lint-allow: PERF_SHA256_HOT_PATH_GUARD - The SHA-256 field authenticates the archived provider transcript parts during replay.
-            Convert.ToHexStringLower(SHA256.HashData(bytes)), parts, _fault, _faultFrame);
-        var artifact = _blobs.PersistPlan(BoundedJson.Serialize(document, StepResultCodec.Options)); Hold(artifact); return artifact;
     }
 
     private void AdmitWrite(OwnedProcessOutput output, Func<CancellationToken, Task> write, TimeSpan timeout)
@@ -344,7 +275,7 @@ internal sealed class ProviderControlSession : IDisposable
         {
             if (_disposed) return;
             if (!_receive.IsCompleted) throw new IOException("execution_provider_collection_pending");
-            _disposed = true; _protocol.CloseAdmission(); _pipe.Dispose(); _readDeadline.Dispose(); _frames.Dispose();
+            _disposed = true; _protocol.CloseAdmission(); _pipe.Dispose(); _readDeadline.Dispose();
             _project?.Dispose();
             _device?.Dispose();
             _workspace?.Dispose();

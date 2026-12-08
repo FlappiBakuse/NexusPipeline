@@ -60,7 +60,7 @@ internal sealed class HookEvidenceReader(RuntimeInstance instance, NexusStateDat
         if (value.RawOutput is { } reference)
         {
             var raw = RawOutputCodec.Read(_blobs, binding, reference);
-            if (!raw.IsFinal || raw.FileLogBaseline is not null || !raw.FileSources.IsEmpty) throw Invalid();
+            if (!raw.IsFinal || raw.ReadsFiles || !raw.FileSources.IsEmpty) throw Invalid();
             if (verifyContents && !RunMediaRetention.IsRetired(instance, binding.RunId, RetirementContentKind.Logs))
                 RunLogFile.RequireAvailable(instance, reference);
             return (value, (reference, raw));

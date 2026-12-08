@@ -162,7 +162,7 @@ public sealed class ExecutionHooksTests
         var bytes = File.ReadAllBytes(source.Configuration); var original = PhysicalObjectIdentity.Read(source.Configuration);
         var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
         using var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, accepted, null, null, null, null, null, null);
+            fixture.Base.Resources, fixture.Base.Index, accepted, null, null, null, null, null);
         session.PrepareConfigurationGroups(); session.PrepareNextStep(session.StepIds.Single()); fixture.Cancel();
         session.FreezeDispatch(ExecutionStopReason.Cancelled); await session.CollectRemainingAsync(); session.CloseUndispatched();
         await session.RestoreRemainingAsync(ExecutionStopReason.Cancelled);

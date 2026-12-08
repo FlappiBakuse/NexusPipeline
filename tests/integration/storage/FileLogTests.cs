@@ -32,7 +32,7 @@ public sealed class FileLogTests
         Assert.Equal(BusinessOutcome.Failed, document.Business); Assert.Equal(EngineOutcome.Failed, document.Engine); Assert.Equal(37, document.ExitCode);
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
-        Assert.True(raw.IsComplete); Assert.NotEmpty(raw.FileSources); Assert.NotNull(raw.FileLogBaseline);
+        Assert.True(raw.IsComplete); Assert.NotEmpty(raw.FileSources); Assert.True(raw.ReadsFiles);
         var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add, false, null));
         Assert.DoesNotContain("old-file-success", lines); Assert.DoesNotContain("pipe-success", lines);
         var expectedFileLine = mode == "split" ? "file-中文🙂-failure" : "file-failure";
@@ -145,13 +145,13 @@ public sealed class FileLogTests
     public async Task BoundsFileJudgement(string mode)
     {
         await using var fixture = new FileLogFixture(mode);
-        fixture.Prepare(rawBudget: mode == "overflow" ? AndroidControlCapacity.MaximumBindingRawBytes : null);
+        fixture.Prepare(rawBudget: mode == "overflow" ? AndroidControlSession.MaximumBindingRawBytes : null);
         await fixture.Start(); await fixture.WaitExit();
         var document = await fixture.Collect(); Assert.Equal(BusinessOutcome.Unverified, document.Business);
         var raw = RawOutputCodec.Read(new(fixture.Source.Instance, new()), fixture.Binding, document.RawOutput!);
         Assert.False(raw.IsComplete); Assert.NotNull(raw.FailureCode);
         Assert.True(raw.Parts.Sum(part => part.Content.SizeBytes) <=
-            (mode == "overflow" ? AndroidControlCapacity.MaximumBindingRawBytes : RawOutputCodec.MaximumRecordedBytes));
+            (mode == "overflow" ? AndroidControlSession.MaximumBindingRawBytes : RawOutputCodec.MaximumRecordedBytes));
         if (mode == "overflow") Assert.True(raw.DiscardedBytes > 0);
         else Assert.Contains(raw.Parts.Where(part => part.FileSourceId is not null).SelectMany(part => Read(new(fixture.Source.Instance, new()), part.Content)), value => value == 255);
         await fixture.Complete();

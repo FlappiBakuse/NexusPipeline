@@ -296,9 +296,6 @@ internal sealed class JobClosureStore(RuntimeInstance instance, NexusStateDataba
             step.WriterId != JournalWriterRegistration.CurrentWriter.WriterId) throw new IOException("execution_writer_start_closed");
         AttemptWriterState.RequireCursor(connection, transaction, state.Journal, EffectGateState.Entered, true);
         ExecutionCancellationRows.RequireDispatchOpen(connection, transaction, state.Journal.JournalId);
-        PcStageProjection.RequireMainStartInside(connection, transaction, state, step);
-        ProviderLauncherProjection.RequireMainInside(connection, transaction, state, step);
-        AndroidControlProjection.RequireMainStartInside(connection, transaction, state, step);
         ExecutionStepAdmission.RequireOpenRoles(state.Total, state.Jobs, step.StepId, step.Role, state.Latest.Root);
         var ordinal = state.Total.Steps.ToList().FindIndex(item => item.StepId == step.StepId);
         if (ordinal < 0 || BindingSkipCodec.Processed(state.Latest.Root, state.Total, state.Jobs).Length != ordinal + 1)

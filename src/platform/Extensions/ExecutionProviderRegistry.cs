@@ -1,11 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
-using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Recovery;
-using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -23,14 +19,14 @@ public sealed class ExecutionProviderRegistry
     {
         lock (_gate)
         {
-            if (_retained.Count >= JournalCapacityLimits.MaximumOwnedJobs || !_retained.TryAdd(id, new(null, null, false)))
+            if (_retained.Count >= JournalCapacityLimits.MaximumOwnedJobs || !_retained.TryAdd(id, new(null, false)))
                 throw new IOException("execution_provider_retained_capacity");
         }
     }
 
     private void ReleaseReservation(Guid id, bool onlyUnclaimed)
     {
-        lock (_gate) if (_retained.TryGetValue(id, out var value) && value.Live is null && value.Recovered is null && (!onlyUnclaimed || !value.Claimed)) _retained.Remove(id);
+        lock (_gate) if (_retained.TryGetValue(id, out var value) && value.Live is null && (!onlyUnclaimed || !value.Claimed)) _retained.Remove(id);
     }
 
     [SupportedOSPlatform("windows")]
@@ -38,18 +34,18 @@ public sealed class ExecutionProviderRegistry
     {
         lock (_gate)
         {
-            if (!_retained.TryGetValue(lifetime.Binding.LauncherId, out var prior) || prior.Recovered is not null || prior.Live is not null && !ReferenceEquals(prior.Live, lifetime))
+            if (!_retained.TryGetValue(lifetime.Id, out var prior) || prior.Live is not null && !ReferenceEquals(prior.Live, lifetime))
                 throw new IOException("execution_provider_retained_owner_unbound");
-            _retained[lifetime.Binding.LauncherId] = new(lifetime, null, true);
-            if (!_monitors.ContainsKey(lifetime.Binding.LauncherId))
-                _monitors.Add(lifetime.Binding.LauncherId, Task.Run(() => MonitorRetainedAsync(lifetime)));
+            _retained[lifetime.Id] = new(lifetime, true);
+            if (!_monitors.ContainsKey(lifetime.Id))
+                _monitors.Add(lifetime.Id, Task.Run(() => MonitorRetainedAsync(lifetime)));
         }
     }
 
     [SupportedOSPlatform("windows")]
     private async Task MonitorRetainedAsync(ProviderLauncherLifetime lifetime)
     {
-        var id = lifetime.Binding.LauncherId;
+        var id = lifetime.Id;
         try
         {
             await lifetime.WaitForEndAsync(_monitorStopping.Token).ConfigureAwait(false);
@@ -126,59 +122,7 @@ public sealed class ExecutionProviderRegistry
                 _registrations.Remove(registration.Activation.ExtensionId);
     }
 
-    private sealed record RetainedEntry(ProviderLauncherLifetime? Live, RetainedResourceReferences? Recovered, bool Claimed);
-
-    [SupportedOSPlatform("windows")]
-    public void RestoreSavedReferences(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        InstanceLease lease, ResourceLeaseManager resources)
-    {
-        using var reads = new HistoryReadScope(instance, database, contracts, false);
-        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, null);
-        var inspected = 0; var retained = 0;
-        foreach (var id in ProviderLauncherRows.ReadRecoveryParents(database))
-        {
-            inspected++;
-            lease.VerifyHeld(instance);
-            var journal = new OperationRecoveryStore(database).ReadJournal(id);
-            AttemptPlanReadScope.SelectParent(instance, contracts, id);
-            var plan = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, journal);
-            var latest = new OperationStateStore(instance, contracts).Read(id);
-            if (!ProviderLauncherCodec.Read(latest.Root, plan.Total, plan.Plan.ExecutionPlan.Sha256)
-                .Any(item => item.Stage is "retained" or "recoveredRetained")) continue;
-            RestoreRetainedReferences(instance, database, contracts, lease, resources, id); retained++;
-        }
-        Console.Error.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { kind = "startup.provider-candidates", inspected, retained }));
-    }
-
-    [SupportedOSPlatform("windows")]
-    internal void RestoreRetainedReferences(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        InstanceLease lease, ResourceLeaseManager resources, Guid journalId)
-    {
-        lease.VerifyHeld(instance);
-        var state = AttemptWriterState.Read(instance, database, contracts, journalId);
-        var evidence = new ProviderLauncherEvidence(instance, database, contracts);
-        _ = evidence.RequireAll(state, verifyContents: true);
-        foreach (var item in ProviderLauncherCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
-            .Where(item => item.Stage is "retained" or "recoveredRetained"))
-        {
-            if (item.Stage == "retained" && ProviderLauncherRows.Ended(database, item.Binding, item.Artifact!) is not null) continue;
-            lock (_gate) if (_retained.ContainsKey(item.Binding.LauncherId)) continue;
-            var intent = item.Stage == "retained" ? evidence.Read<ProviderLauncherRetained>(item.Artifact!).Intent :
-                evidence.Read<ProviderLauncherRecovered>(item.Artifact!).Intent ?? throw new IOException("execution_provider_retention_intent_missing");
-            var claims = evidence.Read<ProviderLauncherRetention>(intent).References;
-            ProviderLauncherReferences.RequireSubset(state.Total, claims, item.Binding.ExtensionId);
-            var operationId = Guid.NewGuid();
-            var admission = resources.TryAcquire(operationId, claims);
-            using var root = admission.Lease ?? throw new IOException("execution_provider_retained_references_pending");
-            var retained = root.RetainReferences(resources, operationId, claims);
-            lock (_gate)
-            {
-                if (_retained.Count >= JournalCapacityLimits.MaximumOwnedJobs)
-                { retained.Dispose(); throw new IOException("execution_provider_retained_capacity"); }
-                if (!_retained.TryAdd(item.Binding.LauncherId, new(null, retained, true))) retained.Dispose();
-            }
-        }
-    }
+    private sealed record RetainedEntry(ProviderLauncherLifetime? Live, bool Claimed);
 
     internal sealed class Registration(ExecutionProviderRegistry owner, ExtensionActivation activation,
         CancellationToken token, VerifiedProviderPackage package) : IAsyncDisposable
@@ -236,7 +180,7 @@ public sealed class ExecutionProviderRegistry
             lock (_owner._gate)
             {
                 if (RetainedReservationId == Guid.Empty || !_owner._retained.TryGetValue(RetainedReservationId, out var entry) ||
-                    entry.Live is not null || entry.Recovered is not null || entry.Claimed) throw new IOException("execution_provider_retained_owner_unbound");
+                    entry.Live is not null || entry.Claimed) throw new IOException("execution_provider_retained_owner_unbound");
                 _owner._retained[RetainedReservationId] = entry with { Claimed = true };
             }
             return true;
@@ -245,7 +189,7 @@ public sealed class ExecutionProviderRegistry
         [SupportedOSPlatform("windows")]
         internal void KeepRetained(ProviderLauncherLifetime lifetime)
         {
-            if (lifetime.Binding.ActivationId != ActivationId || lifetime.Binding.ExtensionId != ExtensionId)
+            if (lifetime.Id != RetainedReservationId)
                 throw new IOException("execution_provider_retained_owner_unbound");
             _owner.KeepRetained(lifetime);
         }

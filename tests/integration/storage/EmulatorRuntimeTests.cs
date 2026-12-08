@@ -77,21 +77,8 @@ public sealed class EmulatorRuntimeTests
         fixture.Device(node => node["bootPolls"] = 3);
         _ = fixture.Start(); var receipt = await fixture.Runtime.RunAsync();
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
-        var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new(), null);
-        var registrations = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
-        var launch = Assert.Single(registrations, value => value.Action == ExecutionAndroidAction.LaunchDevice);
-        var intent = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        var collected = reader.Read<AndroidCollectedDocument>(intent.Artifact);
-        Assert.Equal(TargetCleanupVerification.DeviceOffline, collected.Cleanup.Verification);
-        var launchCollection = reader.Collection(state, launch, collected.Commands.Single(value => value.Binding == launch.Binding).Collection, true);
-        var native = reader.Observation(state, launch, launchCollection.Observation, true);
-        Assert.Null(launchCollection.Retention); Assert.Equal(0U, launchCollection.Inventory.ActiveProcesses);
-        Assert.NotEmpty(launchCollection.Inventory.AllFamily);
-        Assert.Equal(AndroidResponseCompletion.NaturalRootExitAndEofBeforeStop, native.Completion);
-        var capture = Assert.Single(ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        Assert.NotNull(capture.Result);
-        new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new(), null)
-            .RequireStopped(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, launch.Binding.StepId);
+        var image = Assert.Single(RunImageIndex.Read(fixture.Runtime.Source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId));
+        Assert.NotNull(image.RelativePath);
     }
 
     [Fact(DisplayName = "An LDPlayer Launch Job Transfers Its Living Family After Main Collection Without Terminating The Retained VM")]
@@ -106,13 +93,9 @@ public sealed class EmulatorRuntimeTests
             File.WriteAllText(fixture.Runtime.Marker + ".main.release", "release");
             var receipt = Assert.IsType<AttemptReceipt>(await running.WaitAsync(TimeSpan.FromSeconds(90)));
             Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
-            var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new(), null);
-            var launch = Assert.Single(AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256), value => value.Action == ExecutionAndroidAction.LaunchDevice);
-            var result = reader.Read<AndroidCollectedDocument>(Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Artifact);
-            var collection = reader.Collection(state, launch, result.Commands.Single(value => value.Binding == launch.Binding).Collection, true);
-            Assert.NotNull(collection.Retention); Assert.True(collection.Inventory.ActiveProcesses > 0); Assert.Equal(0U, collection.Inventory.LimitFlags);
-            Assert.All(collection.Inventory.LivingFamily, process => Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(process)));
-            reader.RequireStopped(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, launch.Binding.StepId);
+            using var marker = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(fixture.Runtime.Directory, "fixture-vm.json")));
+            using var vm = System.Diagnostics.Process.GetProcessById(marker.RootElement.GetProperty("processId").GetInt32());
+            Assert.False(vm.HasExited);
         }
         finally { File.WriteAllText(fixture.Runtime.Marker + ".main.release", "release"); await running.WaitAsync(TimeSpan.FromSeconds(90)); }
     }

@@ -28,7 +28,6 @@ if (args is ["--window-capture-worker"]) return await PreviewCaptureGate.RunAsyn
 if (args is ["execution-retry-hook", .. var executionRetryHookArgs]) return await RetryHookFixture.RunAsync(executionRetryHookArgs);
 if (args is ["provider-fixture-worker", .. var providerArgs]) return await ExecutionProviderFixture.RunAsync(providerArgs);
 if (args is ["project-foreign-reader", .. var projectArgs]) return await ProjectDenialFixture.ForeignAsync(projectArgs);
-if (args is ["execution-target-recovery", .. var pcTargetRecoveryArgs]) return await TargetCrashFixture.RunAsync(pcTargetRecoveryArgs);
 if (args is ["target-recovery-native", .. var targetRecoveryArgs]) return await TargetRecoveryFixture.RunAsync(targetRecoveryArgs);
 if (args is ["info", "-v", "all"] && File.Exists(Path.Combine(AppContext.BaseDirectory, "mumu-discovery-fixture.json")))
     return await MuMuDiscoveryFixture.RunAsync(false);

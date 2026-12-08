@@ -13,7 +13,6 @@ internal sealed record StepWriterIntent(string Format, int Version, string StepI
 {
     public string Role { get; init; } = "process";
     public Guid? JudgementOwnerId { get; init; }
-    public FileLogBaselineReference? FileLogBaseline { get; init; }
 }
 
 internal sealed record StepWriterState(string StepId, string JobName, Guid WriterId, int SessionId,
@@ -21,7 +20,6 @@ internal sealed record StepWriterState(string StepId, string JobName, Guid Write
 {
     public string Role { get; init; } = "process";
     public Guid? JudgementOwnerId { get; init; }
-    public FileLogBaselineReference? FileLogBaseline { get; init; }
 }
 
 internal static class WriterIntentCodec
@@ -68,8 +66,6 @@ internal static class WriterIntentCodec
             if (!MatchesFormat(participant)) continue;
             var item = Decode(participant);
             var step = total.Steps.SingleOrDefault(step => step.StepId == item.StepId) ?? throw Invalid();
-            if (item.Role == "process" && (step.LogTargets.Count != 0) != (item.FileLogBaseline is not null) ||
-                item.Role != "process" && item.FileLogBaseline is not null) throw Invalid();
             if (participant.GetProperty("resourceKey").GetString() != "automation:" + step.ScriptId) throw Invalid();
             if (item.Stage == "registered")
             {
@@ -87,13 +83,13 @@ internal static class WriterIntentCodec
                 if (item.Role == "judgement" && !states.ContainsKey((item.StepId, "process"))) throw Invalid();
                 lastRole[item.StepId] = roleIndex;
                 states.Add((item.StepId, item.Role), new(item.StepId, item.JobName, item.WriterId, item.SessionId, null)
-                    { Role = item.Role, JudgementOwnerId = item.JudgementOwnerId, FileLogBaseline = item.FileLogBaseline });
+                    { Role = item.Role, JudgementOwnerId = item.JudgementOwnerId });
             }
             else
             {
                 if (!states.TryGetValue((item.StepId, item.Role), out var prior) || prior.ClosedElapsedMilliseconds is not null ||
                     prior.JobName != item.JobName || prior.WriterId != item.WriterId || prior.SessionId != item.SessionId ||
-                    prior.JudgementOwnerId != item.JudgementOwnerId || prior.FileLogBaseline != item.FileLogBaseline) throw Invalid();
+                    prior.JudgementOwnerId != item.JudgementOwnerId) throw Invalid();
                 states[(item.StepId, item.Role)] = prior with { ClosedElapsedMilliseconds = item.ElapsedMilliseconds };
             }
         }
@@ -130,7 +126,6 @@ internal static class WriterIntentCodec
     {
         var identity = participant.GetProperty("identity");
         var item = ExecutionParticipantText.Read<StepWriterIntent>(identity, Options, Invalid);
-        if (item.FileLogBaseline is { } baseline) LogBaselineCodec.RequireReference(baseline);
         if (item.Format != Format || item.Version != 1 ||
             string.IsNullOrWhiteSpace(item.StepId) || item.StepId.Length > 120 || item.WriterId == Guid.Empty || item.SessionId < 0 ||
             item.Role is not ("preHook" or "process" or "judgement" or "postHook") || (item.Role == "judgement") != item.JudgementOwnerId.HasValue || item.JudgementOwnerId == Guid.Empty ||

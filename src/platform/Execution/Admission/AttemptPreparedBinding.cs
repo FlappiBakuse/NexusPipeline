@@ -100,14 +100,13 @@ internal static class AttemptPreparedBinding
         if (gate.InstanceId != instance.InstanceId || gate.OperationId != registered.OperationId || gate.Kind != JournalKind.RunAttempt || gate.PlanDigest != registered.PlanDigest)
             throw new IOException("attempt_gate_binding_changed");
         var owner = database.AttemptReads?.Find(journalId);
-        var prefix = owner?.ReadHistoryPrefix(history, gate.State) ?? new(instance, database, contracts, total, plan.ExecutionPlan.Sha256);
-        PreviewDomainCodec.RequireHistory(history.Skip(prefix.Count), total, plan.ExecutionPlan.Sha256, prefix.Previous);
+        var prefix = owner?.ReadHistoryPrefix(history, gate.State) ?? new();
         var previousInvocations = prefix.PreviousInvocations ??= start
             ? ExecutionInvocationHistory.Before(instance, database, contracts, plan, total)
             : System.Collections.Immutable.ImmutableDictionary<string, int>.Empty;
         var participantCount = prefix.Previous?.Root.GetProperty("participants").GetArrayLength() ?? 0;
-        var preceding = prefix.Previous; var baselines = prefix.Baselines;
-        var hookResults = prefix.Hooks; var stepResults = prefix.Results; var targets = prefix.Targets;
+        var preceding = prefix.Previous;
+        var hookResults = prefix.Hooks; var stepResults = prefix.Results;
         foreach (var physical in history.Skip(prefix.Count))
         {
             if (physical.Kind != JournalKind.RunAttempt || physical.Root.GetProperty("operationId").GetString() != plan.OperationId ||
@@ -127,24 +126,7 @@ internal static class AttemptPreparedBinding
                     WriterIntentCodec.Read(preceding.Root, total)) { IsExecutionStart = start, PreviousInvocations = previousInvocations };
                 ExecutionInvocationStore.RequireStructure(instance, database, contracts, beforeInvocation, preceding, physical, ExecutionInvocationCodec.Decode(participant));
             }
-            targets.Observe(physical.Root);
-            var androidStartup = AndroidStartupCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256);
-            var androidCollected = AndroidCollectedCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256);
-            var androidRetention = AndroidRetentionCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256);
-            AttemptWriterState.RequireOwnedJobs(physical.Root, total, plan.ExecutionPlan.Sha256);
-            if ((TargetJobCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256).Length != 0 ||
-                PcStageCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256).Length != 0 ||
-                AndroidControlCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256).Length != 0 ||
-                androidStartup.Length != 0 || androidCollected.Length != 0 || androidRetention.Length != 0) && !start)
-                throw new IOException("execution_target_operation_unbound");
-            var domains = PreviewDomainCodec.Read(physical.Root, total, plan.ExecutionPlan.Sha256);
-            if (domains.Length != 0 && (!start || gate.State != EffectGateState.Entered)) throw PreviewDomainCodec.Invalid();
             var writers = WriterIntentCodec.ReadJobs(physical.Root, total);
-            foreach (var writer in writers.Where(item => item.FileLogBaseline is not null && baselines.Add(item.FileLogBaseline!)))
-            {
-                _ = LogBaselineCodec.Read(instance, writer.FileLogBaseline!, journalId, writer.StepId, writer.JobName,
-                    total.Steps.Single(step => step.StepId == writer.StepId).LogTargets);
-            }
             var cancellation = DispatchIntentCodec.Read(physical.Root, total);
             var results = StepResultCodec.Read(physical.Root, total);
             var hooks = HookResultCodec.Read(physical.Root, total);
@@ -156,7 +138,6 @@ internal static class AttemptPreparedBinding
                 stepResults.Add(new(intent.Binding, intent, intent.Stage == "collected"));
             }
             var providers = ProviderTerminalCodec.Read(physical.Root, total);
-            var launchers = ProviderLauncherCodec.ReadAll(physical.Root, total, plan.ExecutionPlan.Sha256);
             _ = BindingSuppressionCodec.Read(physical.Root, total);
             var retryHooks = RetryHookCodec.Read(physical.Root, total);
             if (retryHooks.Length != 0 && !start) throw RetryHookEvidence.Invalid();
@@ -172,23 +153,20 @@ internal static class AttemptPreparedBinding
                 if (priorSteps.Length >= total.Steps.Count || total.Steps[priorSteps.Length].StepId != skip.StepId)
                     throw new IOException("execution_binding_skip_invalid");
             }
+            foreach (var added in physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount).Where(TargetResult.Matches))
+            {
+                var identity = added.GetProperty("identity");
+                var stepId = identity.GetProperty("stepId").GetString()!;
+                var result = TargetResult.Read(physical.Root, stepId);
+                var step = total.Steps.SingleOrDefault(item => item.StepId == stepId);
+                if (!start || gate.State != EffectGateState.Entered || physical.Phase != JournalPhase.Applying ||
+                    step is null || step.Target is null && step.Provider?.Launcher is null ||
+                    result?.Engine is not (EngineOutcome.Succeeded or EngineOutcome.Failed or EngineOutcome.Unknown) ||
+                    string.IsNullOrEmpty(result.Reason) || !results.Any(item => item.IsCollected && item.Binding.StepId == stepId))
+                    throw new IOException("execution_target_result_unbound");
+            }
             var coverage = StepResultCodec.Coverage(physical.Root, total);
             var terminal = AttemptResultCodec.Read(physical.Root, plan);
-            if (physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount).Any(PreviewDomainCodec.IsParticipant) &&
-                physical.Phase is not (JournalPhase.Applying or JournalPhase.Quarantined)) throw PreviewDomainCodec.Invalid();
-            if (physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount).Any(TargetJobCodec.IsParticipant) &&
-                (gate.State != EffectGateState.Entered || physical.Phase is not (JournalPhase.Applying or JournalPhase.Quarantined)))
-                throw new IOException("execution_target_stage_unbound");
-            if (physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount).Any(PcStageCodec.IsParticipant) &&
-                (gate.State != EffectGateState.Entered || physical.Phase != JournalPhase.Applying))
-                throw new IOException("execution_pc_target_stage_unbound");
-            if (physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount).Any(participant =>
-                    AndroidControlCodec.IsParticipant(participant) || AndroidStartupCodec.IsParticipant(participant) ||
-                    AndroidCollectedCodec.IsParticipant(participant) || AndroidRetentionCodec.IsParticipant(participant)) &&
-                (gate.State != EffectGateState.Entered || physical.Phase != JournalPhase.Applying))
-                throw new IOException("execution_android_stage_unbound");
-            if (launchers.Length != 0 && (!start || gate.State != EffectGateState.Entered))
-                throw new IOException("execution_provider_launcher_operation_unbound");
             if (providers.Length != 0 && !start) throw new IOException("execution_provider_operation_unbound");
             foreach (var added in providers.Where(item => item.BeforeRevision == physical.Revision - 1))
                 if (physical.Phase != JournalPhase.Applying || gate.State != EffectGateState.Entered)
@@ -226,13 +204,7 @@ internal static class AttemptPreparedBinding
             {
                 var added = providers.Single(item => item.Binding.StepId == participant.GetProperty("identity").GetProperty("binding").GetProperty("stepId").GetString());
                 if (added.BeforeRevision != physical.Revision - 1) throw new IOException("execution_provider_publication_unbound");
-                var replay = new ProviderControlReader(instance, database, contracts).Read(added.Binding, added.Artifact);
-                if (replay.Terminal != added.Decision) throw new IOException("execution_provider_terminal_unbound");
             }
-            foreach (var participant in physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount)
-                .Where(ProviderLauncherCodec.IsParticipant))
-                if (physical.Phase is not (JournalPhase.Applying or JournalPhase.Quarantined))
-                    throw new IOException("execution_provider_launcher_stage_unbound");
             foreach (var added in physical.Root.GetProperty("participants").EnumerateArray().Skip(participantCount).Where(RetryHookCodec.IsParticipant))
             {
                 var item = retryHooks.Single(item => item.StepId == added.GetProperty("identity").GetProperty("stepId").GetString() &&
@@ -262,33 +234,12 @@ internal static class AttemptPreparedBinding
             }
             if (terminal is not null) VerifyTerminal(plan, total, physical.Root, gate, cancellation, coverage, terminal);
         }
-        targets.Verify();
-        using var androidReadScope = new AndroidEvidenceScope(total, database);
-        var androidReader = new AndroidControlEvidence(instance, database, contracts, androidReadScope);
-        var captures = new CaptureEvidenceReader(instance, database, contracts).ReadMetadata(registered, plan, total, history, androidReader);
-        if (captures.Length != 0 && (!start || gate.State != EffectGateState.Entered)) throw ExecutionCaptureCodec.Invalid();
-        if (history[^1].Phase is JournalPhase.Applied or JournalPhase.Committed)
-        {
-            ExecutionCaptureCodec.RequireResolved(history[^1].Root, total, plan.ExecutionPlan.Sha256, null);
-            PreviewDomainCodec.RequireResolved(history[^1].Root, total, plan.ExecutionPlan.Sha256, null);
-        }
         VerifyHistoricalEvidence(instance, database, contracts, registered, plan, total, history[^1], hookResults, stepResults);
-        // This owned total cannot escape until Read returns; every evidence access still reads its current file and SQL facts.
-        _ = androidReader.ReadReferences(history[^1].Root, total, plan.ExecutionPlan.Sha256);
-        _ = new ProviderLauncherEvidence(instance, database, contracts)
-            .RequireAll(history[^1].Root, total, plan.ExecutionPlan.Sha256, verifyContents: true);
-        ProviderLauncherRows.Verify(database, history[^1].Root, total, plan.ExecutionPlan.Sha256);
-        var androidEvidence = new AndroidResultEvidence(instance, database, contracts, androidReader);
-        foreach (var startup in AndroidStartupCodec.Read(history[^1].Root, total, plan.ExecutionPlan.Sha256))
-            _ = androidEvidence.RequireStartup(history[^1].Root, total, plan.ExecutionPlan.Sha256, startup, verifyContent: true);
-        foreach (var collected in AndroidCollectedCodec.Read(history[^1].Root, total, plan.ExecutionPlan.Sha256))
-            _ = androidEvidence.RequireCollected(history[^1].Root, total, plan.ExecutionPlan.Sha256, collected, verifyContent: true);
         foreach (var step in total.Steps.Where(step => step.Hooks is { Count: > 0 } || step.Target?.Kind == "android"))
-            _ = BindingOutputBudget.UsedFromValidatedRead(instance, database, contracts, registered, plan, total, history[^1], step.StepId, androidReader);
+            _ = BindingOutputBudget.UsedFromValidatedRead(instance, database, contracts, registered, plan, total, history[^1], step.StepId);
         _ = new RetryHookEvidence(instance, database, contracts).RequireAll(plan, total, history[^1].Root, verifyContents: true);
         if (start)
         {
-            TargetRootFacts.Verify(instance, database, contracts, journalId, total, plan.ExecutionPlan.Sha256, history[^1].Root, gate.State);
             AttemptWriterState.VerifySql(database, registered, projected, total, plan.ExecutionPlan.Sha256, gate);
             _ = ExecutionCancellationRows.Verify(database, registered, plan, total, history[^1].Root, projected.Root);
             using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
@@ -303,7 +254,7 @@ internal static class AttemptPreparedBinding
             registered.Phase == JournalPhase.Committed && receipt is null) throw new IOException("attempt_receipt_projection_unbound");
         owner?.RememberHistory(prefix, history, gate.State);
         return new(plan, history[^1], start, total,
-            new AttemptValidatedRead(history, captures, total, plan.ExecutionPlan.Sha256, previousInvocations));
+            new AttemptValidatedRead(history, total, plan.ExecutionPlan.Sha256, previousInvocations));
     }
 
     private static void VerifyHistoricalEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
@@ -399,6 +350,6 @@ internal sealed class AttemptPreparedProjection(OperationStateStore store, Opera
     {
         _ = receipts;
         var state = AttemptWriterState.Read(store.Instance, registry.Database, store.Contracts, Guid.Parse(plan.JournalId));
-        ExecutionAttemptProjection.Synchronize(store.Instance, registry.Database, store.Contracts, state, verifiedNoEffects, observer, null, null);
+        ExecutionAttemptProjection.Synchronize(store.Instance, registry.Database, store.Contracts, state, verifiedNoEffects, observer, null);
     }
 }

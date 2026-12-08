@@ -35,11 +35,6 @@ internal static class JournalCapacityPolicy
     internal static ExecutionJournalCapacity Measure(ExecutionPlan plan)
     {
         if (plan.Steps.Count == 0) throw new ArgumentException("execution_steps_invalid");
-        var androidJobs = plan.Steps.Where(step => step.Target?.Kind == "android")
-            .Sum(step => AndroidControlCapacity.Derive(step).MaximumCommands * checked((int)(step.MaximumAttempts ?? 1)));
-        // A rejected job bound must not allocate one journal event for every second of a multi-day wait.
-        if (androidJobs > JournalCapacityLimits.MaximumOwnedJobs)
-            return new(0, 0, 0, 0, 0, JournalCapacityLimits.MaximumOwnedJobs + 1) { IsCompleteMeasurement = false };
         var events = new List<(long Bytes, int Participants, int Receipts)>();
         foreach (var step in plan.Steps)
         {
@@ -55,8 +50,6 @@ internal static class JournalCapacityPolicy
                             new BlobReference($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest)).ToImmutableArray())
                             { TaskRetry = RetryCapacity(step) }, step.ScriptId), null);
                 AddStep(events, step);
-                if (plan.CaptureRuntime is not null && ExecutionCaptureInputs.IsSupported(step))
-                { AddCapture(events, step); AddPreviewDomain(events, step); }
             }
         }
         AddFinalization(events, plan);
@@ -80,9 +73,7 @@ internal static class JournalCapacityPolicy
         history = checked(history + size * phaseOnlyRevisions);
         return new(1L + events.Count + phaseOnlyRevisions, size, history,
             events.Sum(item => item.Participants), events.Sum(item => item.Receipts), plan.Steps.Sum(step => checked((int)(step.MaximumAttempts ?? 1)) *
-                (1 + (step.Hooks?.Count ?? 0) +
-                (plan.CaptureRuntime is not null && ExecutionCaptureInputs.IsSupported(step) ? (MuMuCaptureSequence.IsPaired(step) ? MuMuCaptureSequence.MaximumJobs : 1) + 1 : 0) +
-                (step.Target is { Kind: "pc", LaunchByHost: true } ? 1 : 0) + (step.Provider?.Launcher is null ? 0 : 1))) + checked((int)androidJobs));
+                (1 + (step.Hooks?.Count ?? 0))));
     }
 
     private static ExecutionTaskRetry? RetryCapacity(ExecutionPlanStep step)
@@ -96,7 +87,7 @@ internal static class JournalCapacityPolicy
             new string('名', 32) + "_" + new string('名', 32) + "_main.log";
         var raw = new RawOutputReference(path, Placeholder, long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue,
             RawOutputCodec.MaximumObservedBytes, long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue, true, true,
-            new string('x', 80), new(path, long.MaxValue - 100, long.MaxValue));
+            new string('x', 80), true);
         return new(binding, raw, reference, new(ids, ids));
     }
 
@@ -104,22 +95,13 @@ internal static class JournalCapacityPolicy
     {
         Add(events, BindingSkipCodec.Participant(new(BindingSkipCodec.Format, 1, step.StepId,
             "execution_queue_dependency_not_successful", DateTimeOffset.MaxValue, int.MaxValue), step.ScriptId), null);
-        AddTarget(events, step);
-        if (step.Provider?.Launcher is not null)
-        {
-            var launcher = new ProviderLauncherBinding(Placeholder, Placeholder, Placeholder, Placeholder, step.StepId,
-                Placeholder, "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest, Placeholder,
-                step.Provider.ExtensionId, step.Provider.EntryId);
-            foreach (var stage in new[] { "registered", "root", "started" }
-                .Concat(Enumerable.Repeat("retentionPrepared", ProviderLauncherCodec.MaximumRetentionIntents)).Append("retained"))
-                Add(events, ProviderLauncherCodec.Participant(new(ProviderLauncherCodec.Format, 1, launcher, stage,
-                    stage == "registered" ? null : new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest), default), step.ScriptId), null);
-        }
+        if (step.Target is not null || step.Provider?.Launcher is not null)
+            Add(events, TargetResult.Participant(new(TargetResult.FormatId, step.StepId, EngineOutcome.Unknown,
+                "execution_android_shutdown_unverified"), step.ScriptId), null);
         var job = "Local\\NexusWorker-" + Placeholder.ToString("N");
         foreach (var stage in new[] { "registered", "closed" })
             Add(events, WriterIntentCodec.Participant(new(WriterIntentCodec.Format, 1, step.StepId, stage, job,
-                Placeholder, int.MaxValue, stage == "closed" ? 922337203685477 : null)
-                { FileLogBaseline = step.LogTargets.Count == 0 ? null : new("data/logs/runs/2026-01-01/run/a01_01_user_script_main.log", long.MaxValue - 100, long.MaxValue) }, step.ScriptId), null);
+                Placeholder, int.MaxValue, stage == "closed" ? 922337203685477 : null), step.ScriptId), null);
         foreach (var _ in step.Hooks ?? [])
             for (var count = 0; count < ExecutionHookInputs.MaximumJournalEvents; count++)
                 events.Add((ExecutionHookInputs.MaximumJournalEventBytes, 1, 0));
@@ -128,86 +110,11 @@ internal static class JournalCapacityPolicy
         if (step.Provider is not null)
             Add(events, ProviderTerminalCodec.Participant(new(ProviderTerminalCodec.Format, 1, binding,
                 Placeholder, step.Provider.EntryId, JournalCapacityLimits.MaximumRevisions,
-                new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest),
                 new(EngineOutcome.Failed, new string('z', 80), ProviderProtocolState.MaximumEvents)), step.ScriptId), null);
         foreach (var stage in new[] { "observed", "observed", "collected" })
             Add(events, StepResultCodec.Participant(new(StepResultCodec.Format, 1, binding, stage,
                 new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest), EngineOutcome.NotStarted, BusinessOutcome.NotApplicable,
                 9007199254740991, new string('\uffff', 120)), step.ScriptId), null);
-    }
-
-    private static void AddCapture(List<(long Bytes, int Participants, int Receipts)> events, ExecutionPlanStep step)
-    {
-        var primary = new StepEvidenceBinding(Placeholder, Placeholder, Placeholder, Placeholder, Placeholder, step.StepId,
-            "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest);
-        var capture = new ExecutionCaptureBinding(primary, Placeholder, Digest, "Local\\NexusWorker-" + Placeholder.ToString("N"));
-        var stages = new List<string> { "source", "root" };
-        if (MuMuCaptureSequence.IsPaired(step))
-            foreach (var sequence in Enumerable.Range(1, MuMuCaptureSequence.MaximumCommands))
-            {
-                stages.Add(MuMuCaptureSequence.Stage(sequence, observed: false));
-                stages.Add(MuMuCaptureSequence.Stage(sequence, observed: true));
-            }
-        stages.Add("collected");
-        foreach (var stage in stages)
-            Add(events, ExecutionCaptureCodec.Participant(new(ExecutionCaptureCodec.Format, 1, capture, stage,
-                JournalCapacityLimits.MaximumRevisions, new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest)), step.ScriptId), null);
-    }
-
-    private static void AddPreviewDomain(List<(long Bytes, int Participants, int Receipts)> events, ExecutionPlanStep step)
-    {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var producer = NexusPipeline.Platform.Storage.Sqlite.JournalWriterRegistration.CurrentWriter.Process;
-        var primary = new StepEvidenceBinding(Placeholder, Placeholder, Placeholder, Placeholder, Placeholder, step.StepId,
-            "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest);
-        var root = producer with { ProcessId = int.MaxValue, CreatedAtUtc = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
-            ImagePath = step.ExecutablePath };
-        var source = new PreviewDomainSource(primary, Digest, PreviewDomainCodec.Name(primary, Digest),
-            producer, root, 0x2208, 64, 268435456);
-        foreach (var stage in new[] { "open", "closed" })
-            Add(events, PreviewDomainCodec.Participant(new(PreviewDomainCodec.Format, 1, source,
-                stage, JournalCapacityLimits.MaximumRevisions, stage == "closed" ? uint.MaxValue : null), step.ScriptId), null);
-    }
-
-    private static void AddTarget(List<(long Bytes, int Participants, int Receipts)> events, ExecutionPlanStep step)
-    {
-        if (step.Target?.Kind == "android") { AddAndroidTarget(events, step); return; }
-        if (step.Target is not { Kind: "pc" }) return;
-        Add(events, PcStageCodec.Participant(new(PcStageCodec.Format, 1,
-            new(Placeholder, Placeholder, Placeholder, Placeholder, step.StepId, Digest), TargetExecutionOutcome.StoppedByRequest,
-            DispatchIntentCodec.TargetReason, new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest)), step.ScriptId), null);
-        if (!step.Target.LaunchByHost) return;
-        var binding = new ExecutionTargetBinding(Placeholder, Placeholder, Placeholder, Placeholder, step.StepId,
-            Placeholder, "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest);
-        var stages = new[] { "registered", "root", "ready" }
-            .Concat(Enumerable.Repeat("retentionPrepared", TargetJobCodec.MaximumRetentionIntents)).Append("recoveredRetained");
-        foreach (var stage in stages)
-            Add(events, TargetJobCodec.Participant(new(TargetJobCodec.Format, 1, binding, stage,
-                stage == "registered" ? null : new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest)), step.ScriptId), null);
-    }
-
-    private static void AddAndroidTarget(List<(long Bytes, int Participants, int Receipts)> events, ExecutionPlanStep step)
-    {
-        var limits = AndroidControlCapacity.Derive(step);
-        var binding = new ExecutionTargetBinding(Placeholder, Placeholder, Placeholder, Placeholder, step.StepId,
-            Placeholder, "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest);
-        var reference = new BlobReference($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest);
-        for (var sequence = 0; sequence < limits.MaximumCommands; sequence++)
-            Add(events, AndroidControlCodec.Participant(new(AndroidControlCodec.RegistrationFormat, 1, binding,
-                1023, AndroidCommandPurpose.CleanupApplication, ExecutionAndroidAction.StartApplication,
-                reference, Digest, reference, reference), step.ScriptId), null);
-        var control = new AndroidControlBinding(Placeholder, Placeholder, Placeholder, Placeholder, step.StepId, Digest);
-        var commands = Enumerable.Range(0, checked((int)limits.MaximumCommands)).Select(sequence =>
-            new TargetCommandFact(Placeholder, sequence, EngineOutcome.Succeeded, new string('f', 80))
-            { Kind = TargetCommandKind.ReadOnlyProbe, Observation = TargetCommandObservation.Contradictory }).ToImmutableArray();
-        Add(events, AndroidStartupCodec.Participant(new(AndroidStartupCodec.Format, 1, control,
-            TargetExecutionOutcome.ReadinessTimedOut, new string('f', 80), commands.Take(checked((int)limits.StartupCommands)).ToImmutableArray(), reference), step.ScriptId), null);
-        Add(events, AndroidCollectedCodec.Participant(new(AndroidCollectedCodec.Format, 1, control, reference,
-            commands, new(TargetCleanupOutcome.Completed, new string('f', 80))
-            { Verification = TargetCleanupVerification.DeviceOffline, ConfirmationCommands = [Placeholder, Placeholder] }), step.ScriptId), null);
-        if (step.Target?.Android?.Emulator is null) return;
-        foreach (var stage in new[] { AndroidRetentionCodec.Prepared, AndroidRetentionCodec.Retained })
-            Add(events, AndroidRetentionCodec.Participant(new(AndroidRetentionCodec.Format, 1, binding, stage, reference), step.ScriptId), null);
     }
 
     private static void AddFinalization(List<(long Bytes, int Participants, int Receipts)> events, ExecutionPlan plan)

@@ -64,7 +64,7 @@ internal static class RunSummaryArchive
             transaction.Commit();
         }
         if (receipts.Count != final.Facts.Ordinal || receipts[^1] != final || final.Facts != record.FinalAttempt) throw Invalid();
-        var reader = new ExecutionLogReader(instance, database, contracts);
+        var reader = new ExecutionRunReport(instance, database, contracts);
         var attempts = receipts.Select(receipt => new RunSummaryAttempt(receipt.Facts,
             reader.ReadReport(receipt.Facts.RunId, receipt.Facts.AttemptId),
             RunImageIndex.Read(instance, receipt.Facts.RunId, receipt.Facts.AttemptId))

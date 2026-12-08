@@ -182,8 +182,7 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, NexusStateDat
         {
             raw = RawOutputCodec.Read(_blobs, binding, output);
             outputEvidence = (output, raw);
-            if (verifyContents) _ = FileLogEvidence.Require(instance, contracts, context.Total, binding, context.Job.FileLogBaseline, raw);
-            if (raw.FileLogBaseline != context.Job.FileLogBaseline) throw Invalid();
+            if (raw.ReadsFiles != context.Total.Steps.Single(step => step.StepId == binding.StepId).LogTargets.Count > 0) throw Invalid();
             if (collected && !raw.IsFinal) throw Invalid();
         }
         if (document.Stop is { } stop)
@@ -191,19 +190,6 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, NexusStateDat
             if (context.Job.ClosedElapsedMilliseconds is null || stop.ElapsedMilliseconds > context.Job.ClosedElapsedMilliseconds ||
                 raw is null || stop.ObservedBytes > raw.ObservedBytes) throw Invalid();
             if (verifyContents) VerifyStop(context.Total, binding.StepId, document, stop);
-        }
-        if (document.ProviderControl is { } providerControl)
-        {
-            var reader = new ProviderControlReader(instance, database, contracts);
-            if (verifyContents) _ = reader.Read(binding, providerControl);
-            references?.AddRange(reader.ReadReferences(binding, providerControl));
-        }
-        else if (context.Total.Steps.Single(step => step.StepId == binding.StepId).Provider is not null &&
-            document.Root is not null && document.Stage == "collected")
-        {
-            var published = ProviderTerminalCodec.Read(new OperationStateStore(instance, contracts).Read(binding.ParentJournalId).Root, context.Total)
-                .SingleOrDefault(item => item.Binding == binding);
-            if (published is not null) throw Invalid();
         }
         ExecutionAdapterObservation? adapterObservation = null;
         if (document.TaskAdapter is { } adapter)
@@ -217,8 +203,8 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, NexusStateDat
         }
         if (document.WorkspaceOutput is { } workspaceOutput)
         {
-            var outputReferences = ProviderOutputCodec.Read(instance, database, contracts, binding, workspaceOutput,
-                document.ProviderControl ?? throw Invalid(), document.Closure ?? throw Invalid(), verifyContents);
+            var outputReferences = ProviderWorkspaceOutput.Read(instance, database, contracts, binding, workspaceOutput,
+                document.Closure ?? throw Invalid(), verifyContents);
             references?.AddRange(outputReferences);
         }
         var evidence = (document, outputEvidence);

@@ -292,42 +292,6 @@ CREATE TABLE journal_writer_job_roots (
     PRIMARY KEY(journal_id,writer_id,job_name),
     FOREIGN KEY(journal_id,writer_id,job_name) REFERENCES journal_writer_jobs(journal_id,writer_id,job_name)) STRICT;
 
-CREATE TABLE execution_target_command_jobs (
-    journal_id TEXT NOT NULL,
-    command_id TEXT NOT NULL CHECK(length(command_id)=36),
-    step_id TEXT NOT NULL CHECK(length(step_id) BETWEEN 1 AND 80),
-    command_sequence INTEGER NOT NULL CHECK(command_sequence BETWEEN 0 AND 1023),
-    job_name TEXT NOT NULL CHECK(length(job_name)=50),
-    writer_id TEXT NOT NULL,
-    document_json TEXT NOT NULL CHECK(length(document_json) BETWEEN 1 AND 2097152),
-    PRIMARY KEY(journal_id,command_id),
-    UNIQUE(journal_id,command_id,command_sequence),
-    UNIQUE(journal_id,job_name),
-    FOREIGN KEY(journal_id,writer_id) REFERENCES journal_writers(journal_id,writer_id)) STRICT;
-
-CREATE TABLE execution_target_job_roots (
-    journal_id TEXT NOT NULL,
-    target_id TEXT NOT NULL CHECK(length(target_id)=36),
-    step_id TEXT NOT NULL CHECK(length(step_id) BETWEEN 1 AND 80),
-    job_name TEXT NOT NULL CHECK(length(job_name)=50),
-    writer_id TEXT NOT NULL,
-    session_id INTEGER NOT NULL CHECK(session_id>=0),
-    total_plan_sha256 TEXT NOT NULL CHECK(length(total_plan_sha256)=64),
-    process_id INTEGER NOT NULL CHECK(process_id>0),
-    created_file_time INTEGER NOT NULL CHECK(created_file_time>0),
-    image_path TEXT NOT NULL CHECK(length(image_path) BETWEEN 1 AND 32767),
-    image_sha256 TEXT NOT NULL CHECK(length(image_sha256) IN (0,64)),
-    user_sid TEXT NOT NULL CHECK(length(user_sid)<=256),
-    elevated INTEGER NOT NULL CHECK(elevated IN (0,1)),
-    command_sequence INTEGER CHECK(command_sequence BETWEEN 0 AND 1023),
-    CHECK((command_sequence IS NULL AND image_sha256='' AND user_sid='' AND elevated=0) OR
-          (command_sequence IS NOT NULL AND length(image_sha256)=64 AND length(user_sid) BETWEEN 1 AND 256)),
-    PRIMARY KEY(journal_id,target_id),
-    UNIQUE(journal_id,job_name),
-    FOREIGN KEY(journal_id,writer_id) REFERENCES journal_writers(journal_id,writer_id),
-    FOREIGN KEY(journal_id,target_id,command_sequence)
-        REFERENCES execution_target_command_jobs(journal_id,command_id,command_sequence)) STRICT;
-
 CREATE TABLE journal_writer_job_closures (
     journal_id TEXT NOT NULL,
     writer_id TEXT NOT NULL,
@@ -403,40 +367,6 @@ CREATE TABLE binding_history_successes (
     PRIMARY KEY(run_id,binding_id)) STRICT;
 
 CREATE INDEX binding_history_successes_day ON binding_history_successes(binding_id,started_at_utc_ticks);
-
-CREATE TABLE execution_provider_launcher_roots (
-    journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id),
-    launcher_id TEXT NOT NULL CHECK(length(launcher_id)=36),
-    step_id TEXT NOT NULL,
-    job_name TEXT NOT NULL CHECK(length(job_name)=50),
-    writer_id TEXT NOT NULL,
-    session_id INTEGER NOT NULL CHECK(session_id>=0),
-    total_plan_sha256 TEXT NOT NULL CHECK(length(total_plan_sha256)=64),
-    activation_id TEXT NOT NULL CHECK(length(activation_id)=36),
-    extension_id TEXT NOT NULL,
-    entry_id TEXT NOT NULL,
-    process_id INTEGER NOT NULL CHECK(process_id>0),
-    created_file_time INTEGER NOT NULL CHECK(created_file_time>0),
-    image_path TEXT NOT NULL,
-    image_sha256 TEXT NOT NULL CHECK(length(image_sha256)=64),
-    user_sid TEXT NOT NULL,
-    elevated INTEGER NOT NULL CHECK(elevated IN (0,1)),
-    PRIMARY KEY(journal_id,launcher_id),
-    UNIQUE(journal_id,job_name),
-    FOREIGN KEY(journal_id,writer_id) REFERENCES journal_writers(journal_id,writer_id)) STRICT;
-
-CREATE TABLE execution_provider_launcher_ended (
-    journal_id TEXT NOT NULL,
-    launcher_id TEXT NOT NULL,
-    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    retained_path TEXT NOT NULL,
-    retained_size INTEGER NOT NULL CHECK(retained_size BETWEEN 1 AND 2097152),
-    retained_sha256 TEXT NOT NULL CHECK(length(retained_sha256)=64),
-    artifact_path TEXT NOT NULL,
-    artifact_size INTEGER NOT NULL CHECK(artifact_size BETWEEN 1 AND 2097152),
-    artifact_sha256 TEXT NOT NULL CHECK(length(artifact_sha256)=64),
-    PRIMARY KEY(journal_id,launcher_id),
-    FOREIGN KEY(journal_id,launcher_id) REFERENCES execution_provider_launcher_roots(journal_id,launcher_id)) STRICT;
 
 CREATE TABLE schedule_state (
     occurrence_id TEXT PRIMARY KEY,
@@ -552,7 +482,6 @@ CREATE TABLE operation_state_children (
 ) STRICT;
 CREATE INDEX operation_state_children_parent ON operation_state_children(parent_id,journal_id);
 
-CREATE INDEX execution_target_roots_step ON execution_target_job_roots(journal_id,step_id);
 
 INSERT INTO "recovery_index_state" VALUES(1,0,1);
 

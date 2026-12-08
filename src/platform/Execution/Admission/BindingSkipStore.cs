@@ -38,7 +38,7 @@ internal sealed class BindingSkipStore(RuntimeInstance instance, NexusStateDatab
         _ = WriterIntentCodec.ReadJobs(JournalDocument.Read(bytes, contracts).Root, state.Total);
         new OperationStateStore(instance, contracts).Append(journalId, state.Latest.Revision, bytes, null, false);
         ExecutionAttemptProjection.Synchronize(instance, database, contracts,
-            AttemptWriterState.Read(instance, database, contracts, journalId), false, null, null, null);
+            AttemptWriterState.Read(instance, database, contracts, journalId), false, null, null);
         return true;
     });
 

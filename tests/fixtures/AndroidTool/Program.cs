@@ -132,6 +132,8 @@ internal static class Program
         if (args.SequenceEqual(new[] { "adb", "-v", args[2], "connect" })) return "connect";
         if (args.SequenceEqual(new[] { "adb", "-v", args[2], "shell", "dumpsys", "window" })) return "foreground";
         if (args.SequenceEqual(new[] { "adb", "-v", args[2], "shell", "am", "start", "-n", device.Package + "/.Main" })) return "start";
+        if (args.SequenceEqual(new[] { "adb", "-v", args[2], "shell", "am", "start", "-a", "android.intent.action.MAIN",
+            "-c", "android.intent.category.LAUNCHER", "-p", device.Package })) return "start";
         if (args[0] == "adb" && DeviceInputFixture.Action(args[3..]) is { } input) return input;
         throw new IOException("fixture_mumu_argv_changed");
     }

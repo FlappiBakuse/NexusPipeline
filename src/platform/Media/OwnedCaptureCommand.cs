@@ -54,8 +54,9 @@ internal static class OwnedCaptureCommand
             var cleanup = new CleanupFailures();
             try
             {
-                var stopped = await PreparedStoppedTarget.StopAsync(job, stopTimeout).ConfigureAwait(false);
-                inventory = stopped.Use(job, actual => actual);
+                if (!await job.StopAsync(stopTimeout).ConfigureAwait(false))
+                    throw new IOException("execution_target_stop_unconfirmed");
+                inventory = job.CaptureTargetInventory();
             }
             catch (Exception error) { cleanup.Add(error); }
             if (output is not null) cleanup.Attempt(output.Dispose);

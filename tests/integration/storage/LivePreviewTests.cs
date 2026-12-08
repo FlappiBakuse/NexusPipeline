@@ -46,7 +46,7 @@ public sealed class LivePreviewTests
         var marker = Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-running");
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         Guid binding; long settingsRevision;
-        using (var lease = InstanceLease.Acquire(instance, new()))
+        using (var lease = catalog.Lease)
         {
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-startup-inspection"),
                 new DomainDatabaseInspection(instance, new()), null);

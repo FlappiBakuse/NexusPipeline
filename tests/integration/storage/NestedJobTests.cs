@@ -46,15 +46,12 @@ public sealed class NestedJobTests
                 Assert.Contains(helperIdentity, nested.LivingFamily); Assert.Contains(helperIdentity, whole.LivingFamily);
                 Assert.All(nested.AllFamily, member => Assert.Contains(member, whole.AllFamily));
                 File.WriteAllBytes(Path.Combine(root, "nested-membership.json"), JsonSerializer.SerializeToUtf8Bytes(new { nested, whole }));
-                if (stopParentFirst) _ = await PreparedStoppedTarget.StopAsync(parent, TimeSpan.FromSeconds(5));
-                var stopped = await PreparedStoppedTarget.StopAsync(child, TimeSpan.FromSeconds(5));
+                if (stopParentFirst) Assert.True(await parent.StopAsync(TimeSpan.FromSeconds(5)));
+                Assert.True(await child.StopAsync(TimeSpan.FromSeconds(5)));
                 Assert.Equal(1, await child.AwaitRootAsync(helper, TimeSpan.FromSeconds(5), default));
-                stopped.Use(child, inventory =>
-                {
-                    Assert.Contains(helperIdentity, inventory.AllFamily);
-                    Assert.Empty(inventory.LivingFamily); Assert.Equal(0u, inventory.ActiveProcesses);
-                    return true;
-                });
+                var inventory = child.CaptureTargetInventory();
+                Assert.Contains(helperIdentity, inventory.AllFamily);
+                Assert.Empty(inventory.LivingFamily); Assert.Equal(0u, inventory.ActiveProcesses);
                 Assert.Equal(0, await output.StandardOutput.ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
                 Assert.Equal(0, await output.StandardError.ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
                 Assert.Equal(stopParentFirst, parent.ReadExitCode(window) is not null);
@@ -70,8 +67,8 @@ public sealed class NestedJobTests
         }
         finally
         {
-            _ = await PreparedStoppedTarget.StopAsync(child, TimeSpan.FromSeconds(5));
-            _ = await PreparedStoppedTarget.StopAsync(parent, TimeSpan.FromSeconds(5));
+            Assert.True(await child.StopAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(await parent.StopAsync(TimeSpan.FromSeconds(5)));
         }
     }
 }

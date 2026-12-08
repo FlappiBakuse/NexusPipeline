@@ -11,7 +11,7 @@ internal sealed record ExecutionStepInput(ExecutionPlanStep Step, IReadOnlyList<
 internal static class ExecutionStepInputs
 {
     internal static ExecutionStepInput Read(ExecutionSelectionItem item, IReadOnlyList<ConfigurationRevision> configurations, RuntimePayloadStore blobs, PlanInputLease inputs,
-        ExecutionJudgementRuntime? judgementRuntime, NexusPipeline.Platform.Emulation.EmulatorPlanSource? emulator, bool initialize)
+        ExecutionJudgementRuntime? judgementRuntime, NexusPipeline.Platform.Emulation.EmulatorPlanSource? emulator, bool initialize, PreparedMuMuDiscovery? discovery)
     {
         if (item.Script.AdapterResources.IsEmpty)
             foreach (var entry in configurations.SelectMany(source => source.Tree.Entries).Where(entry => entry.Kind == FileObjectKind.File)
@@ -40,7 +40,7 @@ internal static class ExecutionStepInputs
             LogTargets = initialize ? [] : item.Script.LogPaths.Select((path, index) => ExecutionLogSelectors.Capture(index,
                 ExecutionLogSelectors.Declaration(roots[path.RootId].Path, path.RelativePath))).ToArray(), UpdateConfigurationAtFinish = !initialize && item.Script.UpdateConfigurationAtFinish,
             JudgementWorker = initialize ? null : ExecutionJudgementImages.Capture(item.Script.Judgement, judgementRuntime),
-            Target = initialize ? null : ExecutionTargetInputs.Capture(item.Script.Target, roots, emulator, inputs),
+            Target = initialize ? null : ExecutionTargetInputs.Capture(item.Script.Target, roots, emulator, inputs, discovery, blobs),
             Hooks = initialize ? null : ExecutionHookInputs.Read(item.Binding, workingDirectory, workingDirectoryIdentity, roots, inputs)
         };
         if (configurations.Count != step.ConfigurationTargets.Count) throw new IOException("execution_configuration_slots_unbound");

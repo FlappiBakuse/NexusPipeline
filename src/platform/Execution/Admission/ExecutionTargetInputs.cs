@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Automation;
 using System.Text.Json;
 using NexusPipeline.Extensibility.Protocol;
@@ -10,7 +11,7 @@ namespace NexusPipeline.Platform.Execution;
 internal static class ExecutionTargetInputs
 {
     internal static WireTarget? Capture(NexusPipeline.Core.Automation.AutomationTarget? target, IReadOnlyDictionary<Guid, AutomationRoot> roots,
-        EmulatorPlanSource? emulator, PlanInputLease? inputs)
+        EmulatorPlanSource? emulator, PlanInputLease? inputs, PreparedMuMuDiscovery? discovery, RuntimePayloadStore blobs)
     {
         if (target is null) return null;
         using var temporary = inputs is null ? new PlanInputLease() : null;
@@ -39,6 +40,32 @@ internal static class ExecutionTargetInputs
         _ = ExecutionAndroidCommands.Generic(emulator.Endpoint, package is not null && target.LaunchByHost ?
             ExecutionAndroidAction.StartApplication : ExecutionAndroidAction.DeviceState, arguments, package);
         var adb = ExecutionHookImages.Capture(emulator.AdbPath, runtime: true, lease);
+        if (discovery is not null)
+        {
+            if (!OperatingSystem.IsWindows() || emulator.Target is not null) throw Invalid();
+            return discovery.Use(emulator.Endpoint, adb, selection =>
+            {
+                var document = new MuMuEndpointMapping(blobs.Instance.InstanceId, selection.Endpoint, selection.Index, selection.ManagerImageSha256);
+                var reference = blobs.PersistPlan(BoundedJson.Serialize(document, RuntimeDocumentFile.Json));
+                return new WireTarget
+                {
+                    Kind = "android", LaunchByHost = target.LaunchByHost, WaitSeconds = android.WaitSeconds,
+                    ForceCloseAtEnd = target.ForceCloseAtEnd,
+                    Android = new()
+                    {
+                        Driver = "mumu", Tool = adb, Endpoint = emulator.Endpoint, EmulatorInstanceId = android.EmulatorInstanceId.ToString("D"),
+                        Package = package, StartArguments = arguments,
+                        ScreenshotTool = selection.ScreenshotTool is { } path ? ExecutionHookImages.Capture(path, runtime: true, lease) : null,
+                        Mapping = new()
+                        {
+                            Index = selection.Index, EndpointPort = new Uri("http://" + selection.Endpoint).Port,
+                            ManagerImageSha256 = selection.ManagerImageSha256,
+                            InfoEvidence = new() { RelativePath = reference.RelativePath, SizeBytes = reference.SizeBytes, Sha256 = reference.Sha256 }
+                        }
+                    }
+                };
+            });
+        }
         return new()
         {
             Kind = "android", LaunchByHost = target.LaunchByHost, WaitSeconds = android.WaitSeconds, ForceCloseAtEnd = target.ForceCloseAtEnd,
@@ -77,12 +104,18 @@ internal static class ExecutionTargetInputs
         }
         else if (definition.Android is { } android)
         {
-            if (target.Android is not { } frozen || target.Pc is not null || frozen.Driver != "genericAdb" ||
-                frozen.EmulatorInstanceId != android.EmulatorInstanceId || frozen.Mapping is not null || frozen.ScreenshotTool is not null ||
+            if (target.Android is not { } frozen || target.Pc is not null || frozen.Driver is not ("mumu" or "genericAdb") ||
+                frozen.EmulatorInstanceId != android.EmulatorInstanceId ||
                 frozen.Package != (string.IsNullOrEmpty(android.Package) ? null : android.Package) ||
                 !frozen.StartArguments.SequenceEqual(StartArguments(frozen.Package)) ||
                 !instances.TryGetValue(android.EmulatorInstanceId, out var instance) || !groups.TryGetValue(instance.GroupId, out var group)) throw Invalid();
             ExecutionLaunchInputs.RequireImage(frozen.Tool);
+            if (frozen.Driver == "mumu")
+            {
+                if (frozen.Mapping is null || frozen.Emulator is not null || group.Vendor != EmulatorCatalogPolicy.Vendor(EmulatorVendor.Adb)) throw Invalid();
+                if (frozen.ScreenshotTool is { } screenshot) ExecutionLaunchInputs.RequireImage(screenshot);
+            }
+            else if (frozen.Mapping is not null || frozen.ScreenshotTool is not null) throw Invalid();
             var source = instance.Identification;
             if (source.Endpoint is not null && frozen.Endpoint != ExecutionAndroidCommands.Endpoint(source.Endpoint)) throw Invalid();
             if (group.Vendor == EmulatorCatalogPolicy.Vendor(EmulatorVendor.Adb))

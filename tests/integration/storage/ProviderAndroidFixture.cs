@@ -22,10 +22,11 @@ internal sealed class ProviderAndroidFixture(ProviderRuntimeFixture runtime, str
             var directory = Path.Combine(source.Root, "provider-android-tool"); Directory.CreateDirectory(directory);
             var executable = Environment.GetEnvironmentVariable("NEXUS_ANDROID_TOOL_FIXTURE_EXE") ?? throw new IOException("android_tool_fixture_missing");
             var image = CopyTool(executable, directory);
+            string? screenshotTool = null;
             if (mumu)
             {
                 var paired = Path.Combine(directory, "paired-adb"); Directory.CreateDirectory(paired);
-                _ = CopyTool(executable, paired);
+                screenshotTool = CopyTool(executable, paired);
                 File.WriteAllBytes(Path.Combine(paired, "fixture-device.json"), JsonSerializer.SerializeToUtf8Bytes(new {
                     driver = "genericAdb", endpoint = "127.0.0.1:16384", port = 16384, index = 0, package = "com.nexus.fixture",
                     nonce = Guid.NewGuid().ToString("N"), online = true, foreground = "com.nexus.fixture"
@@ -48,7 +49,7 @@ internal sealed class ProviderAndroidFixture(ProviderRuntimeFixture runtime, str
             source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "provider-android-fixture", changes), changes, DateTimeOffset.UtcNow);
             if (mumu)
             {
-                using var discovery = PreparedMuMuDiscovery.Prepare(source.Instance, new(), source.Lease, runtime.Base.Resources, image, "127.0.0.1:16384");
+                using var discovery = PreparedMuMuDiscovery.Prepare(source.Instance, source.Lease, runtime.Base.Resources, image, "127.0.0.1:16384", screenshotTool);
                 await discovery.DiscoverAsync(TimeSpan.FromSeconds(10), default);
                 runtime.Start(discovery);
             }

@@ -26,7 +26,7 @@ internal sealed record ExecutionLogSelector(ExecutionPlanLogTarget Target, Execu
             result.Append(local.ToString(token, CultureInfo.InvariantCulture)); index = end;
         }
         var expanded = Path.GetFullPath(Path.Combine(Declaration.Root, result.ToString().Replace('/', Path.DirectorySeparatorChar)));
-        LogBaselineCodec.RequirePath(Target.ScopePath, PhysicalPathPolicy.NormalizeSyntax(expanded.Replace("*", "x", StringComparison.Ordinal)));
+        ExecutionLogSelectors.RequirePath(Target.ScopePath, PhysicalPathPolicy.NormalizeSyntax(expanded.Replace("*", "x", StringComparison.Ordinal)));
         return expanded;
     }
 
@@ -154,4 +154,10 @@ internal static class ExecutionLogSelectors
     }
 
     private static IOException Invalid() => new("execution_log_selector_unbound");
+    internal static void RequirePath(string scope, string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path != Path.GetFullPath(path) ||
+            !StringComparer.OrdinalIgnoreCase.Equals(scope, path) &&
+            !path.StartsWith(scope.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("execution_log_path_outside_scope");
+    }
 }

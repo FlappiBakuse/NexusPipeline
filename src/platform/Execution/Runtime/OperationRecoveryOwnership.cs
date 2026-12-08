@@ -53,9 +53,7 @@ public sealed class OperationRecoveryOwnership(NexusStateDatabase database) : IR
         if (command.ExecuteScalar() is not string parent) return false;
         var instance = new InstanceRoot(new()).OpenExisting(database.RuntimeRoot);
         var state = AttemptWriterState.Read(instance, database, new(), Guid.Parse(parent));
-        return state.Total.Steps.All(step => step.Target is null && step.Adapter is null && step.Hooks is not { Count: > 0 }) &&
-            ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).IsEmpty &&
-            PreviewDomainCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).IsEmpty;
+        return state.Total.Steps.All(step => step.Target is null && step.Adapter is null && step.Hooks is not { Count: > 0 });
     }
 
     private sealed class Lease(OperationRecoveryOwnership owner) : IDisposable

@@ -12,7 +12,7 @@ internal static class ProviderControlInputs
     {
         Format = "nexus.execution.provider-bootstrap", Version = 1, AttemptOrdinal = attemptOrdinal,
         Purpose = step.Purpose,
-        IdempotencyKey = RetryAuthorityPolicy.BindingKey(identity.RunId, step.StepId), Identity = ProviderControlReader.WireIdentity(identity),
+        IdempotencyKey = RetryAuthorityPolicy.BindingKey(identity.RunId, step.StepId), Identity = WireIdentity(identity),
         PipeName = "NexusExecutionProvider-" + identity.Nonce, Upstream = (step.Provider ?? throw Invalid()).Upstream,
         UpstreamArguments = step.Provider.UpstreamArguments.ToArray(), WorkingDirectory = step.WorkingDirectory,
         ConfigurationTargets = step.ConfigurationTargets.ToArray(), MaximumEvents = ProviderProtocolState.MaximumEvents,
@@ -42,6 +42,26 @@ internal static class ProviderControlInputs
         return attempt.AttemptOrdinal;
     }
 
+    internal static ExecutionProviderSession Identity(StepEvidenceBinding binding, ExecutionPlanStep step, string nonce) =>
+        new(binding.InstanceId, binding.ParentOperationId, binding.ParentJournalId, binding.RunId, binding.AttemptId,
+            binding.StepId, (step.Provider ?? throw Invalid()).ExtensionId, step.Provider.EntryId,
+            Guid.Parse(step.Provider.ActivationId), binding.PlanDigest, nonce);
+
+    internal static ExecutionProviderEventIdentity WireIdentity(ExecutionProviderSession value) => new()
+    {
+        InstanceId = value.InstanceId.ToString("D"), ParentOperationId = value.ParentOperationId.ToString("D"),
+        ParentJournalId = value.ParentJournalId.ToString("D"), RunId = value.RunId.ToString("D"),
+        AttemptId = value.AttemptId.ToString("D"), StepId = value.StepId, ExtensionId = value.ExtensionId,
+        EntryId = value.EntryId, ActivationId = value.ActivationId.ToString("D"), PlanDigest = value.PlanDigest, Nonce = value.Nonce
+    };
+
+    internal static ExecutionProviderSignal Signal(ExecutionProviderEvent value) => new(new(
+        Guid.Parse(value.Identity.InstanceId), Guid.Parse(value.Identity.ParentOperationId), Guid.Parse(value.Identity.ParentJournalId),
+        Guid.Parse(value.Identity.RunId), Guid.Parse(value.Identity.AttemptId), value.Identity.StepId, value.Identity.ExtensionId,
+        value.Identity.EntryId, Guid.Parse(value.Identity.ActivationId), value.Identity.PlanDigest, value.Identity.Nonce),
+        value.Sequence, Enum.Parse<ProviderEventKind>(value.Kind, true), value.Outcome is null ? null :
+            Enum.Parse<EngineOutcome>(value.Outcome, true), value.ReasonCode);
+
     private static IOException Invalid() => new("execution_provider_bootstrap_unbound");
 }
 
@@ -70,20 +90,6 @@ internal sealed class ProviderWorkspace : IDisposable
         catch { Dispose(); throw; }
     }
 
-    internal static void RequireArchived(RuntimeInstance instance, ExecutionProviderSession identity,
-        ExecutionWorkspace? workspace, bool required)
-    {
-        if (!required) { if (workspace is not null) throw Invalid(); return; }
-        if (workspace is null || workspace.Path != Location(instance, identity) || workspace.Identity is null ||
-            !Valid(workspace.Identity) || !Valid(workspace.InputIdentity) || !Valid(workspace.OutputIdentity) ||
-            workspace.Identity == workspace.InputIdentity || workspace.Identity == workspace.OutputIdentity || workspace.InputIdentity == workspace.OutputIdentity ||
-            workspace.Identity.VolumeSerial != workspace.InputIdentity.VolumeSerial || workspace.Identity.VolumeSerial != workspace.OutputIdentity.VolumeSerial) throw Invalid();
-        // Completed evidence binds the original directory identity without reopening mutable runtime paths.
-    }
-
-    private static bool Hex(string value, int length) => value.Length == length &&
-        value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
-    private static bool Valid(ExecutionValuesPhysicalIdentity? value) => value is not null && Hex(value.VolumeSerial, 16) && Hex(value.FileId, 32);
     private static ExecutionValuesPhysicalIdentity Identity(string path)
     {
         var value = PhysicalObjectIdentity.Read(path);

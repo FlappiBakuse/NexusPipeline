@@ -217,7 +217,7 @@ public sealed class RuntimeStorageTests
             "step-1", "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Guid.NewGuid(), 0, new string('a', 64));
         var location = RunFileLocation.Create(instance, run, start, "Daily: run");
         RawOutputReference output;
-        using (var writer = new RawOutputRecorder(instance, Path.Combine(location.Directory, "a01_01_account_script_main.log"), logBinding, null, false, 67108864L, null, null, null, false))
+        using (var writer = new RawOutputRecorder(instance, Path.Combine(location.Directory, "a01_01_account_script_main.log"), logBinding, false, false, 67108864L, null, null, null, false))
         {
             Assert.True(writer.TryWrite(ProcessOutputSource.StandardOutput, System.Text.Encoding.UTF8.GetBytes(logText)));
             writer.Complete(ProcessOutputSource.StandardOutput, true);

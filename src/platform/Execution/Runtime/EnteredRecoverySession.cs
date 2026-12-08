@@ -25,7 +25,7 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStat
         if (committed && agrees && terminal is not null)
             return new(JournalPhase.Committed, true, state.Gate.State, true, WriterState.Stopped, true, true, true, terminal.Facts)
                 { CancellationAccepted = cancellationAccepted };
-        var observed = Observe(); var collected = Collected(state); var physicalRestored = Restored(state, completeGroups: false);
+        var observed = Observe(); var collected = NecessaryCollected(state); var physicalRestored = Restored(state, completeGroups: false);
         var complete = physicalRestored && Restored(state, completeGroups: true);
         var facts = terminal?.Facts ?? ActiveFacts(state);
         return new(state.Latest.Phase, agrees, state.Gate.State, observed.IsComplete, observed.State, collected,
@@ -53,7 +53,7 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStat
             if (_store.Read(parentJournalId).Latest.Phase == JournalPhase.Prepared) _store.EnsureApplying(parentJournalId);
         }
         _store.CloseUndispatched(parentJournalId);
-        if (NecessaryCollected(_store.Read(parentJournalId)) && Observe() is { IsComplete: true, State: WriterState.Stopped } && ReconcileTargets())
+        if (NecessaryCollected(_store.Read(parentJournalId)) && Observe() is { IsComplete: true, State: WriterState.Stopped })
             CloseStoppedGroups();
     }
 
@@ -61,9 +61,6 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStat
     public void CollectWorkers()
     {
         var state = _store.Read(parentJournalId);
-        if (!AndroidCollected(state)) return;
-        PreviewDomainRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
-        state = _store.Read(parentJournalId);
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         var factory = new StepEvidenceFactory(instance, database, contracts, lease);
         foreach (var hook in state.Jobs.Where(job => ExecutionBindingRoles.IsHook(job.Role)))
@@ -83,7 +80,7 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStat
             if (StepResultCodec.Read(state.Latest.Root, state.Total).Any(item => item.Binding.StepId == step.StepId && item.IsCollected)) continue;
             try
             {
-                var proof = factory.CreateInterruptedCollected(StepResultCodec.Binding(state.Latest.Root, step), null, null);
+                var proof = factory.CreateInterruptedCollected(StepResultCodec.Binding(state.Latest.Root, step), null);
                 _store.RecordCollected(parentJournalId, proof);
             }
             catch (IOException)
@@ -92,21 +89,8 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStat
                 return;
             }
         }
-        if (ReconcileTargets()) CloseStoppedGroups();
+        if (NecessaryCollected(_store.Read(parentJournalId))) CloseStoppedGroups();
     }
-    private bool ReconcileTargets()
-    {
-        try
-        {
-            PreviewDomainRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
-            ExecutionTargetRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
-            ProviderLauncherRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
-            return Collected(_store.Read(parentJournalId));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        { return false; }
-    }
-
     private void CloseStoppedGroups()
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
@@ -170,23 +154,6 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStat
         return actual.InstanceId == instance.InstanceId && actual.JournalId == parentJournalId ? actual :
             new(instance.InstanceId, parentJournalId, false, WriterState.Unknown);
     }
-    private bool Collected(AttemptWriterState state) => NecessaryCollected(state) && AndroidCollected(state) &&
-        PreviewDomainCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).All(value => value.Closed) &&
-        ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).All(value => value.Result is not null) &&
-        ProviderLauncherCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
-            .All(item => item.Stage is "stopped" or "retained" or "recoveredStopped" or "recoveredRetained") &&
-        TargetJobStore.ReadJobs(state).All(item => item.Stage is "stopped" or "retained" or "recoveredStopped" or "recoveredRetained");
-
-    private bool AndroidCollected(AttemptWriterState state)
-    {
-        var evidence = new AndroidControlEvidence(instance, database, contracts, null);
-        foreach (var step in state.Total.Steps.Where(step => step.Target?.Kind == "android"))
-            try { evidence.RequireStopped(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, step.StepId); }
-            catch (IOException error) when (error.Message is "execution_target_collection_pending" or "execution_android_writer_stop_unconfirmed")
-            { return false; }
-        return true;
-    }
-
     private static bool NecessaryCollected(AttemptWriterState state)
     {
         var results = StepResultCodec.Read(state.Latest.Root, state.Total);

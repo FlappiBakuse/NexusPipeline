@@ -51,10 +51,9 @@ internal static class BindingSuppressionCodec
             else
             {
                 var main = StepResultCodec.Read(journal, total).SingleOrDefault(result => result.Binding.StepId == item.StepId);
-                var stages = PcStageCodec.ReadStructure(journal, total);
-                var stage = stages.SingleOrDefault(stage => stage.Binding.StepId == item.StepId);
-                if (stage is null || stage.Outcome is not (TargetExecutionOutcome.LaunchFailed or TargetExecutionOutcome.ReadinessTimedOut) ||
-                    stage.ReasonCode != item.ReasonCode || main is not { IsCollected: true } ||
+                var target = TargetResult.Read(journal, item.StepId);
+                if (target?.Reason is not ("execution_target_launch_failed" or "execution_target_readiness_timeout") ||
+                    target.Reason != item.ReasonCode || main is not { IsCollected: true } ||
                     main.Latest.Engine != EngineOutcome.NotStarted || main.Latest.Business != BusinessOutcome.Unverified) throw Invalid();
             }
             result.Add(item);

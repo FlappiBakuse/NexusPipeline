@@ -43,23 +43,6 @@ internal static class AttemptTerminalEvidence
     internal static void RequireArtifacts(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state)
     {
-        if (OperatingSystem.IsWindows()) PreviewDomainEvidence.RequireStopped(database, state, null);
-        _ = new TargetJobEvidence(instance, database, contracts, null).RequireAll(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
-        _ = new ProviderLauncherEvidence(instance, database, contracts).RequireAll(state, verifyContents: true);
-        _ = new PcStageEvidence(instance, database, contracts, null).RequireAll(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
-        var android = new AndroidResultEvidence(instance, database, contracts, null);
-        foreach (var startup in AndroidStartupCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256))
-            _ = android.RequireStartup(state, startup, verifyContent: true);
-        foreach (var collected in AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256))
-            _ = android.RequireCollected(state, collected, verifyContent: true);
-        if (OperatingSystem.IsWindows())
-            foreach (var step in state.Total.Steps.Where(step => step.Target?.Kind == "android"))
-                new AndroidControlEvidence(instance, database, contracts, null)
-                    .RequireStopped(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, step.StepId);
-        if (OperatingSystem.IsWindows())
-            foreach (var capture in ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).Where(value => value.Result is not null))
-                new CaptureEvidenceReader(instance, database, contracts).RequireResolvedForRecovery(state.Journal, state.Attempt, state.Total,
-                    new OperationStateStore(instance, contracts).ReadAllRevisions(state.Journal.JournalId), capture.Binding.Primary.StepId);
         _ = new RetryHookEvidence(instance, database, contracts).RequireAll(state.Attempt, state.Total, state.Latest.Root, verifyContents: true);
         foreach (var hook in HookResultCodec.Read(state.Latest.Root, state.Total))
         {
@@ -94,11 +77,6 @@ internal static class AttemptTerminalEvidence
     {
         if (!state.IsExecutionStart || state.Gate.State != EffectGateState.Entered ||
             DispatchIntentCodec.Read(document.Root, state.Total) is null) throw new IOException("attempt_workers_uncollected");
-        TargetJobProjection.RequireResolved(state, document, null);
-        ProviderLauncherCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
-        AndroidCollectedCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
-        ExecutionCaptureCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
-        PreviewDomainCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
         var jobs = WriterIntentCodec.ReadAllJobs(document.Root, state.Total);
         var primary = WriterIntentCodec.Read(document.Root, state.Total);
         var results = StepResultCodec.Read(document.Root, state.Total);

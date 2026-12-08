@@ -119,7 +119,7 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, Nexus
             new OperationStateStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document), null, false);
             observer?.Reached(ExecutionCancellationPoint.JournalFlushed);
         }
-        ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId), false, null, null, null);
+        ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId), false, null, null);
     }
 
     internal static void VerifyTargets(NexusStateDatabase database)

@@ -69,14 +69,6 @@ internal static class ExecutionStepAdmission
             throw new IOException("execution_pre_hook_incomplete");
         if (role == "judgement" && !current.Any(job => job.Role == "process" && job.ClosedElapsedMilliseconds is null))
             throw new IOException("execution_writer_roles_unprepared");
-        if (role == "postHook")
-            foreach (var capture in document.Root.GetProperty("participants").EnumerateArray().Where(ExecutionCaptureCodec.IsParticipant)
-                .Select(ExecutionCaptureCodec.Decode).Where(value => value.Binding.Primary.StepId == stepId))
-                ExecutionCaptureCodec.RequireResolved(document.Root, total, capture.Binding.TotalPlanSha256, stepId);
-        if (role == "postHook")
-            foreach (var domain in document.Root.GetProperty("participants").EnumerateArray().Where(PreviewDomainCodec.IsParticipant)
-                .Select(PreviewDomainCodec.Decode).Where(value => value.Source.Primary.StepId == stepId))
-                PreviewDomainCodec.RequireResolved(document.Root, total, domain.Source.TotalPlanSha256, stepId);
         if (role == "postHook" && (current.Any(job => job.ClosedElapsedMilliseconds is null) ||
             !StepResultCodec.Read(document.Root, total).Any(result => result.Binding.StepId == stepId && result.IsCollected &&
                 result.Latest.Engine != EngineOutcome.NotStarted)))
@@ -140,9 +132,6 @@ internal static class ExecutionStepAdmission
         }
         foreach (var step in state.Total.Steps.Take(ordinal))
         {
-            ExecutionCaptureCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, step.StepId);
-            PreviewDomainCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, step.StepId);
-            ProviderLauncherCodec.RequireResolved(document.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, step.StepId);
             AttemptTerminalEvidence.RequireRestoredInside(connection, transaction, state, stepId: step.StepId, requireCompletedGroups: true, allowUnregistered: false);
         }
     }
