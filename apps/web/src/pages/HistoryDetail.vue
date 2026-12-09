@@ -254,7 +254,7 @@ onBeforeUnmount(() => owner?.abort());
     grid-template-columns: minmax(0, 1fr);
   }
   .history-attempt-card {
-    padding: 14px;
+    padding-block: 14px;
   }
 }
 </style>

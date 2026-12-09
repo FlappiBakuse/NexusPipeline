@@ -117,6 +117,9 @@ function inspectCards(list: Element, labels: string[][]) {
   equal(new Set(cards.map(card => card.getBoundingClientRect().height)).size, 1, 'Card heights');
   const middles = cards.map(card => card.querySelector('.entity-card-middle')!);
   equal(middles.map(middle => middle.getBoundingClientRect().height), cards.map(() => 76), 'Middle heights');
+  equal(cards.map(card => getComputedStyle(card.querySelector('.entity-card-actions')!).borderTopWidth),
+    cards.map(() => '0px'), 'Card footers have no separator');
+  equal(list.querySelectorAll('.trend-guide, hr').length, 0, 'Cards have no internal guide lines');
   equal(middles.filter(middle => !middle.classList.contains('empty-well')).map(middle => getComputedStyle(middle).borderTopWidth),
     middles.filter(middle => !middle.classList.contains('empty-well')).map(() => '0px'), 'Populated outer borders');
   for (const [index, expected] of labels.entries()) {

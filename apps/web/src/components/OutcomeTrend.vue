@@ -78,11 +78,9 @@ function hover(event: PointerEvent): void {
               <stop offset="1" stop-color="var(--ok)" stop-opacity=".02" />
             </linearGradient>
           </defs>
-          <path class="trend-guide" d="M0 8H420" stroke-dasharray="4 3" />
-          <path class="trend-guide" d="M0 34H420" />
           <template v-if="plot.success || plot.failure">
             <polygon v-if="plot.success" :points="`4,34 ${plot.successes} 416,34`" :fill="`url(#${gradientId})`" />
-            <polyline class="trend-success-line" :points="plot.successes" />
+            <polyline v-if="plot.success" class="trend-success-line" :points="plot.successes" />
             <polyline v-if="plot.failure" class="trend-failure-line" :points="plot.failures" stroke-dasharray="4 3" />
             <g v-for="day in plot.sparse" :key="day.date">
               <circle v-if="day.success" class="trend-success-dot" :cx="day.x" :cy="day.sy" r="3" />
@@ -131,7 +129,6 @@ function hover(event: PointerEvent): void {
 .trend-wrap { position: relative; }
 .trend-wrap svg { display: block; width: 100%; height: 36px; overflow: visible; }
 .trend-wrap polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; }
-.trend-guide { stroke: var(--border); }
 .trend-success-line { stroke: var(--ok); stroke-width: 2; }
 .trend-failure-line { stroke: var(--bad); stroke-width: 1.6; }
 .trend-success-dot { fill: var(--ok); }

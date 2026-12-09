@@ -301,9 +301,10 @@ async function historyTasks(parent: HTMLElement, check: Check): Promise<void> {
   try {
     await settle();
     const groups = [...holder.querySelectorAll('ol')];
-    check(groups.length === 3 && groups[0]?.getAttribute('aria-label') === 'Frozen Script · First Account' &&
-      groups[1]?.getAttribute('aria-label') === 'Frozen Script · Second Account' && !holder.innerText.includes('Frozen Script') &&
-      !holder.innerText.includes('First Account') && !holder.innerText.includes('Second Account') &&
+    const headings = [...holder.querySelectorAll('.task-group h4')].map(item => item.textContent);
+    check(groups.length === 3 && headings.length === 3 &&
+      headings[0] === 'Frozen Script · First Account' && headings[1] === 'Frozen Script · Second Account' &&
+      groups.every((group, index) => group.getAttribute('aria-label') === headings[index]) &&
       [...holder.querySelectorAll('.task-number')].map(item => item.textContent?.trim()).join(',') === '1,2,3,4,5,6,1,1,2',
       'history separates frozen steps and restarts the full task sequence in each step');
     const reasons = [...holder.querySelectorAll('ol article')].map(card => card.querySelector('p')?.textContent?.trim());

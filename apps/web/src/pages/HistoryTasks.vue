@@ -29,7 +29,7 @@ const groups = computed(() => {
 const tasks = computed(() => groups.value.flatMap(group => group.tasks));
 </script>
 <template>
-  <section class="history-tasks" data-surface="raised">
+  <section class="history-tasks">
     <header class="tasks-heading">
       <div class="tasks-title">
         <h3>{{ t('专项任务') }}</h3>
@@ -41,6 +41,7 @@ const tasks = computed(() => groups.value.flatMap(group => group.tasks));
     <p v-else-if="!groups.length">{{ t('本次运行没有可用的任务明细') }}</p>
     <template v-else>
       <section v-for="group in groups" :key="group.id" class="task-group">
+        <h4 v-if="groups.length > 1">{{ group.account ? group.script + ' · ' + group.account : group.script }}</h4>
         <TaskCards :tasks="group.tasks" :label="group.account ? group.script + ' · ' + group.account : group.script" />
       </section>
     </template>
@@ -48,18 +49,13 @@ const tasks = computed(() => groups.value.flatMap(group => group.tasks));
 </template>
 <style scoped>
 .history-tasks, .task-group { display: grid; gap: 10px; min-width: 0; }
-.history-tasks {
-  margin: 20px 0;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-md);
-  box-shadow: var(--nx-surface-shadow);
-}
+.history-tasks { margin-block: 20px; }
 .tasks-heading, .tasks-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .tasks-heading { justify-content: space-between; }
 h3 { margin: 0; font-size: 14px; }
+h4 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 p, .tasks-title span { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-.task-group {
+.task-group + .task-group {
   padding-block-start: 10px;
   border-block-start: 1px solid var(--border);
 }
