@@ -287,6 +287,36 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
     check(account.querySelector('[slot="title"] h2')?.textContent === '用户管理 · Native fixture' &&
       !account.querySelector('nav[slot="title"]') && !!account.querySelector('button.modal-step-back'),
       'binding details use the existing account dialog with a back button and combined title');
+    const field = (key: string) => account.querySelector<HTMLElement>('[data-binding-input="' + key + '"]')!;
+    const enter = (key: string, value: string) => {
+      const input = field(key).shadowRoot!.querySelector('input')!;
+      input.focus();
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const finishStep = async () => {
+      press(account, '← 返回');
+      for (let attempt = 0; attempt < 50 && !account.querySelector('button[type=submit]'); attempt++) await settle();
+    };
+    const submit = async () => {
+      account.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+      await settle();
+    };
+    enter('limit', '0');
+    await settle();
+    enter('pre', 'relative.cmd');
+    await finishStep();
+    await submit();
+    check(field('limit').getAttribute('aria-invalid') === 'true' && document.activeElement === field('limit') &&
+      field('pre').getAttribute('aria-invalid') === 'true' && !writes.length,
+      'submitting the account reopens the hidden binding and focuses its first invalid field without writing');
+    enter('limit', '-1');
+    await finishStep();
+    await submit();
+    check(document.activeElement === field('pre') && field('pre').getAttribute('aria-invalid') === 'true' && !writes.length,
+      'fixing the daily limit leaves the invalid hook focused on the next save');
+    enter('pre', '');
     account.querySelector<HTMLButtonElement>('.edit-configuration')!.click();
     await settle();
     const editor = [...holder.querySelectorAll('nexus-modal')].find(modal => modal !== account)!;

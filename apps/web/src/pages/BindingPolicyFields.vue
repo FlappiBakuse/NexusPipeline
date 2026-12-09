@@ -96,6 +96,7 @@ async function browse(kind: 'pre' | 'post'): Promise<void> {
         <span class="field-help-caption"><span>{{ t('最多成功运行次数') }}</span></span>
         <nexus-number-input
         data-draft-field="BindingPolicyFields/groups.general.maximumSuccessfulRunsPerDay ?? -1"
+          data-binding-input="limit"
           :placeholder="t('-1 表示不限次数')"
           :aria-label="t('最多成功运行次数')"
           aria-required="true"
@@ -160,6 +161,7 @@ async function browse(kind: 'pre' | 'post'): Promise<void> {
       <label v-help="t('选择后仍可手动编辑；%FIRST% 前缀表示仅首次运行。')">
         <span class="field-help-caption"><span>{{ t('任务前运行脚本路径') }}</span></span>
         <nexus-path-picker
+          data-binding-input="pre"
           :aria-label="t('任务前运行脚本路径')"
           :disabled.prop="locked('advanced')"
           :value.prop="paths.pre"
@@ -173,6 +175,7 @@ async function browse(kind: 'pre' | 'post'): Promise<void> {
       <label v-help="t('选择后仍可手动编辑；%LAST% 前缀表示仅最终运行。')">
         <span class="field-help-caption"><span>{{ t('任务后运行脚本路径') }}</span></span>
         <nexus-path-picker
+          data-binding-input="post"
           :aria-label="t('任务后运行脚本路径')"
           :disabled.prop="locked('advanced')"
           :value.prop="paths.post"

@@ -408,7 +408,7 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
           <ModalStepTransition :forward="!selecting">
             <div v-if="editor && catalog" :key="editing?.id || channel">
               <NotificationEditor ref="editorView" footer="#notification-editor-actions"
-                :port="editorPort" :task="editing" :channel="channel" :catalog-revision="catalog.revision"
+                :port="editorPort" :task="editing" :tasks="catalog.tasks" :channel="channel" :catalog-revision="catalog.revision"
                 :visible="visible" @close="closeEditor()" @saved="closeEditor" />
             </div>
           </ModalStepTransition>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/form-validation';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { fieldHelp as vHelp, markInvalidField, reportInvalidField } from '../components/form-validation';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type { ControlHostSettingsValues } from '../control/wire.generated';
 import type { InterfaceValues } from '../control/interface';
+import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { t } from '../app/locale';
 
 const props = defineProps<{
@@ -35,8 +36,23 @@ function changeLocale(value: InterfaceValues['locale']): void {
   activeField.value = 'interfaceLocale';
   emit('locale', value);
 }
-function service(value: Partial<Values['service']>): void {
-  submit(Object.keys(value)[0]!, { service: { ...props.value.service, ...value } });
+const mcpPortField = ref<HTMLElement>();
+function service(value: Partial<Values['service']>): boolean {
+  const next = { ...props.value.service, ...value };
+  if (next.mcpEnabled && next.webPort === next.mcpPort) {
+    const port = mcpPortField.value?.querySelector<HTMLElement>('nexus-number-input');
+    if (port) {
+      markInvalidField(port);
+      reportInvalidField(port);
+    }
+    return false;
+  }
+  submit(Object.keys(value)[0]!, { service: next });
+  return true;
+}
+function changeMcpEnabled(event: CustomEvent<{ value: boolean }>): void {
+  if (!service({ mcpEnabled: event.detail.value }))
+    (event.currentTarget as UiElement<'nexus-switch-setting'>).value = props.value.service.mcpEnabled;
 }
 function desktop(value: Partial<Values['desktop']>): void {
   submit(Object.keys(value)[0]!, { desktop: { ...props.value.desktop, ...value } });
@@ -46,6 +62,7 @@ const proxyValue = computed(() => proxyInput.value || props.value.proxy);
 const proxyInactive = computed(() => proxyValue.value.mode !== 'http');
 const proxyDisabled = computed(() => props.disabled || proxyInactive.value);
 const proxyAddressInvalid = ref(false);
+const proxyAddressField = ref<HTMLInputElement>();
 watch(() => props.value.proxy, () => { proxyInput.value = undefined; proxyAddressInvalid.value = false; });
 watch(() => props.category === 'proxy' && proxyInactive.value, (inactive) => {
   if (inactive) {
@@ -64,14 +81,17 @@ function editProxyAddress(url: string): void {
   proxyInput.value = { ...proxyValue.value, url: url || null };
   proxyAddressInvalid.value = false;
 }
-function proxy(value: Partial<Values['proxy']>): void {
+async function proxy(value: Partial<Values['proxy']>): Promise<void> {
   if (props.disabled || (!value.mode && proxyDisabled.value)) return;
   const next = value.mode && value.mode !== 'http'
     ? { ...props.value.proxy, mode: value.mode }
     : { ...proxyValue.value, ...value };
   proxyInput.value = next;
   if (next.mode === 'http' && !validProxyAddress(next.url)) {
-    if (value.url !== undefined) proxyAddressInvalid.value = true;
+    proxyAddressInvalid.value = true;
+    await nextTick();
+    if (proxyAddressInvalid.value && proxyAddressField.value)
+      reportInvalidField(proxyAddressField.value, t('请输入有效的 HTTP 或 HTTPS 代理地址。'));
     return;
   }
   proxyAddressInvalid.value = false;
@@ -121,9 +141,11 @@ function updates(value: Partial<Values['updates']>): void {
           <FormNumber
             :disabled="disabled"
             :model-value="value.service.webPort"
+            :aria-label="t('Web 端口')"
             :min="0"
             :max="65535"
-            :validate="(port) => port === 0 || (port !== null && port >= 1024)"
+            :validate="(port) => port === 0 || (port !== null && port >= 1024 &&
+              (!value.service.mcpEnabled || port !== value.service.mcpPort))"
             @update:model-value="$event !== null && service({ webPort: $event })"
           />
         </label>
@@ -184,7 +206,7 @@ function updates(value: Partial<Values['updates']>): void {
           :description="t('重启后监听本机 MCP 端点')"
           :value.prop="value.service.mcpEnabled"
           :disabled.prop="disabled"
-          @nexus-change="service({ mcpEnabled: $event.detail.value })"
+          @nexus-change="changeMcpEnabled"
         />
         <nexus-switch-setting
           :title="[t('允许 MCP 写入与执行'), status('mcpWriteEnabled')].filter(Boolean).join(' · ')"
@@ -194,13 +216,15 @@ function updates(value: Partial<Values['updates']>): void {
           @nexus-change="service({ mcpWriteEnabled: $event.detail.value })"
         />
       </nexus-switch-list>
-      <label v-help="t('MCP 使用本机独立端口；监听与工具权限变更需重启服务，端口冲突会使 MCP 不可用。')">
+      <label ref="mcpPortField" v-help="t('MCP 使用本机独立端口；监听与工具权限变更需重启服务，端口冲突会使 MCP 不可用。')">
         <span class="field-help-caption"><span>{{ t('MCP 端口') }} <small v-if="status('mcpPort')" role="status">{{ status('mcpPort') }}</small></span></span>
         <FormNumber
           :disabled="disabled"
           :model-value="value.service.mcpPort"
+          :aria-label="t('MCP 端口')"
           :min="1024"
           :max="65535"
+          :validate="(port) => port !== null && (!value.service.mcpEnabled || port !== value.service.webPort)"
           @update:model-value="$event !== null && service({ mcpPort: $event })"
         />
       </label>
@@ -221,19 +245,17 @@ function updates(value: Partial<Values['updates']>): void {
       <label v-help="t('代理地址需包含 http:// 或 https://。')">
         <span class="field-help-caption"><span>{{ t('代理地址') }} <small v-if="status('url')" role="status">{{ status('url') }}</small></span></span>
         <input
+          ref="proxyAddressField"
+          :aria-label="t('代理地址')"
           :disabled="proxyDisabled"
           :value="proxyValue.url || ''"
           type="url"
           :required="!proxyDisabled"
           :aria-invalid="proxyAddressInvalid ? 'true' : undefined"
-          :aria-describedby="proxyAddressInvalid ? 'settings-proxy-address-error' : undefined"
           placeholder="http://127.0.0.1:7890"
           @input="editProxyAddress(($event.target as HTMLInputElement).value)"
           @change="proxy({ url: ($event.target as HTMLInputElement).value || null })"
         />
-        <small v-if="proxyAddressInvalid" id="settings-proxy-address-error" class="proxy-address-error">
-          {{ t('请输入有效的 HTTP 或 HTTPS 代理地址。') }}
-        </small>
       </label>
       <label>
         {{ t('用户名') }} <small v-if="status('userName')" role="status">{{ status('userName') }}</small>
@@ -313,9 +335,6 @@ function updates(value: Partial<Values['updates']>): void {
   display: grid;
   gap: var(--nx-form-group-gap) 16px;
   align-items: start;
-}
-.proxy-address-error {
-  color: var(--nx-color-danger);
 }
 @media (min-width: 701px) {
   html[data-desktop='true'] .proxy-fields {

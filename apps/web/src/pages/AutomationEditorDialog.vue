@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, toRefs, onMounted, onBeforeUnmount, watch, type ComputedRef } from 'vue';
-import type { UiElement } from '@nexuspipeline/extension-sdk';
 import type { ExtensionState } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
 import type { AutomationStore } from '../app/store';
@@ -9,7 +8,8 @@ import type { AutomationBundle } from '../control/wire.generated';
 import { AutomationEditor, type EntityKind, type AutomationSession } from './automation-editor';
 import { newBindingOverrides } from '../control/draft-defaults';
 import { createIdentity } from '../control/identity';
-import { invalidFieldMessage, validateForm } from '../components/form-validation';
+import { markInvalidField, validateForm } from '../components/form-validation';
+import { invalidHookFields } from './hook-paths';
 import BindingDetail from './BindingDetail.vue';
 import ScriptTypes from './ScriptTypes.vue';
 import type { ScriptChoice } from './script-types';
@@ -58,6 +58,7 @@ const form = ref<HTMLElement>();
 const modal = ref<HTMLElement>();
 const scriptSteps = ref<HTMLElement>();
 const bindingSteps = ref<HTMLElement>();
+const queueFields = ref<InstanceType<typeof QueueFields>>();
 const stepHeading = ref<InstanceType<typeof ModalStepHeading>>();
 const {
   activeKind,
@@ -168,20 +169,35 @@ function restoreHistory(event: PopStateEvent): void {
 function updateBinding(value: Binding): void {
   accountBindings.value = accountBindings.value.map(binding => binding.id === value.id ? value : binding);
 }
-function submitEditor(): void {
+function markBindingInputs(root: ParentNode | undefined, fields: readonly string[]): void {
+  for (const field of fields) {
+    const input = root?.querySelector<HTMLElement>('[data-binding-input="' + field + '"]:not([disabled], [inert])');
+    if (input) markInvalidField(input);
+  }
+}
+async function submitEditor(): Promise<void> {
   if (bindingId.value) return;
+  if (activeKind.value === 'users' && userGlobal.value) {
+    const global = form.value?.querySelector('.binding-policy');
+    markBindingInputs(global ?? undefined, invalidHookFields(props.store, selected.value));
+  }
+  if (!validateForm(form.value)) return;
   if (accountScreen.value) {
-    const invalidField = form.value?.querySelector(
-      '.binding-detail nexus-number-input[aria-invalid="true"]:not([inert])');
-    const invalidLimit = bindingOverrides.value.general.syncEnabled ? undefined :
-      accountBindings.value.find(binding => binding.maximumSuccessfulRunsPerDay === 0)?.id;
-    const invalidId = invalidField?.closest<HTMLElement>('[data-draft-item]')?.dataset.draftItem ?? invalidLimit;
-    if (invalidId) {
-      if (validateForm(form.value)) openBinding(invalidId, true);
+    const invalid = accountBindings.value.find(binding => bindingErrors(binding).length ||
+      form.value?.querySelector('.binding-detail[data-draft-item="' + CSS.escape(binding.id) +
+        '"] nexus-number-input[aria-invalid="true"]:not([inert])'));
+    if (invalid) {
+      openBinding(invalid.id, true);
       return;
     }
   }
+  if (queueFields.value && !(await queueFields.value.validate())) return;
   emit('save', form.value);
+}
+function bindingErrors(binding: Binding): string[] {
+  const overrides = bindingOverrides.value;
+  const limit = !overrides.general.syncEnabled && binding.maximumSuccessfulRunsPerDay === 0 ? ['limit'] : [];
+  return overrides.advanced.syncEnabled ? limit : [...limit, ...invalidHookFields(props.store, binding.id)];
 }
 watch([bindingId, () => props.visible], async ([id, visible], [previousId]) => {
   if (id !== previousId && visible && modal.value && bindingSteps.value)
@@ -193,16 +209,10 @@ watch([bindingId, () => props.visible], async ([id, visible], [previousId]) => {
   if (bindingId.value) {
     if (validateDetail) {
       validateDetail = false;
+      if (selectedBinding.value)
+        markBindingInputs(form.value?.querySelector('.binding-detail:not([inert])') ?? undefined,
+          bindingErrors(selectedBinding.value));
       if (!validateForm(form.value)) return;
-      const limits = form.value?.querySelectorAll<UiElement<'nexus-number-input'>>(
-        '.binding-detail:not([inert]) nexus-number-input:not([inert])');
-      const invalid = limits && [...limits].find(input => input.max === 9999 && input.value === 0);
-      if (invalid) {
-        invalid.setAttribute('aria-invalid', 'true');
-        error.value = invalidFieldMessage(invalid);
-        invalid.focus();
-        return;
-      }
     }
     focusHeading();
   } else {
@@ -256,6 +266,7 @@ onBeforeUnmount(() => {
             <fieldset :disabled="saving || !!pending || exchangePending" :inert="saving || !!pending || exchangePending" class="editor-fields">
               <QueueFields
                 v-if="bundle && activeKind === 'queues'"
+                ref="queueFields"
                 :model-value="draft as AutomationBundle['queues'][number]"
                 v-model:schedules="queueSchedules"
                 :bundle="bundle"

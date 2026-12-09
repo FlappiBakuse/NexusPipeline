@@ -26,7 +26,15 @@ export function argumentText(values: readonly string[]): string {
     .join(' ');
 }
 
-function argumentValues(text: string): string[] {
+class ScriptFieldError extends Error {
+  constructor(readonly fields: readonly string[], message: string) { super(message); }
+}
+
+export function scriptErrorFields(error: unknown): readonly string[] {
+  return error instanceof ScriptFieldError ? error.fields : [];
+}
+
+function argumentValues(text: string): string[] | undefined {
   const values: string[] = [];
   let value = '',
     quoted = false,
@@ -64,7 +72,7 @@ function argumentValues(text: string): string[] {
       started = true;
     }
   }
-  if (quoted) throw new Error('启动参数的引号未闭合。');
+  if (quoted) return;
   if (started) values.push(value);
   return values;
 }
@@ -110,13 +118,22 @@ export function prepareScript(
   const state = store.drafts.get(scriptPathKey(value.id)) as ScriptPaths | undefined;
   const catalog = store.state.automation!;
   let target = value.target;
+  const scriptArguments = state ? argumentValues(state.arguments) : [];
+  const gameArguments = target?.pc && state ? argumentValues(state.gameArguments) : [];
+  const invalid = [...(!scriptArguments ? ['script-arguments'] : []), ...(!gameArguments ? ['game-arguments'] : [])];
+  let message = '启动参数的引号未闭合。';
   if (target?.android) {
     const { emulatorInstanceId, waitSeconds, package: packageName } = target.android;
     if (!catalog.bundle.emulatorInstances.some(instance => instance.id === emulatorInstanceId))
       throw new Error('请选择已登记的实例');
     const cleanPackage = packageName?.trim();
+    if (cleanPackage && (cleanPackage.length > 256 || !/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$/.test(cleanPackage))) {
+      if (!invalid.length) message = '请输入有效的安卓游戏包名。';
+      invalid.push('game-package');
+    }
     target = { ...target, android: { emulatorInstanceId, waitSeconds, ...(cleanPackage ? { package: cleanPackage } : {}) } };
   }
+  if (invalid.length) throw new ScriptFieldError(invalid, message);
   if (!state) return { value: target === value.target ? value : { ...value, target }, roots: [] };
   const roots: ControlAutomationChange['roots'][number][] = [];
   function root(path: string, kind: 'script' | 'external'): string {
@@ -167,7 +184,7 @@ export function prepareScript(
         ...target.pc,
         launchExecutable: portable(state.gamePath),
         readyExecutable: portable(state.gamePath),
-        arguments: argumentValues(state.gameArguments)
+        arguments: gameArguments!
       }
     };
   const { target: omitted, ...ordinary } = value;
@@ -178,7 +195,7 @@ export function prepareScript(
       ...(target ? { target } : {}),
       rootId,
       executable: portable(state.executable),
-      arguments: argumentValues(state.arguments),
+      arguments: scriptArguments!,
       configurationPaths: paths(state.configuration),
       logPaths: paths(state.logs)
     }

@@ -26,7 +26,8 @@ try {
   const details = page.locator('.plugin-details');
   await details.getByText('不兼容', { exact: true }).waitFor();
   await details.getByText('此插件的清单与当前宿主不兼容。卸载后可安装兼容版本。').waitFor();
-  const badges = locator => locator.locator('.badges nexus-badge').evaluateAll(items => items.map(item => item.getAttribute('label')));
+  const badges = locator => locator.locator('.badges nexus-badge').evaluateAll(
+    items => items.map(item => item.shadowRoot?.querySelector('span')?.textContent));
   const actualBadges = await badges(incompatible);
   assert.ok(actualBadges.length === 2 || actualBadges.length === 3);
   assert.deepEqual(await badges(details), actualBadges);

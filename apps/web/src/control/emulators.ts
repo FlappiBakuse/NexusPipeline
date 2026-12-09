@@ -34,7 +34,9 @@ export function discoverEmulators(client: ControlClient, revision: number, signa
 
 export type EmulatorInventory = Awaited<ReturnType<typeof discoverEmulators>>;
 export function emulatorKey(identity: EmulatorCatalogIdentification): string {
-  return identity.targetId
-    ? [identity.extensionId, identity.providerId, identity.targetId].join('/')
-    : identity.endpoint ?? '';
+  if (identity.targetId) return [identity.extensionId, identity.providerId, identity.targetId].join('/');
+  const endpoint = identity.endpoint ?? '';
+  const colon = endpoint.lastIndexOf(':');
+  const host = colon > 0 ? URL.parse('http://' + endpoint)?.hostname : undefined;
+  return host ? host + ':' + Number(endpoint.slice(colon + 1)) : endpoint;
 }

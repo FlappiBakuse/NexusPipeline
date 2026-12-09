@@ -20,7 +20,7 @@ import {
   validAccountLimits
 } from './account-draft';
 import { hookPathKey, prepareHooks } from './hook-paths';
-import { initialScriptPaths, prepareScript, readScriptPaths, scriptPathKey } from './script-paths';
+import { initialScriptPaths, prepareScript, readScriptPaths, scriptErrorFields, scriptPathKey } from './script-paths';
 import { templateKey, previewTemplate } from './script-template';
 import { scriptSourceKey, hasSourceSelection, readSourceSelection, saveSourceSelection } from './script-source';
 import { draftPresentation } from '../app/draft-presentation';
@@ -32,9 +32,15 @@ import {
   automationOutcomeUnknown,
   type AutomationDraft
 } from '../control/automation';
-import { validateForm } from '../components/form-validation';
+import { markInvalidField, reportInvalidField, validateForm } from '../components/form-validation';
 
 export type EntityKind = 'scripts' | 'users' | 'queues';
+export function mixedQueueTask(scriptIds: readonly string[], scripts: AutomationBundle['scripts']): number {
+  const modes = new Map(scripts.map(script => [script.id, script.limits.stallTimeoutSeconds === 0]));
+  const first = scriptIds.map(id => modes.get(id)).find(mode => mode !== undefined);
+  return scriptIds.findIndex(id => modes.has(id) && modes.get(id) !== first);
+}
+
 const entityTitles: Record<EntityKind, string> = { scripts: '脚本', users: '账号', queues: '队列' };
 const bindingRemovalBlocked = '请先在绑定中保存或取消配置编辑，再移除绑定。';
 interface QueueDraft {
@@ -560,10 +566,7 @@ export class AutomationSave {
     }
     if (kind === 'queues') {
       const queue = editor.draft.value as AutomationBundle['queues'][number];
-      const selected = new Set(queue.scriptIds);
-      const modes = new Set(editor.catalog.value?.bundle.scripts.filter(script => selected.has(script.id))
-        .map(script => script.limits.stallTimeoutSeconds === 0));
-      if (modes.size > 1) {
+      if (mixedQueueTask(queue.scriptIds, editor.catalog.value?.bundle.scripts ?? []) >= 0) {
         session.error = 'automation_queue_mixed_run_modes';
         return;
       }
@@ -613,8 +616,8 @@ export class AutomationSave {
       }
       let body = { ...this.store.command(), roots, expectedCatalogRevision: revision };
       if (kind === 'users') {
-        body = accountChanges(this.store, id, body);
         const user = value as AutomationBundle['users'][number];
+        body = accountChanges(this.store, id, body, user.bindingOverrides?.advanced.syncEnabled);
         if (user.bindingOverrides)
           value = {
             ...value,
@@ -645,6 +648,13 @@ export class AutomationSave {
         kind
       });
     } catch (error) {
+      const fields = scriptErrorFields(error);
+      if (fields.length && form) {
+        form.querySelectorAll<HTMLElement>('[data-script-input]:not([disabled])').forEach(input => {
+          if (fields.some(field => field === input.dataset.scriptInput)) markInvalidField(input);
+        });
+        if (!validateForm(form)) return;
+      }
       session.error = error instanceof Error ? error.message : '保存失败；草稿已保留。';
     } finally {
       session.saving = false;

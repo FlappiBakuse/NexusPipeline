@@ -1,22 +1,29 @@
-import { beforeAll, expect, test } from 'vitest';
-import { createApp, Fragment, h, type VNode } from 'vue';
+import { beforeAll, expect, test, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { createApp, Fragment, h, nextTick, type VNode } from 'vue';
 import AppDebugNotices from '../../apps/web/src/app/AppDebugNotices.vue';
 import { locale } from '../../apps/web/src/app/locale';
 import { createStore, type AppRoute } from '../../apps/web/src/app/store';
 import FormNumber from '../../apps/web/src/components/FormNumber.vue';
 import FormSelect from '../../apps/web/src/components/FormSelect';
 import type { AccountSummary } from '../../apps/web/src/control/automation';
+import type { ActiveStep } from '../../apps/web/src/control/execution';
+import type { AttemptFacts, HistoryDisplay, RecordRow } from '../../apps/web/src/control/records';
 import { ControlClient, integerValue, objectValue } from '../../apps/web/src/control/client';
 import { settings } from '../../apps/web/src/control/models';
 import type { AutomationBundle } from '../../apps/web/src/control/wire.generated';
 import { FrontendRegistry, registryKey } from '../../apps/web/src/extensions/frontend-registry';
 import AutomationRows from '../../apps/web/src/pages/AutomationRows.vue';
+import HistoryDetail from '../../apps/web/src/pages/HistoryDetail.vue';
 import NotificationEditor from '../../apps/web/src/pages/NotificationEditor.vue';
 import SettingsPage from '../../apps/web/src/pages/SettingsPage.vue';
 import { notificationEditorPort } from '../../apps/web/src/pages/notification-commands';
 import { newNotification } from '../../apps/web/src/pages/notification-types';
 import { restartService } from '../../apps/web/src/pages/service-restart';
 import { registerElements } from '../../apps/web/src/ui/register-elements';
+import '../../apps/web/src/styles/theme.css';
+import '../../apps/web/src/styles/painted-controls.css';
+import '../../apps/web/src/ui/theme.css';
 
 const notificationTestPath = '/control/v1/notifications/test';
 const workerPath = '/control/v1/maintenance/restart-observer.js';
@@ -44,6 +51,51 @@ function fixtureClient(instanceId: string, mode: string, observe: (path: string,
   });
 }
 
+test('rejects notification byte limits and case-insensitive duplicates before sending', async () => {
+  const instanceId = crypto.randomUUID();
+  const task = { ...newNotification('generic'), id: 'prior', name: 'Already Saved', revision: 1 };
+  const requests: string[] = [];
+  const store = createStore(new ControlClient(location.origin, async input => {
+    requests.push(new URL(String(input)).pathname);
+    return Response.json({ code: 'unexpected_request' }, { status: 400 });
+  }));
+  store.state.capabilities = { instanceId, hostVersion: 'fixture', capabilities: ['notifications.write'] };
+  const port = notificationEditorPort(store, instanceId, 'new/generic');
+  const view = mount(() => h('nexus-modal', { open: true }, [
+    h(NotificationEditor, { task: null, tasks: [task], port, visible: true, channel: 'generic', catalogRevision: 1,
+      footer: '#fixture-notification-actions' }),
+    h('div', { id: 'fixture-notification-actions', slot: 'footer' })
+  ]));
+  try {
+    const name = view.node.querySelector<HTMLInputElement>('[data-notification-input="name"]')!;
+    const remark = view.node.querySelector<HTMLElement>('[data-notification-input="remark"]')!;
+    const text = remark.shadowRoot!.querySelector('textarea')!;
+    const save = view.node.querySelector<HTMLButtonElement>('.actions button.primary')!;
+    const enter = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    };
+    enter(name, '你'.repeat(22));
+    await nextTick();
+    enter(text, '好'.repeat(171));
+    await nextTick();
+    save.click();
+    expect(document.activeElement).toBe(name);
+    expect(name.getAttribute('aria-invalid')).toBe('true');
+    expect(text.getAttribute('aria-invalid')).toBe('true');
+    expect(name.value).toBe('你'.repeat(22));
+    enter(name, 'already saved');
+    await nextTick();
+    enter(text, 'short');
+    await nextTick();
+    expect(text.getAttribute('aria-invalid')).toBe('false');
+    save.click();
+    expect(name.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(name);
+    expect(requests).toEqual([]);
+  } finally { view.dispose(); store.dispose(); }
+});
+
 test.each([
   ['success', 'en-US', 'Test notification delivered.'],
   ['failure', 'zh-CN', 'Webhook 返回 HTTP 503，请检查接收服务的状态。'],
@@ -64,7 +116,7 @@ test.each([
   store.state.capabilities = { instanceId, hostVersion: 'fixture', capabilities: ['notifications.read', 'notifications.test'] };
   const port = notificationEditorPort(store, instanceId, task.id);
   const view = mount(() => h('nexus-modal', { open: true }, [
-    h(NotificationEditor, { task, port, visible: true, channel: 'generic', catalogRevision: 1, footer: '#fixture-notification-actions' }),
+    h(NotificationEditor, { task, tasks: [task], port, visible: true, channel: 'generic', catalogRevision: 1, footer: '#fixture-notification-actions' }),
     h('div', { id: 'fixture-notification-actions', slot: 'footer' })
   ]));
   try {
@@ -106,6 +158,53 @@ test('mixed account summary opens the exact successful run and account', async (
     await expect.poll(() => location.hash).toBe(`#/history?run=${runId}&user=${userId}`);
     expect(store.state.page).toBe('history');
   } finally { history.replaceState(null, '', original); view.dispose(); store.dispose(); }
+});
+
+test.each([600, 375])('lays out history tasks with adjacent attempt details at %i px', async width => {
+  await page.viewport(width, 800);
+  const runId = 'history-layout', attemptId = 'final';
+  const facts: AttemptFacts = { runId, attemptId, ordinal: 1, engine: 'succeeded', business: 'succeeded',
+    lifecycle: 'completed', recovery: 'notRequired', reasonCode: 'succeeded' };
+  const row: RecordRow = { runId, automationId: 'queue', userId: null, endedAt: '2026-08-01T00:00:00Z',
+    durationKind: 'measured', durationMilliseconds: 1000, endTimeKind: 'measuredTerminal', finalAttempt: facts };
+  const steps: ActiveStep[] = ['one', 'two'].map(stepId => ({
+    stepId, scriptId: stepId, userId: stepId === 'one' ? 'operator' : null, bindingId: null, dependsOn: [],
+    phase: 'completed', logRoles: [], tasks: [{ taskId: stepId, title: 'Task ' + stepId, dependencies: [],
+      isEnabled: true, isSelected: true, state: 'succeeded' }]
+  }));
+  const display: HistoryDisplay = { runId, targetName: 'Nightly', userName: null, mode: 'auto', maximumAttempts: 1,
+    startedAt: '2026-08-01T00:00:00Z', attempts: [], steps: [
+      { stepId: 'one', scriptName: 'First script' }, { stepId: 'two', scriptName: 'Second script' }
+    ], accounts: [{ userId: 'operator', name: 'Operator', stepIds: ['one'] }] };
+  let groupCount = 1;
+  const store = createStore(new ControlClient(location.origin, async input => {
+    const route = new URL(String(input)).pathname.split('/').at(-1);
+    if (route === 'attempts') return Response.json({ items: [{ facts }] });
+    if (route === 'display') return Response.json(display);
+    return Response.json({ runId, attemptId, steps: steps.slice(0, groupCount) });
+  }));
+  try {
+    for (const count of [1, 2]) {
+      groupCount = count;
+      const view = mount(() => h(HistoryDetail, { store, row, attemptId: '', visible: true }));
+      try {
+        await expect.poll(() => view.node.querySelectorAll('.history-tasks .task-card').length).toBe(count);
+        const tasks = view.node.querySelector<HTMLElement>('.history-tasks')!;
+        const attempt = view.node.querySelector<HTMLElement>('.history-attempt-card')!;
+        expect(tasks.hasAttribute('data-surface')).toBe(false);
+        expect(getComputedStyle(tasks).boxShadow).toBe('none');
+        expect(getComputedStyle(tasks).borderTopWidth).toBe('0px');
+        expect(getComputedStyle(tasks).paddingInlineStart).toBe('0px');
+        expect(tasks.querySelector('header')!.getBoundingClientRect().left)
+          .toBe(attempt.querySelector('header')!.getBoundingClientRect().left);
+        expect([...tasks.querySelectorAll('h4')].map(item => item.textContent))
+          .toEqual(count === 1 ? [] : ['First script · Operator', 'Second script']);
+        expect([...tasks.querySelectorAll('.task-group')].map(item => getComputedStyle(item).borderTopWidth))
+          .toEqual(count === 1 ? ['0px'] : ['0px', '1px']);
+        expect(tasks.scrollWidth).toBeLessThanOrEqual(tasks.clientWidth);
+      } finally { view.dispose(); }
+    }
+  } finally { store.dispose(); await page.viewport(1280, 800); }
 });
 
 function workerMessage(worker: Worker, timeout: number): Promise<unknown> {
@@ -216,6 +315,81 @@ test.each([
       expect(restartId).toBe('');
     }
   } finally { view.dispose(); store.dispose(); locale.value = previous; }
+});
+
+test('keeps invalid settings inputs visible without sending settings or token writes', async () => {
+  const instanceId = crypto.randomUUID(), baselineClient = fixtureClient(instanceId, 'fixture', () => {});
+  baselineClient.authenticate('restart-browser-fixture');
+  const baseline = await baselineClient.read('/control/v1/settings', settings);
+  baseline.saved.values.service.mcpEnabled = true;
+  const writes: string[] = [], tokenDispositions: string[] = [];
+  const store = createStore(new ControlClient(location.origin, async (input, init) => {
+    if (init?.method === 'POST') writes.push(new URL(String(input)).pathname);
+    if (String(input).includes('/local/secrets/')) return Response.json({ revision: 1, isConfigured: true, isReadable: false });
+    return Response.json(baseline);
+  }));
+  store.state.page = 'settings';
+  store.state.settings = baseline;
+  store.state.capabilities = { instanceId, hostVersion: 'fixture',
+    capabilities: ['settings.read', 'settings.write', 'secrets.status', 'secrets.write'] };
+  store.state.interface = { revision: 1, operationId: '', values: {
+    theme: 'light', locale: 'zh-CN', dashboardCards: [], pinnedSettings: ['proxy'], collapsedSettings: []
+  } };
+  const fetchReal = globalThis.fetch.bind(globalThis);
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (!String(input).endsWith('/control-token/change-from-settings')) return fetchReal(input, init);
+    const headers = new Headers(init?.headers);
+    tokenDispositions.push(headers.get('Nexus-Secret-Disposition')!);
+    return Response.json({ operationId: headers.get('Nexus-Operation-Id'),
+      revision: Number(headers.get('Nexus-Expected-Revision')) + 1, isConfigured: false, isReadable: false });
+  });
+  const view = mount(() => h(SettingsPage, { store, visible: true }));
+  try {
+    const selectCategory = async (category: 'proxy' | 'service' | 'remote') => {
+      const current = store.state.interface!;
+      store.state.interface = { ...current, revision: current.revision + 1,
+        values: { ...current.values, pinnedSettings: [category] } };
+      await expect.poll(() => view.node.querySelector('#settings-' + category + ' .disclosure-reveal')?.hasAttribute('inert'))
+        .toBe(false);
+    };
+    await selectCategory('proxy');
+    const proxyMode = view.node.querySelector('#settings-proxy nexus-select')!;
+    proxyMode.dispatchEvent(new CustomEvent('nexus-change', { detail: { value: '2' } }));
+    const address = view.node.querySelector<HTMLInputElement>('#settings-proxy input[type=url]')!;
+    await expect.poll(() => address.getAttribute('aria-invalid')).toBe('true');
+    await expect.poll(() => document.activeElement === address).toBe(true);
+    await selectCategory('service');
+    const port = view.node.querySelector('#settings-service nexus-number-input[aria-label="Web 端口"]')!;
+    const number = port.shadowRoot!.querySelector('input')!;
+    for (const invalid of ['80', String(baseline.saved.values.service.mcpPort)]) {
+      number.focus();
+      number.value = invalid;
+      number.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await Promise.resolve();
+      number.dispatchEvent(new Event('change', { bubbles: true }));
+      await expect.poll(() => port.getAttribute('aria-invalid')).toBe('true');
+      expect(number.value).toBe(invalid);
+    }
+    await selectCategory('remote');
+    const token = view.node.querySelector<HTMLInputElement>('#settings-access-token')!;
+    await expect.poll(() => token.disabled).toBe(false);
+    token.focus();
+    token.value = 'bad token!';
+    token.dispatchEvent(new Event('input', { bubbles: true }));
+    token.blur();
+    await expect.poll(() => token.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(token);
+    expect(token.value).toBe('bad token!');
+    expect(tokenDispositions).toEqual([]);
+    token.value = '';
+    token.dispatchEvent(new Event('input', { bubbles: true }));
+    token.blur();
+    await expect.poll(() => token.hasAttribute('aria-invalid')).toBe(false);
+    expect(tokenDispositions).toEqual([]);
+    view.node.querySelector<HTMLButtonElement>('.token-input button.danger')!.click();
+    await expect.poll(() => tokenDispositions).toEqual(['clear']);
+    expect(writes).toEqual([]);
+  } finally { view.dispose(); store.dispose(); spy.mockRestore(); }
 });
 
 test('ends observation at the restart deadline when the new endpoint stays unavailable', async () => {

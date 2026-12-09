@@ -1,4 +1,4 @@
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import QueueFields from '../../apps/web/src/pages/QueueFields.vue';
 import PluginsPage from '../../apps/web/src/pages/PluginsPage.vue';
 import { createLocalPlugins, localPluginsKey } from '../../apps/web/src/pages/local-plugins';
@@ -64,6 +64,13 @@ export async function pageLoadingContract(fixture: HTMLElement, check: (value: u
       await new Promise(resolve => setTimeout(resolve, 10));
     check(detailError() && remove() && !remove()!.disabled,
       'a damaged local plugin remains removable when its installed documents are unavailable');
+    const badges = (selector: string) => [...mount.querySelectorAll(selector + ' .badges nexus-badge')]
+      .map(badge => badge.shadowRoot?.querySelector('span')?.textContent);
+    check(JSON.stringify(badges('.plugin-row')) === JSON.stringify([t('通用插件'), t('已损坏')]) &&
+      JSON.stringify(badges('.plugin-row')) === JSON.stringify(badges('.plugin-details')),
+    'the list and detail show the same type and damage badges');
+    check(![...mount.querySelectorAll('.plugin-facts dt')].some(term => term.textContent === t('来源')),
+      'plugin details omit the internal source');
     remove()!.click();
     await nextTick();
     const confirmation = document.querySelector('nexus-confirm-dialog');
@@ -74,20 +81,26 @@ export async function pageLoadingContract(fixture: HTMLElement, check: (value: u
     check(!paths.some(path => path.includes('/catalog') || path.endsWith('/apply')),
       'a cancelled local removal requires no catalog access and sends no uninstall command');
   } finally { plugins.unmount(); }
-  const bundle = { scripts: [], schedules: [], users: [], bindings: [], queues: [], attachments: [], roots: [] } as unknown as AutomationBundle;
   const schedule = { id: 'schedule', queueId: 'queue', weekdays: [], localMinute: 330, enabled: true, order: 0 };
-  let changed: readonly { weekdays: readonly number[] }[] = [];
+  const bundle = { scripts: [], schedules: [schedule], users: [], bindings: [], queues: [], attachments: [], roots: [] } as unknown as AutomationBundle;
+  const changed = ref<readonly AutomationBundle['schedules'][number][]>([schedule as AutomationBundle['schedules'][number]]);
+  const fields = ref<InstanceType<typeof QueueFields>>();
   const queue = createApp({ render: () => h(QueueFields, { store, bundle,
     modelValue: { id: 'queue', name: '', scriptIds: [], notificationTaskIds: [], runOnStartup: false, scheduleEnabled: true } as never,
-    schedules: [schedule], 'onUpdate:schedules': value => { changed = value; }
+    ref: fields, schedules: changed.value, 'onUpdate:schedules': value => { changed.value = value; }
   }) });
   queue.mount(mount);
   try {
     await nextTick();
+    check(!mount.querySelector('.weekdays'), 'saved schedule cards start collapsed');
+    check(await fields.value?.validate() === false, 'a missing weekday blocks validation');
     const days = [...mount.querySelectorAll<HTMLButtonElement>('.weekdays button')];
     check(days.length === 7 && days.every(day => !day.labels?.length),
       'weekday controls have a group label without associating every hover with Sunday');
+    check(document.activeElement === days[0] && days[0]?.closest('.schedule-days')?.getAttribute('aria-invalid') === 'true',
+      'validation opens the first empty schedule and focuses its first weekday');
     days[2]!.click();
-    check(changed[0]?.weekdays.join(',') === '2', 'choosing Tuesday changes only Tuesday');
+    check(changed.value[0]?.weekdays.join(',') === '2' &&
+      !days[0]?.closest('.schedule-days')?.hasAttribute('aria-invalid'), 'choosing Tuesday clears the weekday error');
   } finally { queue.unmount(); mount.remove(); store.dispose(); }
 }

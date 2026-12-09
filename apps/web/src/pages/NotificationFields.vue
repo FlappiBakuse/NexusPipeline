@@ -40,6 +40,7 @@ function editSecret(field: SecretField, value: string): void {
       <span>{{ t('任务名称') }} <span class="required" aria-hidden="true">*</span></span>
       <input
         data-draft-field="NotificationFields/modelValue.name"
+        data-notification-input="name"
         :value="modelValue.name"
         :aria-label="t('任务名称')"
         maxlength="64"
@@ -51,6 +52,7 @@ function editSecret(field: SecretField, value: string): void {
       {{ t('备注') }}
       <nexus-text-area
         data-draft-field="NotificationFields/modelValue.remark"
+        data-notification-input="remark"
         :aria-label="t('备注')"
         :value.prop="modelValue.remark"
         :max-length.prop.camel="512"

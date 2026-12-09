@@ -159,6 +159,7 @@ function waitSeconds(value: number): void {
           <span class="field-help-caption"><span>{{ t('游戏启动参数') }}</span></span>
           <nexus-text-input
         data-draft-field="GameFields/paths.gameArguments"
+            data-script-input="game-arguments"
             :aria-label="t('游戏启动参数')"
             :value.prop="paths.gameArguments"
             :disabled.prop="policyPending || selfManagedPc"
@@ -172,6 +173,7 @@ function waitSeconds(value: number): void {
           <span class="field-help-caption"><span>{{ t('游戏包名') }}</span></span>
           <nexus-text-input
             data-draft-field="GameFields/target.android?.package || ''"
+            data-script-input="game-package"
             :aria-label="t('游戏包名')"
             :value.prop="target.android?.package || ''"
             @nexus-change="android({ package: $event.detail.value })"
@@ -190,6 +192,7 @@ function waitSeconds(value: number): void {
         <nexus-number-input
         data-draft-field="GameFields/readinessSeconds"
           :aria-label="t('启动后等待秒数')"
+          aria-required="true"
           :min.prop="0"
           :max.prop="604800"
           :value.prop="readinessSeconds"

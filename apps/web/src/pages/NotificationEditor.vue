@@ -4,9 +4,9 @@ import { createIdentity } from '../control/identity';
 import { computed, onBeforeUnmount, reactive, ref, toRefs, watch } from 'vue';
 import { draftPresentation, draftDirective as vDraft } from '../app/draft-presentation';
 import NotificationFields from './NotificationFields.vue';
-import { NotificationCredentials, NotificationCommands, type NotificationSession, type NotificationEditorPort } from './notification-commands';
+import { invalidNotificationFields, NotificationCredentials, NotificationCommands, type NotificationSession, type NotificationEditorPort } from './notification-commands';
 import { observationLabel, usePendingObservation } from './pending-observation';
-import { validateForm } from '../components/form-validation';
+import { clearInvalidField, markInvalidField, validateForm } from '../components/form-validation';
 import { t } from '../app/locale';
 import { copyDraft } from '../app/editor-drafts';
 import { notificationTestMessage } from './notification-messages';
@@ -23,6 +23,7 @@ const props = defineProps<{
   task: NotificationTask | null;
   channel: NotificationChannel;
   catalogRevision: number;
+  tasks: NotificationCatalog['tasks'];
   footer: string;
   visible: boolean;
 }>();
@@ -77,9 +78,14 @@ const credentials = new NotificationCredentials(
     error.value = message;
   }
 );
-const commands = new NotificationCommands(port, session, credentials, !!props.task, () =>
-  validateForm(panel.value)
-);
+const commands = new NotificationCommands(port, session, credentials, !!props.task, () => {
+  const invalid = invalidNotificationFields(draft.value, session.taskId, props.tasks);
+  panel.value?.querySelectorAll<HTMLElement>('[data-notification-input]').forEach(field => {
+    if (invalid.some(name => name === field.dataset.notificationInput)) markInvalidField(field);
+    else clearInvalidField(field);
+  });
+  return validateForm(panel.value);
+});
 const credentialsReady = computed(() => credentials.view.ready);
 const values = computed(() => credentials.view.values);
 const configured = computed(() =>

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { AutomationStore } from '../app/store';
 import { errorMessage, locale, registerMessages, t } from '../app/locale';
+import { validateForm } from '../components/form-validation';
 import CardRemark from '../components/CardRemark.vue';
 import ModalTransition from '../components/ModalTransition.vue';
 import { ControlFailure } from '../control/client';
@@ -186,9 +187,9 @@ function openEdit(group: EmulatorCatalogGroup): void {
   editing.value = { id: group.id, displayName: group.displayName, remark: group.remark, revision: revision('emulatorGroup', group.id) };
   show('edit');
 }
-function saveGroup(): void {
+function saveGroup(event: SubmitEvent): void {
   const draft = editing.value, group = editedGroup.value;
-  if (!draft || !group || !draft.displayName.trim()) return;
+  if (busy.value || !canWrite.value || !draft || !group || !validateForm(event.currentTarget as HTMLFormElement)) return;
   const displayName = draft.displayName.trim(), remark = draft.remark.trim();
   if (displayName === group.displayName && remark === group.remark) { close(); return; }
   void write({ ...store.command(), emulatorGroups: [{ expectedRevision: draft.revision, value: { ...group, displayName, remark } }] }, close);
@@ -343,7 +344,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
           :inventory="inventory" :registered="registered" :last-scan="lastScan"
           @scan="scan('select', $event)" @vendor-change="lastScan = undefined" @register="register" />
         <template v-else-if="editing && editedGroup">
-          <form id="emulator-edit" class="edit-fields" @submit.prevent="saveGroup">
+          <form id="emulator-edit" class="edit-fields" novalidate @submit.prevent="saveGroup">
             <div class="edit-grid">
               <label><span>{{ t('模拟器名称') }} <em aria-hidden="true">*</em></span><input v-model="editing.displayName" required maxlength="512" :disabled="busy" /></label>
               <label>{{ t('厂商') }} <input :value="vendorName(editedGroup.vendor)" readonly /></label>
@@ -373,7 +374,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
             {{ vendorName(group.vendor) }} · {{ group.diagnostics.map(errorMessage).join(' · ') }}
           </li>
         </ul>
-        <p v-if="error && !deleting" role="alert" class="emulator-error">{{ error }}</p>
+        <nexus-toast v-if="error && !deleting" tone="danger" :message.prop="error" />
         <div v-if="mode !== 'choose'" slot="footer" class="dialog-actions">
           <button type="button" @click="mode === 'register' && editing ? show('edit') : close()">{{ t('取消') }}</button>
           <button type="submit" class="primary" :disabled="busy || (mode === 'register' ? !canRegister || groupMissing() : !canWrite)"
@@ -435,7 +436,6 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 .status-dot.success { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .overflow-chip { justify-content: center; color: var(--muted); font-weight: 600; }
 .discovery-diagnostics { color: var(--muted); padding-inline-start: 20px; overflow-wrap: anywhere; }
-.emulator-error { color: var(--bad); }
 @media (max-width: 600px) {
   .edit-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }

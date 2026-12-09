@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { validateForm } from '../components/form-validation';
 import { fieldHelp as vHelp } from '../components/form-validation';
 import { createIdentity } from '../control/identity';
 import { computed, ref, watch } from 'vue';
@@ -55,12 +56,7 @@ const pendingLabel = computed(() => pendingApply.value?.published && observation
   ? t('正在更新页面…') : observationLabel(observation.value));
 watch(() => !!pendingApply.value, value => emit('pendingChange', value), { flush: 'sync' });
 const choosePath = providePathPicker(() => props.visible, () => props.visible, reason => props.store.report(reason));
-const ready = computed(
-  () =>
-    bundle.value &&
-    roots.value.every((root) => root.path.trim()) &&
-    attachments.value.every((item) => item.path.trim())
-);
+const mappings = ref<HTMLElement>();
 
 function invalidate(): void {
   if (pendingApply.value) return;
@@ -143,7 +139,8 @@ function command(action: 'preview' | 'apply'): ControlAutomationImport {
   };
 }
 async function inspect(): Promise<void> {
-  if (!ready.value || busy.value || pendingApply.value || !props.store.can('automation.exchange')) return;
+  if (!bundle.value || busy.value || pendingApply.value || !props.store.can('automation.exchange') ||
+      !validateForm(mappings.value)) return;
   busy.value = true;
   error.value = '';
   notice.value = '';
@@ -255,40 +252,44 @@ async function finishApply(receipt: ImportReceipt): Promise<void> {
         {{ t('已选择：') }}{{ fileName }} ·
         {{ t(bundle.exportKind === 'scriptTemplate' ? '脚本模板' : '完整定义') }}
       </p>
-      <fieldset data-surface="raised">
-        <legend>{{ t('导入根目录') }}</legend>
-        <label v-for="root in roots" :key="root.id">
-          {{ root.name }}
-          <nexus-path-picker
-            :value.prop="root.path"
-            :disabled.prop="!!pendingApply || busy"
-            :aria-label="root.name + t('的 Host 路径')"
-            :placeholder="t('例如 D:\\Scripts')"
-            :kinds.prop="['folder']"
-            :browse-allowed.prop.camel="!!desktop"
-            @nexus-change="setMapping(root, $event.detail.value)"
-            @nexus-browse="browse(root, 'folder')"
-          />
-        </label>
-      </fieldset>
-      <fieldset v-if="attachments.length" data-surface="raised">
-        <legend>{{ t('附件原件路径') }}</legend>
-        <label v-for="item in attachments" :key="item.id">
-          {{ item.name }}
-          <nexus-path-picker
-            :value.prop="item.path"
-            :disabled.prop="!!pendingApply || busy"
-            :aria-label="item.name + t('的 Host 原件路径')"
-            :kinds.prop="['file']"
-            :browse-allowed.prop.camel="!!desktop"
-            @nexus-change="setMapping(item, $event.detail.value)"
-            @nexus-browse="browse(item, 'file')"
-          />
-        </label>
-      </fieldset>
+      <div ref="mappings" class="mappings">
+        <fieldset data-surface="raised">
+          <legend>{{ t('导入根目录') }}</legend>
+          <label v-for="root in roots" :key="root.id">
+            {{ root.name }}
+            <nexus-path-picker
+              aria-required="true"
+              :value.prop="root.path"
+              :disabled.prop="!!pendingApply || busy"
+              :aria-label="root.name + t('的 Host 路径')"
+              :placeholder="t('例如 D:\\Scripts')"
+              :kinds.prop="['folder']"
+              :browse-allowed.prop.camel="!!desktop"
+              @nexus-change="setMapping(root, $event.detail.value)"
+              @nexus-browse="browse(root, 'folder')"
+            />
+          </label>
+        </fieldset>
+        <fieldset v-if="attachments.length" data-surface="raised">
+          <legend>{{ t('附件原件路径') }}</legend>
+          <label v-for="item in attachments" :key="item.id">
+            {{ item.name }}
+            <nexus-path-picker
+              aria-required="true"
+              :value.prop="item.path"
+              :disabled.prop="!!pendingApply || busy"
+              :aria-label="item.name + t('的 Host 原件路径')"
+              :kinds.prop="['file']"
+              :browse-allowed.prop.camel="!!desktop"
+              @nexus-change="setMapping(item, $event.detail.value)"
+              @nexus-browse="browse(item, 'file')"
+            />
+          </label>
+        </fieldset>
+      </div>
       <div class="row">
         <button
-          :disabled="!ready || busy || !!pendingApply || !store.can('automation.exchange')"
+          :disabled="busy || !!pendingApply || !store.can('automation.exchange')"
           @click="inspect"
         >
           {{ t('预览导入') }}
@@ -336,6 +337,7 @@ p {
   padding-top: 0;
   border-top: 0;
 }
+.mappings { display: grid; gap: var(--nx-form-group-gap); min-width: 0; }
 fieldset {
   display: grid;
   gap: var(--nx-form-group-gap);

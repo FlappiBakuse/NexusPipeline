@@ -3,6 +3,7 @@ import type { AutomationBundle, ControlAutomationChange } from '../control/wire.
 import { copyDraft } from '../app/editor-drafts';
 import { prepareHooks, hookPathKey } from './hook-paths';
 import { objectValue } from '../control/client';
+import { markInvalidField, reportInvalidField } from '../components/form-validation';
 
 type Binding = AutomationBundle['bindings'][number];
 export type AccountDraft = {
@@ -41,12 +42,13 @@ export function accountDraft(store: AutomationStore, id: string): AccountDraft {
 export function accountChanges(
   store: AutomationStore,
   id: string,
-  command: ControlAutomationChange
+  command: ControlAutomationChange,
+  hooksLocked = false
 ): ControlAutomationChange {
   const state = store.drafts.get(accountKey(store, id)) as AccountDraft | undefined;
   if (!state) return command;
   const roots = [...command.roots];
-  const items = state.items.map((item) => prepareHooks(store, item.id, copyDraft(item), roots));
+  const items = state.items.map((item) => hooksLocked ? copyDraft(item) : prepareHooks(store, item.id, copyDraft(item), roots));
   const changed = items.filter(
     (item) => JSON.stringify(item) !== JSON.stringify(state.baseline.find((value) => value.id === item.id))
   );
@@ -129,9 +131,13 @@ export function validAccountLimits(
   const general = user.bindingOverrides?.general;
   if (general?.maximumSuccessfulRunsPerDay !== 0 &&
     (general?.syncEnabled || !state?.items.some(item => item.maximumSuccessfulRunsPerDay === 0))) return true;
-  form?.querySelectorAll<HTMLElement>('nexus-number-input:not([inert])').forEach((element) => {
+  const first = [...(form?.querySelectorAll<HTMLElement>('[data-binding-input="limit"]:not([inert])') ?? [])].find((element) => {
     const input = element as HTMLElement & { value: number; max: number };
-    if (input.value === 0 && input.max === 9999) element.focus();
+    return input.value === 0 && input.max === 9999 && !element.closest('[inert]') && element.getClientRects().length;
   });
+  if (first) {
+    markInvalidField(first);
+    reportInvalidField(first);
+  }
   return false;
 }

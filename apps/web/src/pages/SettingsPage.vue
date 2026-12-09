@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { fieldHelp as vHelp } from '../components/form-validation';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import type { InterfaceCategory } from '../control/interface';
 import { remoteAccessDenied } from './service-restart';
-import { validateForm } from '../components/form-validation';
+import { reportInvalidField, validateForm } from '../components/form-validation';
 import { observationLabel } from './pending-observation';
 import { useSettingsSecrets } from './settings-secret-state';
 import { useSettingsSession } from './settings-session';
@@ -65,6 +65,12 @@ watch(() => [props.visible, props.diagnosticsRequest] as const, ([visible, reque
 }, { immediate: true, flush: 'post' });
 const secrets = reactive(useSettingsSecrets(props, notice));
 const accessToken = computed({ get: () => secrets.token, set: secrets.editToken });
+async function blurToken(event: FocusEvent): Promise<void> {
+  const field = event.currentTarget as HTMLInputElement;
+  await secrets.blurToken();
+  await nextTick();
+  if (secrets.tokenInvalid && field.isConnected && !field.closest('[inert]')) reportInvalidField(field);
+}
 const panels = computed(() =>
   [...categories.value].sort(
     (left, right) => Number(view.pinned.includes(right.id)) - Number(view.pinned.includes(left.id))
@@ -163,12 +169,13 @@ async function setPassword(value: string): Promise<void> {
                     :type="secrets.tokenVisible ? 'text' : 'password'"
                     :placeholder="t('留空不修改')"
                     :disabled="tokenDisabled"
+                    :aria-invalid="secrets.tokenInvalid ? 'true' : undefined"
                     autocomplete="new-password"
                     autocorrect="off"
                     autocapitalize="none"
                     spellcheck="false"
                     @focus="secrets.revealToken"
-                    @blur="secrets.blurToken"
+                    @blur="blurToken"
                   />
                   <button type="button" :disabled="tokenDisabled" @pointerdown="preserveTokenFocus" :aria-busy="tokenAction === 'generate' && secrets.tokenBusy" @click="generateToken">
                     {{ t(tokenAction === 'generate' && secrets.tokenBusy ? '正在生成…' : '生成令牌') }}

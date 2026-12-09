@@ -343,8 +343,9 @@ export class NexusSelectElement extends NexusElement {
         ? selected.filter((item) => item !== id)
         : [...selected.filter(Boolean), id]
       : id;
-    this.removeAttribute('aria-invalid');
     this.setProperty('value', value);
+    if (this.getAttribute('aria-required') !== 'true' || this.selection().some(Boolean))
+      this.removeAttribute('aria-invalid');
     this.change(value, source);
     if (!this.values.multiple) this.shut();
     this.field.focus();

@@ -152,6 +152,7 @@ async function upload(event: Event): Promise<void> {
           <span class="field-help-caption"><span>{{ t('脚本自启动参数') }}</span></span>
           <nexus-text-input
         data-draft-field="ScriptFields/paths.arguments"
+            data-script-input="script-arguments"
             :aria-label="t('脚本启动参数')"
             :placeholder="t('可选启动参数')"
             :value.prop="paths.arguments"

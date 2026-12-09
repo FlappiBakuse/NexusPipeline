@@ -137,6 +137,7 @@ function reorder(ids: string[]): void {
           />
           <nexus-select
             data-draft-field="QueueTasks/row.scriptId"
+            data-queue-script
             :aria-label="t('任务') + ' ' + (index + 1) + ' ' + t('脚本实例')"
             :aria-describedby="retained ? descriptionId : undefined"
             aria-required="true"

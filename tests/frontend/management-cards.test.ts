@@ -231,6 +231,17 @@ test('registers a remote ADB address and converts a portable directory to its ex
     expect(view.root.querySelector('#emulator-register nexus-select[aria-required="true"]')).toBeTruthy();
     expect(view.root.querySelector('#emulator-register select, #emulator-register fieldset')).toBeNull();
     const inputs = view.root.querySelectorAll<HTMLInputElement>('#emulator-register input');
+    setField(inputs[0]!, '   ');
+    setField(inputs[1]!, '192.168.20.11:65536');
+    setField(inputs[2]!, 'relative-adb');
+    await nextTick();
+    view.button('保存').click();
+    expect(fixture.writes).toHaveLength(0);
+    expect(document.activeElement).toBe(inputs[0]);
+    expect(inputs[0]!.value).toBe('   ');
+    expect([...inputs].map(input => input.getAttribute('aria-invalid'))).toEqual(['true', 'true', 'true']);
+    expect(document.querySelector('body > nexus-toast[role=alert]')?.shadowRoot?.textContent)
+      .toContain('请先修正无效字段「模拟器名称」后再保存。');
     setField(inputs[0]!, 'Remote Android');
     setField(inputs[1]!, '192.168.20.11:5555');
     setField(inputs[2]!, 'D:\\PortableADB\\');
@@ -240,6 +251,22 @@ test('registers a remote ADB address and converts a portable directory to its ex
     expect(fixture.writes[0]).toMatchObject({ emulatorInstances: [{ value: {
       identification: { endpoint: '192.168.20.11:5555', adbPath: 'D:\\PortableADB\\adb.exe' }
     } }] });
+    icon(view.cards()[0]!, 'edit');
+    await nextTick();
+    const name = view.root.querySelector<HTMLInputElement>('#emulator-edit input')!;
+    setField(name, '');
+    view.button('保存').click();
+    expect(name.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(name);
+    view.button('添加实例').click();
+    await nextTick();
+    const duplicate = view.root.querySelectorAll<HTMLInputElement>('#emulator-register input');
+    setField(duplicate[0]!, 'Duplicate');
+    setField(duplicate[1]!, '192.168.20.11:05555');
+    view.button('保存').click();
+    expect(duplicate[1]!.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(duplicate[1]);
+    expect(fixture.writes).toHaveLength(1);
   } finally { view.dispose(); }
 });
 

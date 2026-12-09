@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import { errorMessage, locale, t } from '../app/locale';
 import FormSelect from '../components/FormSelect';
-import { validateForm } from '../components/form-validation';
+import { markInvalidField, validateForm } from '../components/form-validation';
 import { emulatorKey, emulatorVendors, type EmulatorInventory, type EmulatorVendor } from '../control/emulators';
 import type { EmulatorCatalogGroup, EmulatorCatalogIdentification } from '../control/wire.generated';
 import { summarizeEmulatorScan, type EmulatorScanOutcome, vendorName } from './emulator-presentation';
@@ -27,8 +27,9 @@ const remark = ref('');
 const endpoint = ref('');
 const path = ref('');
 const selected = ref('');
-const validationError = ref('');
 const form = ref<HTMLFormElement>();
+const endpointField = ref<HTMLInputElement>();
+const pathField = ref<HTMLInputElement>();
 const candidates = computed(() => props.inventory?.find(group => group.vendor === vendor.value)?.instances
   .filter(instance => !props.registered.has(emulatorKey(instance.identification))) ?? []);
 const selectedCandidate = computed(() => candidates.value.find(item => emulatorKey(item.identification) === selected.value));
@@ -53,7 +54,6 @@ function changeVendor(value: EmulatorVendor): void {
   if (vendor.value === value) return;
   vendor.value = value;
   selected.value = '';
-  validationError.value = '';
   emit('vendor-change');
 }
 
@@ -64,32 +64,30 @@ function choose(value: string): void {
 function genericIdentification(): EmulatorCatalogIdentification | undefined {
   const address = endpoint.value.trim();
   const parts = /^(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]):(\d{1,5})$/i.exec(address);
-  if (!parts || Number(parts[2]) < 1 || Number(parts[2]) > 65535 || !URL.canParse('http://' + address)) {
-    validationError.value = '请输入有效的 IP 地址和端口，例如 127.0.0.1:5555。';
-    return;
-  }
+  const validAddress = !!parts && Number(parts[2]) >= 1 && Number(parts[2]) <= 65535 &&
+    URL.canParse('http://' + address) && !props.registered.has(emulatorKey({ endpoint: address }));
+  if (!validAddress && endpointField.value) markInvalidField(endpointField.value);
   const cleanPath = path.value.trim().replace(/\//g, '\\');
+  const validPath = !cleanPath || /^[a-z]:\\[^\u0000-\u001f:*?"<>|]*$/i.test(cleanPath) &&
+    !cleanPath.split('\\').some(segment => segment === '.' || segment === '..');
+  if (!validPath && pathField.value) markInvalidField(pathField.value);
+  if (!validAddress || !validPath) return;
   if (!cleanPath) return { endpoint: address };
-  if (!/^[a-z]:\\[^:*?"<>|]*$/i.test(cleanPath)) {
-    validationError.value = '请输入 Host 上的完整 ADB 程序或目录路径。';
-    return;
-  }
   const adbPath = /\.exe$/i.test(cleanPath) ? cleanPath : cleanPath.replace(/\\+$/, '') + '\\adb.exe';
   return { endpoint: address, adbPath };
 }
 function submit(): void {
-  if (props.busy || props.scanning || !validateForm(form.value) || !name.value.trim()) return;
-  validationError.value = '';
+  if (props.busy || props.scanning) return;
   const identification = vendor.value === 'adb' ? genericIdentification() :
     selectedCandidate.value?.identification;
-  if (identification) emit('register', {
+  if (validateForm(form.value) && identification) emit('register', {
     vendor: vendor.value, displayName: name.value.trim(), remark: remark.value.trim(), identification
   });
 }
 </script>
 
 <template>
-  <form :id="formId" ref="form" class="emulator-form" @submit.prevent="submit">
+  <form :id="formId" ref="form" class="emulator-form" novalidate @submit.prevent="submit">
     <label>
       <span>{{ t(group ? '实例名称' : '模拟器名称') }} <em aria-hidden="true">*</em></span>
       <input v-model="name" required maxlength="512" :disabled="busy" />
@@ -109,7 +107,7 @@ function submit(): void {
         </label>
         <label v-if="vendor === 'adb'">
           <span>{{ t('ADB 地址') }} <em aria-hidden="true">*</em></span>
-          <input v-model="endpoint" required maxlength="64" placeholder="127.0.0.1:5555" :disabled="busy" />
+          <input ref="endpointField" v-model="endpoint" required maxlength="64" placeholder="127.0.0.1:5555" :disabled="busy" />
         </label>
         <div v-else class="scan-row">
           <label>
@@ -134,11 +132,10 @@ function submit(): void {
       </div>
       <label v-else>
         {{ t('ADB 程序或便携目录') }}
-        <input v-model="path" :disabled="busy" />
+        <input ref="pathField" v-model="path" :aria-label="t('ADB 程序或便携目录')" :disabled="busy" />
         <small>{{ t('选填。目录中应包含 adb.exe。') }}</small>
       </label>
     </section>
-    <p v-if="validationError" role="alert" class="validation-error">{{ t(validationError) }}</p>
   </form>
 </template>
 
@@ -158,8 +155,7 @@ em { color: var(--bad); font-style: normal; }
 }
 .scan-feedback time { flex: none; font-variant-numeric: tabular-nums; }
 .scan-feedback.scan-failed { color: var(--bad); }
-small, p { color: var(--muted); margin: 0; }
-.validation-error { color: var(--bad); }
+small { color: var(--muted); margin: 0; }
 @media (max-width: 650px) {
   .recognition-grid.manual-registration { grid-template-columns: minmax(0, 1fr); gap: var(--nx-form-group-gap); }
 }

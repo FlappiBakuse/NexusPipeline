@@ -38,3 +38,4 @@ nexus-schedule-card > .end-actions {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+nexus-schedule-card > .schedule-days[aria-invalid='true'] button { border-color: var(--bad); }

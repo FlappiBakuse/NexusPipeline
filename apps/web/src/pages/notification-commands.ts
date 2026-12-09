@@ -6,6 +6,17 @@ import { reactive } from 'vue';
 import { secretFields, type NotificationCatalog, type SecretField, type SecretState, notificationCatalog, secretStates } from './notification-types';
 import type { EditorDraftStore } from '../app/editor-drafts';
 
+const utf8 = new TextEncoder();
+export function invalidNotificationFields(input: ControlNotificationCommandInput, taskId: string,
+  tasks: NotificationCatalog['tasks']): ('name' | 'remark')[] {
+  const invalid: ('name' | 'remark')[] = [];
+  const name = input.name.trim();
+  if (utf8.encode(name).length > 64 || tasks.some(task => task.id !== taskId &&
+      task.name.length === name.length && task.name.toUpperCase() === name.toUpperCase())) invalid.push('name');
+  if (utf8.encode(input.remark.trim()).length > 512) invalid.push('remark');
+  return invalid;
+}
+
 export interface NotificationSession extends Record<string, unknown> {
   draft: ControlNotificationCommandInput;
   baseline: string;

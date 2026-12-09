@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch, type Ref } from 'vue';
 import type { AppStore } from '../app/store';
+import { validControlBearer } from '../control/client';
 import { usePendingObservation } from './pending-observation';
 import { readStatus, readValue, type LocalField, hostSecretSession, inspectHostSecret, writeHostSecret } from './host-secret-session';
 
@@ -34,6 +35,7 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
   const tokenMode = computed({ get: () => inputs.value.token.mode, set: value => mode('control-bearer', value) });
   const secretVisible = ref(false),
     tokenVisible = ref(false);
+  const tokenInvalid = ref(false);
   const secretReading = ref(false),
     tokenReading = ref(false);
   const edits = { 'proxy-password': 0, 'control-bearer': 0 };
@@ -80,6 +82,7 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
   }
   function conceal(): void {
     cancelSecret();
+    tokenInvalid.value = false;
     token.value = '';
     tokenMode.value = 'keep';
     tokenVisible.value = false;
@@ -179,6 +182,7 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
     if (!owner.visible || bearer.value.pending) return;
     edits['control-bearer']++;
     token.value = value;
+    tokenInvalid.value = false;
     tokenVisible.value = true;
     tokenMode.value = value ? 'set' : 'keep';
   }
@@ -199,6 +203,11 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
       state(field).error = isToken ? '请输入控制令牌。' : '请输入代理密码。';
       return;
     }
+    if (isToken && mode === 'set' && !validControlBearer(value)) {
+      tokenInvalid.value = true;
+      return;
+    }
+    if (isToken) tokenInvalid.value = false;
     const result = await writeHostSecret(
       owner.store,
       read.instanceId,
@@ -250,6 +259,7 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
       .replace(/\+/g, '-')
       .replace(/\//g, '_')
       .replace(/=+$/, '');
+    tokenInvalid.value = false;
     tokenMode.value = 'set';
     tokenVisible.value = true;
   }
@@ -294,6 +304,7 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
     tokenMode,
     tokenRevision,
     tokenConfigured,
+    tokenInvalid,
     tokenReadable,
     tokenBusy,
     tokenError,
@@ -314,6 +325,8 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
     editSecret,
     editToken,
     cancelSecret,
-    cancelToken: () => { if (!bearer.value.pending) { token.value = ''; tokenMode.value = 'keep'; tokenVisible.value = false; } }
+    cancelToken: () => { if (!bearer.value.pending) {
+      token.value = ''; tokenMode.value = 'keep'; tokenVisible.value = false; tokenInvalid.value = false;
+    } }
   };
 }

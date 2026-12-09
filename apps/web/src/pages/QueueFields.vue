@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/form-validation';
+import { clearInvalidField, fieldHelp as vHelp, markInvalidField, reportInvalidField } from '../components/form-validation';
 import { createIdentity } from '../control/identity';
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import type { ScheduleChangeDetail } from '@nexuspipeline/extension-sdk';
 import type { AutomationBundle } from '../control/wire.generated';
 import type { AutomationStore } from '../app/store';
 import { t } from '../app/locale';
 import { useEditorNotifications } from './notification-types';
 import QueueTasks from './QueueTasks.vue';
+import { mixedQueueTask } from './automation-editor';
 
 type Queue = AutomationBundle['queues'][number];
 type Schedule = AutomationBundle['schedules'][number];
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   discardNewItem: [id: string];
 }>();
 const expanded = ref(new Set(props.schedules.filter(item => !props.bundle.schedules.some(saved => saved.id === item.id)).map(item => item.id)));
+const fields = ref<HTMLElement>();
 const mode = computed(() =>
   props.modelValue.runOnStartup
     ? 'startup'
@@ -78,13 +80,41 @@ function time(value: number): string {
   return String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
 }
 function changeSchedule(id: string, value: ScheduleChangeDetail): void {
+  if (value.weekdays.length) fields.value?.querySelector(
+    'nexus-schedule-card[data-draft-item="' + CSS.escape(id) + '"] .schedule-days')?.removeAttribute('aria-invalid');
   const [hour, minute] = value.time.split(':').map(Number);
   setSchedule(id, { weekdays: value.weekdays, localMinute: hour! * 60 + minute!, enabled: value.enabled });
 }
+function changeTasks(value: Queue): void {
+  fields.value?.querySelectorAll<HTMLElement>('[data-queue-script][aria-invalid="true"]').forEach(clearInvalidField);
+  emit('update:modelValue', value);
+}
+async function validate(): Promise<boolean> {
+  const schedule = props.schedules.find(item => !item.weekdays.length);
+  if (schedule) {
+    toggle(schedule.id, true);
+    await nextTick();
+    const days = fields.value?.querySelector<HTMLElement>(
+      'nexus-schedule-card[data-draft-item="' + CSS.escape(schedule.id) + '"] .schedule-days');
+    days?.setAttribute('aria-invalid', 'true');
+    const day = days?.querySelector('button');
+    if (day) reportInvalidField(day);
+    return false;
+  }
+  const conflict = mixedQueueTask(props.modelValue.scriptIds, props.bundle.scripts);
+  if (conflict < 0) return true;
+  const input = fields.value?.querySelectorAll<HTMLElement>('[data-queue-script]')[conflict];
+  if (input) {
+    markInvalidField(input);
+    reportInvalidField(input);
+  }
+  return false;
+}
+defineExpose({ validate });
 </script>
 
 <template>
-  <div class="queue-fields">
+  <div ref="fields" class="queue-fields">
     <label class="required">
       <span>
         {{ t('队列名称') }}
@@ -189,7 +219,7 @@ function changeSchedule(id: string, value: ScheduleChangeDetail): void {
       :scripts="bundle.scripts"
       :users="bundle.users"
       :bindings="bundle.bindings"
-      @update:model-value="emit('update:modelValue', $event)"
+      @update:model-value="changeTasks"
     />
   </div>
 </template>

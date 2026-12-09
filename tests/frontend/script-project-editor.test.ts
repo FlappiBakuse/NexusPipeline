@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from 'vitest';
-import { createApp, h, nextTick, type VNode } from 'vue';
+import { createApp, h, nextTick, ref, type VNode } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { createStore } from '../../apps/web/src/app/store';
 import { errorMessage, locale } from '../../apps/web/src/app/locale';
@@ -12,10 +12,13 @@ import { validateForm } from '../../apps/web/src/components/form-validation';
 import { registerElements } from '../../apps/web/src/ui/register-elements';
 import DispatchPage from '../../apps/web/src/pages/DispatchPage.vue';
 import GameFields from '../../apps/web/src/pages/GameFields.vue';
+import QueueFields from '../../apps/web/src/pages/QueueFields.vue';
+import AutomationExchange from '../../apps/web/src/pages/AutomationExchange.vue';
 import ScriptFields from '../../apps/web/src/pages/ScriptFields.vue';
 import SettingsUpdates from '../../apps/web/src/pages/SettingsUpdates.vue';
 import ScriptTypes from '../../apps/web/src/pages/ScriptTypes.vue';
 import { useScriptTypes } from '../../apps/web/src/pages/script-types';
+import { scriptPaths } from '../../apps/web/src/pages/script-paths';
 import { AutomationCommands, AutomationEditor, AutomationSave, automationSession } from '../../apps/web/src/pages/automation-editor';
 import { clearExtensionIcons } from '../../apps/web/src/control/extension-icons';
 import { FrontendRegistry, registryKey } from '../../apps/web/src/extensions/frontend-registry';
@@ -142,8 +145,66 @@ test.each([
   expect(label.querySelector('.field-help-caption')!.textContent?.trim()).toBe(argumentsLabel);
   const path = holder.querySelector<HTMLElement>(`nexus-path-picker[aria-label="${pathLabel}"]`)!;
   path.shadowRoot!.querySelector('input')!.setCustomValidity('fixture invalid');
+  const wait = holder.querySelector('nexus-number-input')!;
+  const seconds = wait.shadowRoot!.querySelector('input')!;
+  seconds.value = '';
   expect(validateForm(holder)).toBe(false);
+  expect(wait.getAttribute('aria-invalid')).toBe('true');
   expect(document.querySelector('nexus-toast')?.shadowRoot?.textContent).toContain(feedback);
+});
+
+test('marks invalid launch arguments before sending a script write', async () => {
+  const writes: string[] = [];
+  const store = storeFor(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/root')) return Response.json({ ...JSON.parse(String(init?.body)), isDirectory: true });
+    if (init?.method === 'POST') writes.push(path);
+    return Response.json({ code: 'unexpected_request' }, { status: 400 });
+  });
+  const session = automationSession(store, 'scripts');
+  const editor = new AutomationEditor(store, () => 'scripts', session);
+  const executable = { rootId, relative: 'game.exe' };
+  const model = { ...script, configurationPaths: [{ rootId, relative: 'settings.ini' }],
+    logPaths: [{ rootId, relative: 'runner.log' }], limits: { ...script.limits, stallTimeoutSeconds: 60 },
+    target: { kind: 'pc' as const, launchByHost: true, forceCloseAtEnd: false, waitSeconds: 5,
+      pc: { launchExecutable: executable, readyExecutable: executable, arguments: [], readinessMode: 'process' as const } } };
+  editor.edit(model);
+  const paths = scriptPaths(store, model);
+  paths.arguments = '"unterminated script argument';
+  paths.gameArguments = '"unterminated game argument';
+  const holder = mount(() => h(ScriptFields, { store, modelValue: editor.draft.value as typeof script }));
+  const args = holder.querySelector<UiElement<'nexus-text-input'>>('[data-script-input="script-arguments"]')!;
+  const gameArgs = holder.querySelector<UiElement<'nexus-text-input'>>('[data-script-input="game-arguments"]')!;
+  await expect.poll(() => args.disabled).toBe(false);
+  const commands = new AutomationCommands(store, session, () => {});
+  await new AutomationSave(store, editor, session, commands).save(holder);
+  expect([args, gameArgs].map(field => field.getAttribute('aria-invalid'))).toEqual(['true', 'true']);
+  expect(document.activeElement).toBe(args);
+  expect(args.value).toBe(paths.arguments);
+  expect(gameArgs.value).toBe(paths.gameArguments);
+  expect(writes).toEqual([]);
+});
+
+test('allows import preview validation with missing mappings and blocks apply', async () => {
+  const writes: string[] = [];
+  const store = storeFor(async input => {
+    writes.push(new URL(String(input)).pathname);
+    return Response.json({ code: 'unexpected_request' }, { status: 400 });
+  });
+  store.state.capabilities!.capabilities.push('automation.exchange');
+  const bundle = { ...store.state.automation!.bundle, exportKind: 'scriptTemplate',
+    roots: [{ id: 'import-root', name: 'Imported scripts' }], attachments: [{ id: 'attachment', path: 'input.ini' }] };
+  const file = new File([JSON.stringify(bundle)], 'template.json', { type: 'application/json' });
+  const holder = mount(() => h(AutomationExchange, { store, visible: true, observing: false, file }));
+  await expect.poll(() => holder.querySelectorAll('nexus-path-picker').length).toBe(2);
+  const inputs = [...holder.querySelectorAll<HTMLElement>('nexus-path-picker')];
+  const [preview, apply] = holder.querySelectorAll<HTMLButtonElement>('.row button');
+  expect(preview!.disabled).toBe(false);
+  expect(apply!.disabled).toBe(true);
+  preview!.click();
+  expect(inputs.map(input => input.getAttribute('aria-invalid'))).toEqual(['true', 'true']);
+  expect(document.activeElement).toBe(inputs[0]);
+  expect(writes).toEqual([]);
 });
 
 test.each([[0, 30, false], [30, 0, false], [30, 30, true], [0, 0, true]] as const)(
@@ -167,6 +228,15 @@ test.each([[0, 30, false], [30, 0, false], [30, 30, true], [0, 0, true]] as cons
     const session = automationSession(store, 'queues');
     const editor = new AutomationEditor(store, () => 'queues', session);
     editor.edit(queue);
+    if (!accepted) {
+      const fields = ref<InstanceType<typeof QueueFields>>();
+      const holder = mount(() => h(QueueFields, { store, modelValue: queue, schedules: [],
+        bundle: store.state.automation!.bundle, ref: fields }));
+      expect(await fields.value!.validate()).toBe(false);
+      const inputs = [...holder.querySelectorAll('[data-queue-script]')];
+      expect(inputs[1]?.getAttribute('aria-invalid')).toBe('true');
+      expect(document.activeElement).toBe(inputs[1]);
+    }
     const completed: string[] = [];
     const commands = new AutomationCommands(store, session, action => completed.push(action.target));
     await new AutomationSave(store, editor, session, commands).save();
