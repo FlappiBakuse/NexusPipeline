@@ -8,6 +8,7 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Host.Control.Http;
+using NexusPipeline.Host.Desktop;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
@@ -39,16 +40,32 @@ internal sealed record HostRestartTarget(HostRestartReply Reply, string Origin, 
         string.Equals(request.Headers.AccessControlRequestHeaders[0], "Authorization", StringComparison.OrdinalIgnoreCase);
 }
 
-internal sealed class HostServiceRestart(HostRestartTarget? previous)
+internal sealed record DebugRestartTarget(Guid OperationId, int Port);
+
+internal sealed class HostServiceRestart(HostRestartTarget? previous, DebugRestartTarget? previousDebug, StartupProgress? progress)
 {
     private int _ready;
     internal HostRestartTarget? Previous { get; } = previous;
     internal HostRestartTarget? Next { get; set; }
+    internal DebugRestartTarget? PreviousDebug { get; } = previousDebug;
+    internal DebugRestartTarget? NextDebug { get; set; }
+    internal bool IsRestart => Previous is not null || PreviousDebug is not null;
+    internal bool IsReady => Volatile.Read(ref _ready) == 1;
     internal void Ready() => Volatile.Write(ref _ready, 1);
 
     internal HostRestartReply? Read(Guid operationId) =>
-        Volatile.Read(ref _ready) == 1 && Previous is { } target && target.Reply.OperationId == operationId
+        IsReady && Previous is { } target && target.Reply.OperationId == operationId
             ? target.Reply with { State = "ready" } : null;
+
+    [SupportedOSPlatform("windows")]
+    internal async Task StopAsync(IHostApplicationLifetime application, string reason)
+    {
+        try
+        {
+            if (progress is not null) await progress.RestartingAsync(reason);
+        }
+        finally { application.StopApplication(); }
+    }
 }
 
 internal sealed record HostHandoffDiagnostic(Guid InstanceId, Guid OperationId, string Stage, HostCompletionActivity? Activity)
@@ -163,11 +180,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
                     request.Require(ControlCapability.MaintenanceRestart, cancellation);
                     cancellation.ThrowIfCancellationRequested();
                     var reply = new HostRestartReply(operationId, _instance.InstanceId, Environment.ProcessId, target.Port, "restarting");
-                    response.OnCompleted(() =>
-                    {
-                        _application.StopApplication();
-                        return Task.CompletedTask;
-                    });
+                    response.OnCompleted(() => _serviceRestart.StopAsync(_application, "service"));
                     _serviceRestart.Next = new(reply, origin, request.Origin == ControlOrigin.Local, target);
                     _stopping = true;
                     return reply;

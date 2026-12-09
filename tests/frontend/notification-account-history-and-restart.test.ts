@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from 'vitest';
-import { createApp, h, type VNode } from 'vue';
+import { createApp, Fragment, h, type VNode } from 'vue';
+import AppDebugNotices from '../../apps/web/src/app/AppDebugNotices.vue';
 import { locale } from '../../apps/web/src/app/locale';
 import { createStore, type AppRoute } from '../../apps/web/src/app/store';
 import FormNumber from '../../apps/web/src/components/FormNumber.vue';
@@ -62,7 +63,10 @@ test.each([
   const store = createStore(client);
   store.state.capabilities = { instanceId, hostVersion: 'fixture', capabilities: ['notifications.read', 'notifications.test'] };
   const port = notificationEditorPort(store, instanceId, task.id);
-  const view = mount(() => h(NotificationEditor, { task, port, visible: true, channel: 'generic', catalogRevision: 1 }));
+  const view = mount(() => h('nexus-modal', { open: true }, [
+    h(NotificationEditor, { task, port, visible: true, channel: 'generic', catalogRevision: 1, footer: '#fixture-notification-actions' }),
+    h('div', { id: 'fixture-notification-actions', slot: 'footer' })
+  ]));
   try {
     const button = [...view.node.querySelectorAll('button')].find(item => item.textContent?.trim() ===
       (language === 'en-US' ? 'Test notification' : '测试通知'))!;
@@ -143,7 +147,8 @@ test.each(['401', '403'])('ends the restart observation after %s', async mode =>
   let operationId = '', accepted = false;
   const client = fixtureClient(instanceId, mode, path => { operationId = path.split('/').at(-1)!; });
   client.authenticate('restart-browser-fixture');
-  await expect(restartService(client, instanceId, new AbortController().signal, () => { accepted = true; }))
+  await expect(restartService(client, instanceId, new AbortController().signal, () => { accepted = true; },
+    async () => { throw new Error('unexpected_reconnection'); }))
     .rejects.toThrow('host_restart_observer_denied');
   expect(accepted).toBe(true);
   const counts = await fetch(`/fixtures/restart/${operationId}`).then(response => response.json());
@@ -171,17 +176,23 @@ test.each([
   });
   client.authenticate('restart-browser-fixture');
   const store = createStore(client);
+  store.state.page = 'settings';
   store.state.capabilities = { instanceId, hostVersion: 'fixture',
     capabilities: ['settings.read', 'settings.write', 'maintenance.restart'] };
   store.state.interface = { revision: 1, operationId: '', values: {
     theme: 'light', locale: language, dashboardCards: [], pinnedSettings: ['remote'], collapsedSettings: []
   } };
   store.state.settings = await client.read(settingsPath, settings);
-  const view = mount(() => h(SettingsPage, { store, visible: true }));
+  const view = mount(() => h(Fragment, [h(SettingsPage, { store, visible: true }), h(AppDebugNotices, { store })]));
   try {
-    const restart = view.node.querySelector<HTMLButtonElement>('.restart-notice button')!;
+    expect(view.node.querySelectorAll('.restart-notice')).toHaveLength(1);
+    expect(view.node.querySelector('.settings-page .restart-notice')).toBeNull();
+    const restart = view.node.querySelector<HTMLButtonElement>('.app-debug-notices .restart-notice .primary')!;
     expect(restart.disabled).toBe(false);
-    if (mode === '401' || mode === '403') restart.click();
+    if (mode === '401' || mode === '403') {
+      restart.click();
+      await expect.poll(() => restart.getAttribute('aria-busy')).toBe('true');
+    }
     else {
       const remote = view.node.querySelector('#settings-remote nexus-switch-setting')!;
       const toggle = remote.shadowRoot!.querySelector('nexus-switch')!.shadowRoot!.querySelector<HTMLButtonElement>('button')!;
@@ -200,7 +211,9 @@ test.each([
       expect(writes).toHaveLength(1);
       expect(writes[0]!.values.service.allowRemoteAccess).toBe(false);
       expect(confirmations).toEqual(mode === 'disable-lost' ? ['/control/v1/operations/' + writes[0]!.operationId] : []);
-      if (mode === 'disable-confirmed') expect(restart.disabled).toBe(true);
+      expect(restart.disabled).toBe(true);
+      await store.restart.restart();
+      expect(restartId).toBe('');
     }
   } finally { view.dispose(); store.dispose(); locale.value = previous; }
 });
@@ -210,7 +223,8 @@ test('ends observation at the restart deadline when the new endpoint stays unava
   let accepted = false;
   const client = fixtureClient(instanceId, 'timeout', () => undefined);
   client.authenticate('restart-browser-fixture');
-  await expect(restartService(client, instanceId, new AbortController().signal, () => { accepted = true; }))
+  await expect(restartService(client, instanceId, new AbortController().signal, () => { accepted = true; },
+    async () => { throw new Error('unexpected_reconnection'); }))
     .rejects.toThrow('host_restart_observer_unavailable');
   expect(accepted).toBe(true);
 }, 55000);

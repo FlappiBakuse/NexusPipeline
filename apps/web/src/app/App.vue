@@ -42,6 +42,12 @@ const client = new ControlClient(location.origin, globalThis.fetch.bind(globalTh
 const { exitMessage, exitFailed } = useDesktopExit(client);
 const store = createStore(client);
 const debugState = store.debug.enabled;
+const restartStage = computed(() => {
+  if (store.restart.restarting.value) return store.restart.restartNotice.value || '正在重启宿主服务';
+  if (store.debug.state.action === 'submitting') return '正在切换调试模式';
+  if (store.debug.state.action === 'reconnecting') return '等待宿主服务就绪';
+  return '';
+});
 const diagnosticsRequest = ref(0);
 async function openDiagnostics(): Promise<void> {
   if (store.state.page !== 'settings') await store.navigate('settings', false);
@@ -78,7 +84,7 @@ watch(() => [store.state.capabilities?.instanceId, store.state.capabilities?.cap
   if (!previous || previous[0] === undefined || previous[2] === undefined) return;
   if (next.every((value, index) => value === previous[index])) return;
   if (!store.state.capabilities) { preparation.cancel(); frontend.disconnect(); clearExtensionIcons(); preparation.preparing.value = false; return; }
-  if (next[3] || store.debug.state.action === 'reconnecting') return;
+  if (next[3] || restartStage.value) return;
   if (next[0] !== previous[0] || next[1] !== previous[1]) {
     preparation.cancel(); client.clearPrepared(); frontend.disconnect(); clearExtensionIcons();
   }
@@ -118,8 +124,8 @@ watch(() => store.state.preparationRevision, () => {
   preparation.cancel();
   frontend.disconnect();
   clearExtensionIcons();
-  void prepareInterface().catch(store.report);
-}, { flush: 'post' });
+  void prepareInterface(true).catch(store.report);
+}, { flush: 'sync' });
 const credential = ref('');
 const desktopReady = ref(false);
 const authenticating = ref(false);
@@ -217,7 +223,10 @@ onBeforeUnmount(() => {
     :disconnected="!!store.state.feedError"
     @error="store.report"
   />
-  <StartupPreparation v-if="preparing" :stage="preparationStage" :completed="preparationCount.done" :total="preparationCount.total" />
+  <Transition name="startup">
+    <StartupPreparation v-if="preparing || restartStage" :stage="preparing ? preparationStage : restartStage"
+      :completed="preparing ? preparationCount.done : 0" :total="preparing ? preparationCount.total : 0" />
+  </Transition>
   <AmbientLayer :visible="store.state.visible" />
   <ExtensionOutlet
     v-if="store.state.capabilities && surfacesReady"

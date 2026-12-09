@@ -1,17 +1,24 @@
-import { computed, watch } from 'vue';
+import { computed, shallowReactive, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { SettingsWrites } from '../app/settings-writes';
 import { completedSettings, savedSettings } from '../control/settings';
 import { objectValue } from '../control/client';
 import type { ControlHostSettingsValues, ControlHostSettings } from '../control/wire.generated';
 
-const owners = new WeakMap<AppStore, Map<string, SettingsWrites<ControlHostSettingsValues>>>();
+const owners = shallowReactive(new WeakMap<AppStore['state'], Map<string, SettingsWrites<ControlHostSettingsValues>>>());
+
+export function remoteAccessTurningOff(state: AppStore['state']): boolean {
+  const instance = state.capabilities?.instanceId;
+  const session = instance ? owners.get(state)?.get(instance)?.state : undefined;
+  return session?.values.service.allowRemoteAccess === false ||
+    session?.pending?.values.service.allowRemoteAccess === false;
+}
 
 export function useSettingsSession(store: AppStore, valid: (category: string) => boolean) {
   const instance = store.state.capabilities!.instanceId;
-  let instances = owners.get(store);
+  let instances = owners.get(store.state);
   if (!instances) {
-    instances = new Map(); owners.set(store, instances);
+    instances = shallowReactive(new Map()); owners.set(store.state, instances);
     store.editors.signal.addEventListener('abort', () => instances!.clear(), { once: true });
   }
   for (const key of instances.keys()) if (key !== instance) instances.delete(key);

@@ -32,6 +32,7 @@ function runningSimulation(enabled, scene) {
 
 function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = false, warnings = false }) {
   return { enabled, profile, historyScale: 600, seedMode: 'fixed', remote, warnings, processId: 1100,
+    generation: randomUUID(), operationId: null, restartDelay: 250,
     sequence: 1, executionRevision: 0, running: runningSimulation(profile === 'light', 'mid'), streams: new Set(),
     interface: { revision: 1, operationId: instanceId, values: { theme, locale, dashboardCards: ['status', 'running'],
       pinnedSettings: [], collapsedSettings: ['remote', 'proxy', 'updates', 'diagnostics', 'debug'] } },
@@ -39,7 +40,7 @@ function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = 
 }
 
 function snapshot() {
-  return { instanceId, streamId: 'stream-' + mock.processId, sequence: mock.sequence,
+  return { instanceId, streamId: mock.generation, sequence: mock.sequence,
     state: { catalogRevision: 1, settingsRevision: 1, interfaceRevision: mock.interface.revision, mutationSequence: mock.sequence,
       executionRevision: mock.executionRevision, extensionGeneration: 'extensions', initialExtensions: 'ready' } };
 }
@@ -122,6 +123,7 @@ async function mockControl(request, response, route) {
     case '/control/v1/extensions/frontend': return json({ connectionKind: mock.remote ? 'remote' : 'local', extensions: [] });
     case '/control/v1/execution/active': return json(active());
     case '/control/v1/debug/state': return json(mock.enabled ? { debugEnabled: true, activeProfile: mock.profile,
+      instanceId, generation: mock.generation, operationId: mock.operationId,
       historyScale: mock.historyScale, seedMode: mock.seedMode, seed: 1800, hasRealBackup: mock.profile !== 'off',
       backupSummary: mock.profile === 'off' ? null : backupSummary, runningSimulation: mock.running } : { debugEnabled: false });
     case '/control/v1/debug/profile': {
@@ -130,13 +132,14 @@ async function mockControl(request, response, route) {
       mock.profiles.push(change);
       const current = mock;
       setTimeout(() => {
-        current.processId++;
+        current.generation = randomUUID();
+        current.operationId = operationId;
         current.profile = change.profile;
         current.historyScale = change.historyScale;
         current.seedMode = change.seedMode;
         current.running = runningSimulation(false, null);
         current.sequence = 1;
-      }, 250);
+      }, current.restartDelay);
       return json({ operationId, instanceId, targetProfile: change.profile }, 202);
     }
     case '/control/v1/debug/running': {
@@ -227,6 +230,39 @@ async function capture(page, name, top = 0) {
   console.log('Captured ' + name);
 }
 
+async function dockGeometry(page, collapsed) {
+  await page.waitForFunction(() => {
+    const dock = document.querySelector('.app-debug-notices').getBoundingClientRect();
+    const reserved = parseFloat(document.documentElement.style.getPropertyValue('--nx-toast-reserved-block'));
+    return Math.abs(24 + reserved - (innerHeight - dock.top) - 10) <= 1;
+  });
+  const geometry = await page.evaluate(isCollapsed => {
+    const hud = document.querySelector('.debug-perf').getBoundingClientRect();
+    const dock = document.querySelector('.app-debug-notices');
+    const bounds = dock.getBoundingClientRect();
+    const pill = dock.querySelector('.debug-warning-pill')?.getBoundingClientRect();
+    return {
+      width: innerWidth, hudBottom: innerHeight - hud.bottom, dockBottom: innerHeight - bounds.bottom,
+      bottomDelta: Math.abs(hud.bottom - bounds.bottom), hudHeight: hud.height, pillHeight: pill?.height,
+      horizontalGap: bounds.left - hud.right,
+      overflow: getComputedStyle(dock).overflow,
+      scrollableHeight: dock.scrollHeight - dock.clientHeight,
+      cards: dock.querySelectorAll('.debug-warning').length,
+      reserved: parseFloat(document.documentElement.style.getPropertyValue('--nx-toast-reserved-block')),
+      height: bounds.height, collapsed: isCollapsed
+    };
+  }, collapsed);
+  console.log('Dock geometry ' + JSON.stringify(geometry));
+  assert.equal(geometry.hudBottom, 16);
+  assert.equal(geometry.dockBottom, 16);
+  assert.ok(geometry.bottomDelta <= 1 && geometry.horizontalGap >= 0);
+  assert.equal(geometry.overflow, 'visible');
+  assert.equal(geometry.scrollableHeight, 0);
+  assert.equal(geometry.cards, collapsed ? 0 : 3);
+  assert.ok(geometry.reserved > geometry.height);
+  if (collapsed) assert.equal(geometry.hudHeight, geometry.pillHeight);
+}
+
 function selectOption(page, field, value) {
   const select = page.locator('.debug-field').filter({ hasText: field }).locator('nexus-select');
   return select.getByRole('combobox').click().then(() => page.getByRole('option', { name: value }).click());
@@ -236,10 +272,11 @@ function toggle(page, title) {
   return page.getByRole('switch', { name: title, exact: true }).click();
 }
 
-async function apply(page, profile) {
+async function apply(page, profile, duringRestart) {
   await page.locator('label[for=debug-profile-' + profile + ']').click();
   await page.getByRole('button', { name: '应用所选档位（安全重启）' }).click();
   await page.locator('.debug-reconnecting').waitFor();
+  await duringRestart?.();
   await page.locator('.debug-reconnecting').waitFor({ state: 'detached' });
   assert.equal(mock.profile, profile);
 }
@@ -300,21 +337,37 @@ try {
     assert.equal(await page.getByText('调试模式', { exact: true }).count(), 0);
     await capture(page, '01-settings-hidden-light.png');
   });
-  await open(browser, { theme: 'light', enabled: true }, async page => {
+  await open(browser, { theme: 'light', enabled: true, viewport: { width: 1280, height: 800 } }, async page => {
     await openDebug(page);
     assert(await page.getByRole('button', { name: '应用所选档位（安全重启）' }).isDisabled());
     await capture(page, '02-settings-debug-real-light.png');
     const before = await contentTop(page);
-    await apply(page, 'light');
+    const documentStarted = await page.evaluate(() => performance.timeOrigin);
+    const errors = [];
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    mock.restartDelay = 2200;
+    await apply(page, 'light', async () => {
+      const splash = page.locator('.startup-preparation');
+      await splash.getByText('等待宿主服务就绪').waitFor();
+      await splash.getByText('已用时 1 秒').waitFor();
+      assert(await splash.getByRole('progressbar').isVisible());
+      assert.deepEqual(await splash.boundingBox(), { x: 0, y: 0, width: 1280, height: 800 });
+      assert(await splash.evaluate(element => element.scrollWidth === element.clientWidth && element.scrollHeight === element.clientHeight));
+      await page.screenshot({ path: path.join(output, '01-inplace-restart-splash.png') });
+      screenshots.push('01-inplace-restart-splash.png');
+    });
+    await page.locator('.startup-preparation').waitFor({ state: 'detached' });
     await page.locator('.sidebar-simulation').waitFor();
     assert.equal(await contentTop(page), before);
-    assert.deepEqual(mock.profiles, [{ profile: 'light', historyScale: 600, seedMode: 'fixed', regenerate: false,
-      window: { visible: true, route: '/settings' } }]);
+    assert.deepEqual(mock.profiles, [{ profile: 'light', historyScale: 600, seedMode: 'fixed', regenerate: false }]);
+    mock.restartDelay = 250;
     await page.locator('.sidebar-simulation').getByRole('button', { name: '复原', exact: true }).click();
     await page.locator('.debug-reconnecting').waitFor();
     await page.locator('.sidebar-simulation').waitFor({ state: 'detached' });
     assert.equal(mock.profiles.at(-1).profile, 'off');
-    assert.equal(mock.processId, 1102);
+    assert.equal(mock.processId, 1100);
+    assert.equal(await page.evaluate(() => performance.timeOrigin), documentStarted);
+    assert.deepEqual(errors, []);
   });
   await open(browser, { theme: 'light', enabled: true }, async page => {
     await themeControl(page, '.sidebar-footer .theme-toggle');
@@ -378,15 +431,34 @@ try {
       await page.locator('.sidebar-simulation').getByText('模拟少量数据').waitFor();
       assert(await configuration.getByRole('button', { name: '打开配置目录' }).isDisabled());
       assert(await page.locator('.debug-warning[data-warning=recovery]').getByRole('button', { name: '查看系统诊断' }).isDisabled());
-      assert(await page.locator('.restart-notice[data-preview=true]').getByRole('button', { name: '重启服务' }).isDisabled());
+      const restartButtons = await page.locator('.restart-notice[data-preview=true]').getByRole('button', { name: '重启服务' }).all();
+      assert.equal(restartButtons.length, 1);
+      for (const restart of restartButtons) assert(await restart.isDisabled());
       assert.equal(mock.methods.filter(method => method.startsWith('POST ') && !method.includes('/settings/interface/')).length, 0);
       await selectOption(page, '运行阶段预设', '重试等待中');
       await page.locator('.debug-running-step').getByText('重试等待中').waitFor();
       assert.deepEqual(mock.runningWrites, [{ enabled: true, scene: 'retry' }]);
       await page.getByRole('link', { name: '今日概览' }).click();
-      await page.getByText('前端验收模拟队列', { exact: true }).first().waitFor();
+      await page.getByRole('region', { name: '今日概览' }).getByText('前端验收模拟队列', { exact: true }).first().waitFor();
+      if (theme === 'light') {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await collapse.first().click();
+        await checkWarningPill(pill, '--nx-color-danger', '3 项异常提醒（点击展开）');
+        await dockGeometry(page, true);
+        await capture(page, '01-bottom-baseline-aligned.png');
+        await pill.click();
+        await dockGeometry(page, false);
+        await capture(page, '02-dock-3-cards-no-scrollbar.png');
+        await collapse.first().click();
+        for (const width of [768, 360]) {
+          await page.setViewportSize({ width, height: 800 });
+          await dockGeometry(page, true);
+        }
+        await page.setViewportSize({ width: 1280, height: 820 });
+        await pill.click();
+      }
       await page.getByRole('link', { name: '运行中心' }).click();
-      await page.getByText('前端验收模拟队列', { exact: true }).first().waitFor();
+      await page.getByRole('region', { name: '运行中心' }).getByText('前端验收模拟队列', { exact: true }).first().waitFor();
       const log = page.locator('.run-log-resizable');
       await log.scrollIntoViewIfNeeded();
       await log.getByText('[debug] retry: synthetic step update 1').waitFor();
@@ -417,11 +489,12 @@ try {
     await toggle(page, 'Preview the database recovery alert');
     await toggle(page, 'Preview the service restart banner');
     assert.equal(await page.locator('[data-preview=true]').count(), 0);
-    assert.equal(await page.locator('[data-warning][data-preview=false]').count(), 2);
-    await page.getByRole('button', { name: 'Restart service', exact: true }).waitFor();
+    const dock = page.locator('.app-debug-notices');
+    assert.equal(await dock.locator('[data-warning=configuration][data-preview=false], [data-warning=recovery][data-preview=false]').count(), 2);
+    await dock.getByRole('button', { name: 'Restart service now', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Show error toast', exact: true }).click();
     await page.locator('.debug-preview-toast').getByText('This is an error toast preview.').waitFor();
-    await page.locator('.debug-warning[data-warning=recovery]').getByRole('button', { name: 'View system diagnostics' }).click();
+    await dock.locator('.debug-warning[data-warning=recovery]').getByRole('button', { name: 'View system diagnostics' }).click();
     await page.locator('#settings-diagnostics .disclosure-reveal[data-expanded=true]').waitFor();
     assert.equal(await page.locator('#settings-diagnostics .diagnostic-finding[data-preview=true]').count(), 0);
   });

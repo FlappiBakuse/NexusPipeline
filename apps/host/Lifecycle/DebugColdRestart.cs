@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Host.Desktop;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -14,13 +12,12 @@ namespace NexusPipeline.Host.Lifecycle;
 [SupportedOSPlatform("windows")]
 internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, DebugSessionState session,
     InstanceLease lease, RuntimeConfigStore configuration, NexusStateDatabase database, HostLifecycle lifecycle,
-    ResourceLeaseManager resources, IHostApplicationLifetime application, OwnedDesktop? ownedDesktop, DesktopControl? desktopControl,
-    bool launchDesktop, int port, HostSettingsService settings)
+    ResourceLeaseManager resources, IHostApplicationLifetime application, HostServiceRestart restart, int port)
 {
     private readonly object _gate = new();
 
     internal DebugRuntimeCoordinator.Intent Accept(HttpResponse response, DebugProfile target, int historyScale, DebugSeedMode mode,
-        bool regenerate, (bool Visible, string Route)? window)
+        bool regenerate)
     {
         lock (_gate)
         {
@@ -38,13 +35,13 @@ internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, Debu
                 var reserved = resources.TryCompletePayload(drain).Lease ?? throw new ControlRequestException(409, "debug_switch_busy");
                 claim = reserved;
                 VerifyQuiescent();
-                var windowIntent = launchDesktop && window is { } current
-                    ? new UpdateWindowIntent(settings.Read().Effective.Desktop.Mode == DesktopMode.Desktop
-                        ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser, current.Visible, current.Route)
-                    : null;
                 var accepted = coordinator.Request(session, target, historyScale, mode, operation);
                 intent = accepted;
-                response.OnCompleted(() => ContinueAsync(accepted, drain, reserved, windowIntent));
+                response.OnCompleted(async () =>
+                {
+                    using (reserved) await restart.StopAsync(application, "debug");
+                });
+                restart.NextDebug = new(operation, port);
                 return accepted;
             }
             catch
@@ -71,52 +68,10 @@ internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, Debu
             throw new ControlRequestException(409, "debug_switch_busy");
     }
 
-    private async Task ContinueAsync(DebugRuntimeCoordinator.Intent intent, HostCompletionDrain drain, ResourceOperationLease claim,
-        UpdateWindowIntent? window)
-    {
-        try
-        {
-            using var successor = StartSuccessor(lease.Instance.RuntimeRoot, launchDesktop, port, window);
-            if (ownedDesktop is not null)
-            {
-                using var exit = resources.PrepareDesktopExit(drain, claim);
-                try { await ownedDesktop.ExitForMaintenanceAsync(desktopControl!, exit, application.ApplicationStopping); }
-                catch (OperationCanceledException) { Console.Error.WriteLine("debug_desktop_exit_timed_out"); }
-            }
-            application.StopApplication();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        {
-            coordinator.Cancel(intent);
-            Console.Error.WriteLine($"debug_successor_start_failed {error.HResult}");
-        }
-        finally
-        {
-            if (application.ApplicationStopping.IsCancellationRequested) claim.Dispose();
-            else Release(drain, claim);
-        }
-    }
-
     private static void Release(HostCompletionDrain drain, ResourceOperationLease? claim)
     {
         claim?.Dispose();
         if (!drain.ReleaseFinishedEffect()) _ = drain.TryCancel();
-    }
-
-    private static Process StartSuccessor(string runtimeRoot, bool desktop, int port, UpdateWindowIntent? window)
-    {
-        using var current = Process.GetCurrentProcess();
-        var executable = PhysicalPathPolicy.RuntimeProcessPath();
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
-        if (Path.GetFileName(executable).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(Path.GetFullPath(Environment.GetCommandLineArgs()[0]));
-        foreach (var argument in new[] { "debug-resume", current.Id.ToString(CultureInfo.InvariantCulture),
-            current.StartTime.ToFileTimeUtc().ToString(CultureInfo.InvariantCulture), desktop ? "desktop" : "serve",
-            "--runtime-root", runtimeRoot, "--port", port.ToString(CultureInfo.InvariantCulture) })
-            start.ArgumentList.Add(argument);
-        if (window is not null)
-            foreach (var argument in WindowArguments(window)) start.ArgumentList.Add(argument);
-        return Process.Start(start) ?? throw new IOException("debug_successor_start_failed");
     }
 
     internal static string? NormalizeWindowRoute(string? route)
@@ -125,10 +80,6 @@ internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, Debu
         return route is { Length: > 0 and <= 256 } && route[0] == '/' && !route.StartsWith("//", StringComparison.Ordinal) &&
             route.IndexOfAny(['\\', '?', '#', '%', ':']) < 0 && !route.Any(char.IsControl) ? route : null;
     }
-
-    internal static string[] WindowArguments(UpdateWindowIntent window) => ["--window-mode",
-        window.Mode == UpdateWindowMode.Desktop ? "desktop" : "browser", "--window-visible", window.Visible ? "true" : "false",
-        "--window-route", window.Route];
 
     internal static bool TryReadWindowArguments(string[] arguments, out UpdateWindowIntent? window)
     {

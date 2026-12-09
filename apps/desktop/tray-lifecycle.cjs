@@ -115,14 +115,14 @@ function createTrayLifecycle(config, bridge, windows, electron, startup) {
     await refreshLocale();
     if (config.visible && mode === 'browser') await show();
   }
-  async function applyRestartMode(next, visible) {
-    if (next === mode) return false;
-    mode = next;
-    if (mode === 'browser') windows.release();
-    if (visible) await show();
-    return true;
+  function applyRestartMode(next) { mode = next; }
+  function beginRestart() { ready = false; }
+  async function completeRestart() {
+    ready = true; tray.setToolTip('NexusPipeline');
+    await refreshLocale();
   }
   return Object.freeze({ start, complete, show: activate, refreshMenu: menu, applyRestartMode,
+    beginRestart, completeRestart,
     warnCredentialExpiry() { tray?.displayBalloon({ title: 'NexusPipeline', content: text('credentialExpiry') }); },
     exitState(value) { exitState = value; menu(); }, dispose() { ended = true; tray?.destroy(); } });
 }

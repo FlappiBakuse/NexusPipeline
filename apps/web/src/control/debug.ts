@@ -20,6 +20,9 @@ export type DebugBackup = {
 export type DebugRunning = { enabled: false; scene: null; runId: null } | { enabled: true; scene: DebugScene; runId: string };
 export type EnabledDebugState = {
   debugEnabled: true;
+  instanceId: string;
+  generation: string | null;
+  operationId: string | null;
   activeProfile: DebugProfile;
   historyScale: DebugHistoryScale;
   seedMode: DebugSeedMode;
@@ -29,7 +32,7 @@ export type EnabledDebugState = {
   runningSimulation: DebugRunning;
 };
 export type DebugState = { debugEnabled: false } | EnabledDebugState;
-export type DebugRestart = { instanceId: string; processId: number; profile: DebugProfile };
+export type DebugRestart = DebugProfileSelection & { instanceId: string; generation: string; operationId?: string };
 
 const path = '/control/v1/debug';
 export const debugState = (value: unknown): DebugState => value as DebugState;
@@ -48,13 +51,13 @@ export function readDebugState(client: Pick<ControlClient, 'read'>, signal: Abor
 }
 
 export function writeDebugProfile(client: ControlClient, expected: DebugRestart, selection: DebugProfileSelection,
-  regenerate: boolean, signal: AbortSignal, observe: () => Promise<void>): Promise<void> {
+  regenerate: boolean, signal: AbortSignal, observe: (operationId: string) => Promise<void>): Promise<void> {
   return client.restartWith(path + '/profile', { ...selection, regenerate }, value => {
     const row = value as { operationId: string; instanceId: string; targetProfile: DebugProfile };
     if (!row.operationId || row.instanceId !== expected.instanceId || row.targetProfile !== expected.profile)
       throw new TypeError('debug_profile_receipt_invalid');
     return row;
-  }, signal, observe);
+  }, signal, reply => observe(reply.operationId));
 }
 
 export function writeDebugRunning(client: ControlClient, enabled: boolean, scene: DebugScene, signal: AbortSignal) {
@@ -66,8 +69,6 @@ export function writeDebugRunning(client: ControlClient, enabled: boolean, scene
     return row;
   }, undefined, signal, 200);
 }
-
-const restartIdentity = (value: unknown) => value as Pick<DebugRestart, 'instanceId' | 'processId'>;
 
 function pause(interval: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
@@ -84,16 +85,18 @@ export async function waitForDebugRestart(client: Pick<ControlClient, 'read'>, e
   const lifetime = AbortSignal.any([signal, deadline]);
   while (!lifetime.aborted) {
     try {
-      const identity = await client.read('/control/v1/status', restartIdentity, lifetime);
-      if (identity.instanceId === expected.instanceId && identity.processId > 0 && identity.processId !== expected.processId) {
-        const value = await readDebugState(client, lifetime);
-        lifetime.throwIfAborted();
-        if (value.debugEnabled && value.activeProfile === expected.profile) return value;
-      }
+      const value = await readDebugState(client, lifetime);
+      lifetime.throwIfAborted();
+      if (value.debugEnabled && value.instanceId === expected.instanceId && value.generation &&
+          value.generation !== expected.generation && value.activeProfile === expected.profile &&
+          (!expected.operationId || value.operationId === expected.operationId) &&
+          (value.activeProfile === 'off' || value.seedMode === expected.seedMode &&
+            (value.activeProfile !== 'heavy' || value.historyScale === expected.historyScale))) return value;
     } catch (error) {
       if (error instanceof ControlFailure && (error.status === 401 || error.status === 403)) throw error;
+      if (lifetime.aborted) break;
     }
-    await pause(timing.interval, lifetime).catch(() => {});
+    await pause(timing.interval, lifetime).catch(error => { if (!lifetime.aborted) throw error; });
   }
   signal.throwIfAborted();
   throw new Error('debug_restart_unconfirmed');

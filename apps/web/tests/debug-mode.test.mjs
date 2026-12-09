@@ -18,7 +18,8 @@ const { interfaceSnapshot } = await vite.ssrLoadModule('/src/control/interface.t
 const { selectedSettingsCategory, settingsCategoryOrder } = await vite.ssrLoadModule('/src/pages/settings-view.ts');
 
 const backup = { createdAt: '2026-12-07T00:00:00Z', accountCount: 5, scriptCount: 7, bindingCount: 8, historyCount: 35 };
-const real = { debugEnabled: true, activeProfile: 'off', historyScale: 600, seedMode: 'fixed', seed: 1800,
+const real = { debugEnabled: true, instanceId: 'host', generation: 'first', operationId: null,
+  activeProfile: 'off', historyScale: 600, seedMode: 'fixed', seed: 1800,
   hasRealBackup: false, backupSummary: null, runningSimulation: { enabled: false, scene: null, runId: null } };
 const simulated = { ...real, activeProfile: 'light', hasRealBackup: true, backupSummary: backup,
   runningSimulation: { enabled: true, scene: 'retry', runId: 'sample-run' } };
@@ -40,7 +41,7 @@ test('a settings event revokes the open debug session and clears its local notic
     },
     async restartWith(path, body) {
       assert.equal(path, '/control/v1/debug/profile');
-      assert.deepEqual(body.window, { visible: true, route: '/settings' });
+      assert.deepEqual(body, { profile: 'off', historyScale: 600, seedMode: 'fixed', regenerate: false });
       throw new ControlFailure(503, 'offline', undefined, undefined, true);
     } };
   const session = createDebugSession(client, host, async () => {});
@@ -93,26 +94,26 @@ test('only applicable profile parameters enable applying a draft', () => {
   assert.equal(profileChanged({ ...simulated, activeProfile: 'heavy' }, { profile: 'heavy', historyScale: 2000, seedMode: 'fixed' }), true);
 });
 
-test('observes the original instance on a new process, then waits for its debug state', async () => {
-  const attempts = [new Error('offline'), { instanceId: 'other', processId: 20 }, { instanceId: 'host', processId: 10 },
-    { instanceId: 'host', processId: 20 }, { instanceId: 'host', processId: 20 }];
-  let stateReads = 0;
+test('waits for the accepted operation on a ready generation even when regenerating the same profile', async () => {
+  const ready = { ...simulated, generation: 'second', operationId: 'accepted' };
+  const attempts = [new Error('offline'), { ...ready, instanceId: 'other' }, simulated,
+    { ...ready, generation: null }, { ...ready, operationId: 'different' }, ready];
   const client = { async read(path) {
-    if (path.endsWith('/debug/state')) return ++stateReads === 1 ? debugState(real) : debugState(simulated);
+    assert.equal(path, '/control/v1/debug/state');
     const next = attempts.shift();
     if (next instanceof Error) throw next;
     return next;
   } };
-  const result = await waitForDebugRestart(client, { instanceId: 'host', processId: 10, profile: 'light' },
-    new AbortController().signal, { interval: 0, timeout: 500 });
-  assert.deepEqual(result, simulated);
-  assert.equal(stateReads, 2);
+  const expected = { instanceId: 'host', generation: 'first', operationId: 'accepted', profile: 'light',
+    historyScale: 600, seedMode: 'fixed' };
+  const result = await waitForDebugRestart(client, expected, new AbortController().signal, { interval: 0, timeout: 500 });
+  assert.deepEqual(result, ready);
   assert.equal(attempts.length, 0);
 });
 
-test('cold restart observation has a deadline and honors cancellation', async () => {
-  const client = { async read() { return { instanceId: 'host', processId: 10 }; } };
-  const expected = { instanceId: 'host', processId: 10, profile: 'off' };
+test('restart observation has a deadline and honors cancellation', async () => {
+  const client = { async read() { return real; } };
+  const expected = { instanceId: 'host', generation: 'first', profile: 'off', historyScale: 600, seedMode: 'fixed' };
   await assert.rejects(waitForDebugRestart(client, expected, new AbortController().signal, { interval: 1, timeout: 15 }),
     { message: 'debug_restart_unconfirmed' });
   await assert.rejects(waitForDebugRestart(client, expected, AbortSignal.abort(), { interval: 0, timeout: 100 }),

@@ -23,6 +23,7 @@ const props = defineProps<{
   task: NotificationTask | null;
   channel: NotificationChannel;
   catalogRevision: number;
+  footer: string;
   visible: boolean;
 }>();
 
@@ -63,6 +64,7 @@ port.drafts.retain('pending-guard', () => {
   return {};
 });
 const { draft, baseline, pending, busy, error, notice } = toRefs(session);
+defineExpose({ busy, pending });
 let alive = true;
 const observationOwner = new AbortController();
 let latestRead: AbortController | undefined;
@@ -163,29 +165,23 @@ function cancel(): void {
 </script>
 
 <template>
-  <nexus-modal
-    :open.prop="true"
-    :title="t(task ? '编辑通知' : '添加通知任务')"
-    size="wide"
-    :locked.prop="busy"
-    @nexus-close="emit('close')"
-  >
-    <div v-draft="presentation" ref="panel" class="editor">
-      <NotificationFields
-        v-model="draft"
-        :disabled="busy || !!pending"
-        :credentials-ready="credentialsReady"
-        :secrets="values"
-        :configured="configured"
-        @secret="editSecret"
-      />
-      <nexus-toast v-if="error" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
-      <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
-      <nexus-toast v-else-if="session.testResult" :tone="session.testResult.state === 'failed' ? 'danger' : session.testResult.state === 'succeeded' ? 'success' : 'warning'"
-        :message.prop="notificationTestMessage(session.testResult, draft.kind)" @nexus-close="session.testResult = undefined" />
-      <nexus-toast v-else-if="pending && !busy" tone="warning" :message.prop="observationLabel(observation)" />
-    </div>
-    <div slot="footer" class="actions">
+  <div v-draft="presentation" ref="panel" class="editor">
+    <NotificationFields
+      v-model="draft"
+      :disabled="busy || !!pending"
+      :credentials-ready="credentialsReady"
+      :secrets="values"
+      :configured="configured"
+      @secret="editSecret"
+    />
+    <nexus-toast v-if="error" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
+    <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
+    <nexus-toast v-else-if="session.testResult" :tone="session.testResult.state === 'failed' ? 'danger' : session.testResult.state === 'succeeded' ? 'success' : 'warning'"
+      :message.prop="notificationTestMessage(session.testResult, draft.kind)" @nexus-close="session.testResult = undefined" />
+    <nexus-toast v-else-if="pending && !busy" tone="warning" :message.prop="observationLabel(observation)" />
+  </div>
+  <Teleport defer :to="footer">
+    <div class="actions">
       <button v-if="session.conflict" :disabled="busy || !!pending" @click="loadLatest">
         {{ t('取消修改并载入最新') }}
       </button>
@@ -213,7 +209,7 @@ function cancel(): void {
         {{ caption('save', '保存') }}
       </button>
     </div>
-  </nexus-modal>
+  </Teleport>
 </template>
 
 <style scoped>

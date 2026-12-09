@@ -1,6 +1,7 @@
 {
   "group": "storage-settings",
   "classes": [
+    "NexusPipeline.StorageTests.ControlListenerTests",
     "NexusPipeline.StorageTests.DebugModeTests",
     "NexusPipeline.StorageTests.PhaseTwoStorageTests",
     "NexusPipeline.StorageTests.SettingsServiceTests"

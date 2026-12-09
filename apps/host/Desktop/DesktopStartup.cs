@@ -65,17 +65,24 @@ internal static class DesktopStartup
                 if (activatePending) progress.Activate();
             }
             HostRestartTarget? previous = null;
+            DebugRestartTarget? previousDebug = null;
             while (true)
             {
-                var restart = new HostServiceRestart(previous);
+                var restart = new HostServiceRestart(previous, previousDebug, progress);
                 try
                 {
-                    var result = await ApplicationHost.RunCoreAsync(previous?.Reply.Port ?? requestedPort,
+                    var result = await ApplicationHost.RunCoreAsync(previous?.Reply.Port ?? previousDebug?.Port ?? requestedPort,
                         nativeClientProcessId, lease, maintenanceRestart, resumeWindow, installationBundle,
-                        showStartupProgress && previous is null, progress, restart, debugStorage, debugSession, desktopRequested);
-                    if (restart.Next is not { } next) return result;
-                    lease.BeginServiceGeneration();
-                    previous = next;
+                        showStartupProgress && !restart.IsRestart, progress, restart, debugStorage, debugSession);
+                    previous = restart.Next;
+                    previousDebug = restart.NextDebug;
+                    if (previous is null && previousDebug is null) return result;
+                    lease.BeginServiceGeneration(switchDebugSession: previousDebug is not null);
+                    if (previousDebug is not null)
+                    {
+                        debugSession = debugStorage.PrepareBeforeStartup(lease, false);
+                        lease.BindDebugSession(debugSession);
+                    }
                 }
                 catch { restart.Next?.Listener.Dispose(); throw; }
                 finally { restart.Previous?.Listener.Dispose(); }

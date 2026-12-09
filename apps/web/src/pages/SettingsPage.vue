@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { fieldHelp as vHelp } from '../components/form-validation';
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import type { InterfaceCategory } from '../control/interface';
-import { ControlFailure } from '../control/client';
-import { restartService } from './service-restart';
+import { remoteAccessDenied } from './service-restart';
 import { validateForm } from '../components/form-validation';
 import { observationLabel } from './pending-observation';
 import { useSettingsSecrets } from './settings-secret-state';
@@ -28,16 +27,11 @@ watch(() => props.visible, (visible, _, onCleanup) => {
     if (!reading.signal.aborted) notice.value = error instanceof Error ? error.message : '读取开机启动状态失败。';
   });
 }, { immediate: true });
-const restarting = ref(false);
-const restartError = ref('');
-const restartOwner = new AbortController();
-onBeforeUnmount(() => restartOwner.abort());
 const remote = computed(() => props.store.state.capabilities !== null && props.store.client.hasBearer);
 const remoteAccessOff = '远程访问已关闭。如需重启，请在宿主本机打开设置。';
-const remoteAccessDenied = '远程访问被拒绝。请在宿主本机重新连接并检查设置。';
 watch(() => props.store.state.settings?.saved.values.service.allowRemoteAccess, (allowed, previous) => {
   if (remote.value && previous === true && allowed === false) {
-    restartError.value = '';
+    props.store.restart.dismissError();
     notice.value = remoteAccessOff;
   }
 }, { flush: 'sync' });
@@ -51,7 +45,6 @@ const builtins: { id: InterfaceCategory; label: string; description: string }[] 
 ];
 const debug = props.store.debug;
 const debugState = debug.enabled;
-const restartPreview = computed(() => debug.warnings.value.restart === 'preview');
 const categories = computed(() => builtins.filter(item => item.id !== 'debug' || !remote.value && debug.visible.value));
 const host = reactive(useSettingsSession(props.store, category =>
   category === 'proxy' || validateForm(form.value?.querySelector<HTMLElement>('#settings-' + category) ?? undefined)));
@@ -105,32 +98,6 @@ async function setPassword(value: string): Promise<void> {
   secrets.editSecret(value);
   await secrets.saveSecret();
 }
-async function restart(): Promise<void> {
-  if (restarting.value || !props.store.can('maintenance.restart')) return;
-  restarting.value = true;
-  restartError.value = '';
-  const authority = props.store.client.authoritySignal;
-  let accepted = false;
-  try {
-    const instance = props.store.state.capabilities?.instanceId;
-    if (!instance) throw new Error('control_instance_changed');
-    await restartService(props.store.client, instance, restartOwner.signal, () => {
-      accepted = true;
-      notice.value = '服务正在重启，界面将自动刷新。';
-    });
-  } catch (reason) {
-    if (authority.aborted || restartOwner.signal.aborted) return;
-    notice.value = '';
-    if (reason instanceof Error && reason.message === 'host_restart_observer_denied' ||
-        reason instanceof ControlFailure && (reason.status === 401 || reason.status === 403))
-      restartError.value = remoteAccessDenied;
-    else if (accepted) restartError.value = '已接受重启请求；如果新端口无法访问，请在宿主本机重新连接核对。';
-    else restartError.value = reason instanceof ControlFailure && !reason.uncertain
-      ? reason.code : '重启未确认，请检查当前服务状态。';
-  } finally {
-    restarting.value = false;
-  }
-}
 </script>
 
 <template>
@@ -138,14 +105,8 @@ async function restart(): Promise<void> {
     <template v-if="visible">
       <nexus-toast v-if="settingsError" tone="danger" :message.prop="t(settingsError)" />
       <nexus-toast v-if="view.state.error" tone="danger" :message.prop="t(view.state.error)" />
-      <nexus-toast v-if="restartError" tone="danger" :message.prop="t(restartError)" @nexus-close="restartError = ''" />
-      <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
+      <nexus-toast v-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
     </template>
-    <section v-if="store.state.settings?.restartReasons.length || restartPreview" class="warning restart-notice" :data-preview="restartPreview">
-      <p role="status"><nexus-badge v-if="restartPreview" tone="warning" :label="t('预览')" /> {{ t('有改动需要重启服务后生效。') }}</p>
-      <button type="button" class="primary" :disabled="restartPreview || restarting || (remote && !host.session.values.service.allowRemoteAccess) || !store.can('maintenance.restart')"
-        :aria-busy="restarting" @click="restart">{{ t(restarting ? '正在重启…' : '重启服务') }}</button>
-    </section>
     <nav class="categories" :aria-label="t('设置类别')">
       <template v-for="item in categories" :key="item.id">
       <button
@@ -371,27 +332,6 @@ dt {
   width: 94px;
   color: var(--muted);
 }
-.warning {
-  padding: 12px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-md);
-  background: var(--content-embedded-fill, var(--content-card-soft));
-  box-shadow: var(--nx-surface-shadow);
-}
-.warning {
-  border-left: 2px solid var(--warning);
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.7;
-}
-.restart-notice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.restart-notice p { flex: 1 1 240px; }
 .error {
   color: var(--nx-color-danger);
 }

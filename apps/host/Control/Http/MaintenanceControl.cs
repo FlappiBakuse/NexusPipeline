@@ -91,7 +91,7 @@ internal sealed class MaintenanceControl(ControlAuthentication authority, HostMa
             catch (IOException error) when (error.Message == "maintenance_handoff_unavailable")
             { return ControlErrors.Reported(409, "host_restart_unavailable", "restart", error, operation, default); }
             catch (System.ComponentModel.Win32Exception error)
-            { return ControlErrors.Reported(409, "host_restart_unavailable", "restart-listener", error, operation, default); }
+            { return ControlErrors.Reported(409, "host_restart_port_unavailable", "restart-listener", error, operation, default); }
         });
         app.MapGet("/control/v1/maintenance/restart/{operationId}", (HttpContext context, string operationId) =>
         {

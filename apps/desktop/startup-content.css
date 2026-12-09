@@ -3,6 +3,7 @@
   --startup-text: light-dark(#202b38, #e9effb);
   --startup-muted: light-dark(#536173, #94a8c4);
   --startup-accent: light-dark(#1e6f9e, #3989ff);
+  --startup-track: light-dark(#dce5ef, #2b3d56);
 }
 .startup-surface {
   box-sizing: border-box;
@@ -18,5 +19,34 @@
 .startup-surface .startup-icon { display: block; width: 64px; height: 64px; flex: none; }
 .startup-surface h1 { font: 700 24px "Segoe UI", sans-serif; margin: 18px 0; }
 .startup-surface .startup-stage { margin: 6px 0 20px; line-height: normal; }
-.startup-surface progress { width: min(420px, 80vw); height: 8px; accent-color: var(--startup-accent); }
+.startup-surface progress {
+  appearance: none;
+  container-type: inline-size;
+  width: min(420px, 80vw);
+  height: 8px;
+  border: 0;
+  border-radius: 8px;
+  overflow: clip;
+  background: var(--startup-track);
+}
+.startup-surface progress:indeterminate { --startup-progress-motion: startup-progress 1.5s ease-in-out infinite alternate; }
+.startup-surface progress::-webkit-progress-bar { background: transparent; }
+.startup-surface progress::-webkit-progress-value {
+  border-radius: 8px;
+  background: var(--startup-accent);
+  animation: var(--startup-progress-motion, none);
+}
+.startup-surface progress::-moz-progress-bar {
+  border-radius: 8px;
+  background: var(--startup-accent);
+  animation: var(--startup-progress-motion, none);
+}
+@keyframes startup-progress {
+  from, to { inline-size: 30%; margin-right: auto; }
+  from { translate: 0; }
+  to { translate: calc(100cqi - 100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .startup-surface progress:indeterminate { --startup-progress-motion: startup-progress 10s ease-in-out infinite alternate; }
+}
 .startup-surface .startup-elapsed { color: var(--startup-muted); margin: 14px 0; line-height: normal; }

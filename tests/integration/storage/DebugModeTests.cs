@@ -138,7 +138,7 @@ public sealed class DebugModeTests
     }
 
     [Fact]
-    public async Task SwitchesProfilesInSuccessorProcessesAtTheSamePort()
+    public async Task SwitchesProfilesInTheSameProcessAtTheSamePort()
     {
         var instance = NewInstance();
         _ = Enable(instance);
@@ -147,59 +147,47 @@ public sealed class DebugModeTests
             using var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(5) };
             using var initial = await Json(client, "/control/v1/status");
             var originalPid = initial.RootElement.GetProperty("processId").GetInt32();
-            var ownedPid = originalPid;
-            try
-            {
-                ownedPid = await Switch(client, instance, ownedPid, "empty");
-                Assert.NotEqual(originalPid, ownedPid);
-                using (var state = await Json(client, "/control/v1/debug/state"))
-                    Assert.Equal("empty", state.RootElement.GetProperty("activeProfile").GetString());
+            await Switch(client, instance, originalPid, "empty");
+            using (var state = await Json(client, "/control/v1/debug/state"))
+                Assert.Equal("empty", state.RootElement.GetProperty("activeProfile").GetString());
 #if NEXUS_FAST_BUILD
-                using (var plugins = await Json(client, "/control/v1/extensions"))
-                {
-                    var items = plugins.RootElement.GetProperty("items").EnumerateArray().ToArray();
-                    Assert.Equal(14, items.Length);
-                    Assert.Equal(new[] { "custom-wallpaper", "game-activities", "game-checkin" }, items
-                        .Where(item => item.TryGetProperty("activationId", out var activation) && activation.ValueKind == JsonValueKind.String)
-                        .Select(item => item.GetProperty("extensionId").GetString()).Order());
-                }
-#endif
-                ownedPid = await Switch(client, instance, ownedPid, "empty", seedMode: "random");
-                using (var state = await Json(client, "/control/v1/debug/state"))
-                    Assert.Equal("random", state.RootElement.GetProperty("seedMode").GetString());
-                ownedPid = await Switch(client, instance, ownedPid, "heavy");
-                using (var unchanged = await client.PostAsJsonAsync("/control/v1/debug/profile", new
-                    { profile = "heavy", historyScale = 600, seedMode = "fixed", regenerate = false }))
-                {
-                    Assert.Equal(HttpStatusCode.Conflict, unchanged.StatusCode);
-                    using var rejection = JsonDocument.Parse(await unchanged.Content.ReadAsStringAsync());
-                    Assert.Equal("debug_profile_unchanged", rejection.RootElement.GetProperty("code").GetString());
-                }
-                ownedPid = await Switch(client, instance, ownedPid, "heavy", historyScale: 2000);
-                using (var state = await Json(client, "/control/v1/debug/state"))
-                    Assert.Equal(2000, state.RootElement.GetProperty("historyScale").GetInt32());
-                var mockPid = ownedPid;
-                ownedPid = await Switch(client, instance, ownedPid, "off");
-                Assert.NotEqual(mockPid, ownedPid);
-                using (var state = await Json(client, "/control/v1/debug/state"))
-                    Assert.Equal("off", state.RootElement.GetProperty("activeProfile").GetString());
-                Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, "debug-backup", "state.json")));
-            }
-            finally
+            using (var plugins = await Json(client, "/control/v1/extensions"))
             {
-                if (ownedPid != originalPid)
-                {
-                    await StopSuccessor(ownedPid);
-                }
+                var items = plugins.RootElement.GetProperty("items").EnumerateArray().ToArray();
+                Assert.Equal(14, items.Length);
+                Assert.Equal(new[] { "custom-wallpaper", "game-activities", "game-checkin" }, items
+                    .Where(item => item.TryGetProperty("activationId", out var activation) && activation.ValueKind == JsonValueKind.String)
+                    .Select(item => item.GetProperty("extensionId").GetString()).Order());
             }
+#endif
+            await Switch(client, instance, originalPid, "empty", seedMode: "random");
+            using (var state = await Json(client, "/control/v1/debug/state"))
+                Assert.Equal("random", state.RootElement.GetProperty("seedMode").GetString());
+            await Switch(client, instance, originalPid, "empty", seedMode: "random", regenerate: true);
+            await Switch(client, instance, originalPid, "heavy");
+            using (var unchanged = await client.PostAsJsonAsync("/control/v1/debug/profile", new
+                { profile = "heavy", historyScale = 600, seedMode = "fixed", regenerate = false }))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, unchanged.StatusCode);
+                using var rejection = JsonDocument.Parse(await unchanged.Content.ReadAsStringAsync());
+                Assert.Equal("debug_profile_unchanged", rejection.RootElement.GetProperty("code").GetString());
+            }
+            await Switch(client, instance, originalPid, "heavy", historyScale: 2000);
+            using (var state = await Json(client, "/control/v1/debug/state"))
+                Assert.Equal(2000, state.RootElement.GetProperty("historyScale").GetInt32());
+            await Switch(client, instance, originalPid, "off");
+            using (var state = await Json(client, "/control/v1/debug/state"))
+                Assert.Equal("off", state.RootElement.GetProperty("activeProfile").GetString());
+            Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, "debug-backup", "state.json")));
         });
     }
 
-    private static async Task<int> Switch(HttpClient client, RuntimeInstance instance, int oldPid, string profile,
-        int historyScale = 600, string seedMode = "fixed")
+    private static async Task Switch(HttpClient client, RuntimeInstance instance, int processId, string profile,
+        int historyScale = 600, string seedMode = "fixed", bool regenerate = false)
     {
         using var admission = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var request = new { profile, historyScale, seedMode, regenerate = false };
+        var request = new { profile, historyScale, seedMode, regenerate };
+        Guid operationId;
         while (true)
         {
             using var response = await client.PostAsJsonAsync("/control/v1/debug/profile", request, admission.Token);
@@ -207,7 +195,8 @@ public sealed class DebugModeTests
             using var reply = JsonDocument.Parse(body);
             if (response.StatusCode == HttpStatusCode.Accepted)
             {
-                Assert.NotEqual(Guid.Empty, reply.RootElement.GetProperty("operationId").GetGuid());
+                operationId = reply.RootElement.GetProperty("operationId").GetGuid();
+                Assert.NotEqual(Guid.Empty, operationId);
                 Assert.Equal(instance.InstanceId, reply.RootElement.GetProperty("instanceId").GetGuid());
                 Assert.Equal(profile, reply.RootElement.GetProperty("targetProfile").GetString());
                 break;
@@ -217,33 +206,28 @@ public sealed class DebugModeTests
             await Task.Delay(TimeSpan.FromMilliseconds(250), admission.Token);
         }
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var host = Process.GetProcessById(processId);
         while (!deadline.IsCancellationRequested)
         {
             try
             {
-                using var snapshot = await Json(client, "/control/v1/status");
-                var pid = snapshot.RootElement.GetProperty("processId").GetInt32();
-                if (pid != oldPid && snapshot.RootElement.GetProperty("instanceId").GetGuid() == instance.InstanceId) return pid;
+                using var state = await Json(client, "/control/v1/debug/state");
+                var value = state.RootElement;
+                if (value.GetProperty("generation").ValueKind == JsonValueKind.String &&
+                    value.GetProperty("operationId").ValueKind == JsonValueKind.String &&
+                    value.GetProperty("operationId").GetGuid() == operationId)
+                {
+                    Assert.Equal(profile, value.GetProperty("activeProfile").GetString());
+                    using var snapshot = await Json(client, "/control/v1/status");
+                    Assert.Equal(processId, snapshot.RootElement.GetProperty("processId").GetInt32());
+                    return;
+                }
             }
-            catch (HttpRequestException) { }
+            catch (HttpRequestException) when (!host.HasExited && !deadline.IsCancellationRequested)
+            { await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token); continue; }
             await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token);
         }
         throw new IOException("test_debug_successor_not_ready");
-    }
-
-    private static async Task StopSuccessor(int pid)
-    {
-        Process process;
-        try { process = Process.GetProcessById(pid); }
-        catch (ArgumentException) { return; }
-        using (process)
-        {
-            if (process.HasExited) return;
-            Assert.Equal(Path.GetFullPath(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!), process.MainModule!.FileName,
-                ignoreCase: true);
-            process.Kill();
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        }
     }
 
     private static async Task<JsonDocument> Json(HttpClient client, string path) => JsonDocument.Parse(await client.GetStringAsync(path));

@@ -2,16 +2,17 @@ import { NexusElement, elementAttributes } from './element-base.js';
 import { ModalSurface } from './modal-surface.js';
 
 const toasts = new Set<HTMLElement>();
-export const toastStackGap = 10;
+export const toastStackBottom = 16;
 const toastMotionOffset = 10;
 const toastHidden = { opacity: 0, transform: `translateY(${toastMotionOffset}px)` };
 const toastShown = { opacity: 1, transform: 'none' };
 
 function arrange(): void {
-  let bottom = 24;
+  let offset = 0;
   for (const toast of [...toasts].reverse()) {
-    toast.style.setProperty('--nx-toast-bottom', bottom + 'px');
-    if (toast.getClientRects().length) bottom += toast.getBoundingClientRect().height + toastStackGap;
+    toast.style.setProperty('--nx-toast-offset', offset + 'px');
+    if (toast.getClientRects().length)
+      offset += toast.getBoundingClientRect().height + parseFloat(getComputedStyle(toast).getPropertyValue('--nx-dock-gap') || '10');
   }
 }
 
@@ -37,8 +38,10 @@ export class NexusToastElement extends NexusElement {
   private stack?: AbortController;
   constructor() {
     super('nexus-toast', `
-      :host{position:fixed;inset:auto 24px calc(var(--nx-toast-bottom,24px) + var(--nx-toast-reserved-block,0px)) auto;margin:0;max-width:calc(100vw - 48px);
-      box-sizing:border-box;padding:12px 16px;border:1px solid var(--nx-color-border);border-radius:var(--nx-radius-md);
+      :host{position:fixed;inset:auto var(--nx-dock-edge,16px) calc(var(--nx-dock-edge,${toastStackBottom}px) + var(--nx-toast-offset,0px) + var(--nx-toast-reserved-block,0px)) auto;margin:0;
+      max-width:var(--nx-dock-end-width,calc(100vw - 2 * var(--nx-dock-edge,16px)));
+      box-sizing:border-box;min-height:var(--nx-dock-bar-height,36px);padding:var(--nx-dock-bar-padding-block,8px) var(--nx-dock-bar-padding-inline,14px);
+      border:1px solid var(--nx-color-border);border-radius:var(--nx-radius-md);font-size:12px;line-height:18px;
       background:var(--nx-color-surface,#1e2330);color:var(--nx-color-text,#e9edf5);box-shadow:var(--nx-surface-shadow);
       white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none}
       :host(:not(:popover-open)){display:none}

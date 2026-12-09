@@ -1,5 +1,12 @@
 :root {
   color-scheme: dark;
+  --nx-dock-edge: 16px;
+  --nx-dock-gap: 10px;
+  --nx-dock-bar-height: 36px;
+  --nx-dock-bar-padding-block: 8px;
+  --nx-dock-bar-padding-inline: 14px;
+  --nx-dock-start: calc(222px + var(--nx-dock-edge));
+  --nx-dock-side: calc((100vw - var(--nx-dock-start) - var(--nx-dock-edge) - var(--nx-dock-gap)) / 2);
   --bg: #0b1120;
   --bg-raised: #131f33;
   --panel-opaque: #131f33;
@@ -25,6 +32,13 @@
   --particle-line-alpha: 0.05;
   --status-tint: 14%;
   --muted-tint: 12%;
+}
+@media (max-width: 820px) {
+  :root { --nx-dock-start: var(--nx-dock-edge); }
+}
+body:has(.debug-perf) { --nx-dock-end-width: var(--nx-dock-side); }
+@media (max-width: 600px) {
+  body:has(.debug-perf) { --nx-dock-end-width: max(var(--nx-dock-side), min(200px, 56vw)); }
 }
 body[data-theme='light'] {
   color-scheme: light;

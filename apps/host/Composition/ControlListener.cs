@@ -30,7 +30,8 @@ internal sealed class ControlListener : IDisposable
 
     public int Port => endpoint.Port;
 
-    internal static RestartReservation PrepareRestart(ServicePreferences saved, int currentWeb, int? currentMcp, bool currentRemote)
+    internal static RestartReservation PrepareRestart(ServicePreferences saved, int currentWeb, int? currentMcp, bool currentRemote,
+        Action<int>? checkRemoteInterfaces = null)
     {
         var address = saved.AllowRemoteAccess ? IPAddress.Any : IPAddress.Loopback;
         int? mcp = saved.McpEnabled ? saved.McpPort : null;
@@ -40,7 +41,10 @@ internal sealed class ControlListener : IDisposable
         try
         {
             if (saved.AllowRemoteAccess && (web == currentWeb && !currentRemote || web == currentMcp))
-                CheckRemoteInterfaces(web);
+            {
+                try { (checkRemoteInterfaces ?? CheckRemoteInterfaces)(web); }
+                catch (Win32Exception) when (saved.WebPort == 0) { web = 0; }
+            }
             var reservedWeb = web != currentWeb && web != currentMcp ? Bind(new IPEndPoint(address, web), "web") : null;
             return new RestartReservation(reservedWeb is null ? web : ((IPEndPoint)reservedWeb.LocalEndPoint!).Port,
                 reservedWeb, reservedMcp);
@@ -50,10 +54,15 @@ internal sealed class ControlListener : IDisposable
 
     private static void CheckRemoteInterfaces(int port)
     {
-        foreach (var address in NetworkInterface.GetAllNetworkInterfaces().SelectMany(item => item.GetIPProperties().UnicastAddresses)
+        foreach (var address in NetworkInterface.GetAllNetworkInterfaces()
+            .Where(item => IsActiveInterface(item.OperationalStatus, item.NetworkInterfaceType))
+            .SelectMany(item => item.GetIPProperties().UnicastAddresses)
             .Select(item => item.Address).Where(item => item.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(item)).Distinct())
             using (Bind(new IPEndPoint(address, port), "web")) { }
     }
+
+    internal static bool IsActiveInterface(OperationalStatus status, NetworkInterfaceType type) =>
+        status == OperationalStatus.Up && type != NetworkInterfaceType.Loopback;
 
     internal sealed class RestartReservation(int port, Socket? web, Socket? mcp) : IDisposable
     {

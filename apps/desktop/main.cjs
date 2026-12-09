@@ -61,8 +61,8 @@ if (!['zh-CN', 'en-US'].includes(config.locale)) throw new Error('desktop_locale
 setLocale(config.locale);
 const startup = connectStartup(config);
 let starting = true, overlay, page;
-let presented;
-const firstPage = new Promise(resolve => { presented = resolve; });
+let firstPresented;
+const firstPage = new Promise(resolve => { firstPresented = resolve; });
 app.setPath('userData', config.profilePath);
 app.setPath('sessionData', path.join(config.profilePath, 'session'));
 app.setPath('crashDumps', path.join(config.profilePath, 'dumps'));
@@ -166,6 +166,14 @@ app.whenReady().then(async () => {
   };
   tray = createTrayLifecycle(config, lifecycle, windows, electron, startup);
   await tray.start();
+  let restartPresented;
+  function showRestartView() {
+    if (overlay || !window || window.isDestroyed()) return;
+    overlay = createStartupView(window, startup, config, () => {
+      if (!startup.dismiss()) app.exit(1);
+    });
+    void overlay.loaded.catch(error => recordFailure('desktop-main', 'restart-view', error));
+  }
   async function refreshHost(value) {
     const target = hostPage(value.address);
     if (typeof value.minimizeToTray !== 'boolean' || !['desktop', 'browser'].includes(value.mode))
@@ -177,24 +185,38 @@ app.whenReady().then(async () => {
     config.minimizeToTray = value.minimizeToTray;
     page = target;
     bridge.invalidate();
-    if (await tray.applyRestartMode(value.mode, window?.isVisible() ?? true)) {
-      startup.presented('restart');
-      return;
+    tray.applyRestartMode(value.mode);
+    if (window && !window.isDestroyed()) {
+      const refreshed = new Promise(resolve => { restartPresented = resolve; });
+      let timer;
+      try {
+        if (reload) window.webContents.reload();
+        else await loadHostPage(window, page + fragment);
+        await Promise.race([refreshed, new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('desktop_restart_presentation_timeout')), 30000);
+        })]);
+      } finally { clearTimeout(timer); restartPresented = undefined; }
     }
-    if (window && value.mode === 'desktop') {
-      if (reload) window.webContents.reload();
-      else await loadHostPage(window, page + fragment);
-    }
+    if (startup.failed) return;
+    overlay?.dispose(); overlay = undefined;
+    starting = false;
+    await tray.completeRestart();
     startup.presented('restart');
   }
   startup.subscribe(value => {
     if (value.kind === 'activate') void tray.show().catch(() => {});
-    if (value.kind === 'restart')
-      void refreshHost(value).catch(error => recordFailure('desktop-main', 'restart', error));
-    if (value.kind === 'failed' && !overlay && window && !window.isDestroyed()) {
-      overlay = createStartupView(window, startup, config);
-      void overlay.loaded.catch(() => {});
+    if (value.kind === 'restarting') {
+      starting = true;
+      restartPresented = undefined;
+      tray.beginRestart();
+      showRestartView();
     }
+    if (value.kind === 'restart')
+      void refreshHost(value).catch(error => {
+        recordFailure('desktop-main', 'restart', error);
+        if (!startup.failed) startup.reportFailure('desktop_restart_presentation_failed');
+      });
+    if (value.kind === 'failed') showRestartView();
   });
   if (startup.activated) await tray.show();
   ipcMain.handle('desktop.preparation', (event, value) => {
@@ -208,7 +230,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('desktop.presented', event => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
         event.senderFrame.url.split('#')[0] !== page) throw new Error('desktop_source_denied');
-    presented();
+    if (restartPresented) restartPresented();
+    else firstPresented();
   });
   try {
     const ready = await startup.ready;

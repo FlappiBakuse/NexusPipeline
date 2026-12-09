@@ -4,12 +4,13 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Settings;
+using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
 internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfigStore configuration,
-    DebugSessionState session, DebugColdRestart restart, DebugRunningProjection running)
+    DebugSessionState session, InstanceLease lease, HostServiceRestart serviceRestart, DebugColdRestart restart, DebugRunningProjection running)
 {
     private const string Route = "/control/v1/debug";
 
@@ -19,7 +20,9 @@ internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfi
         {
             RequireLocal(context, ControlCapability.SettingsRead);
             if (!configuration.Read(true).DebugEnabled) return Results.Json(new { debugEnabled = false });
-            return Results.Json(new { debugEnabled = true, session.ActiveProfile, session.HistoryScale, session.SeedMode,
+            var generation = !serviceRestart.IsRestart || serviceRestart.IsReady ? lease.StartupGeneration : (Guid?)null;
+            return Results.Json(new { debugEnabled = true, lease.Instance.InstanceId, generation,
+                operationId = serviceRestart.PreviousDebug?.OperationId, session.ActiveProfile, session.HistoryScale, session.SeedMode,
                 session.Seed, hasRealBackup = session.BackupSummary is not null, session.BackupSummary,
                 runningSimulation = running.State }, NotificationUseCases.Json);
         });
@@ -31,7 +34,7 @@ internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfi
     {
         RequireWrite(context);
         using var body = await ControlRequestBody.ReadAsync(context, 2048);
-        ControlRequestBody.RequireMembers(body.Root, "profile", "historyScale", "seedMode", "regenerate", "window");
+        ControlRequestBody.RequireMembers(body.Root, "profile", "historyScale", "seedMode", "regenerate");
         var profile = Text(body.Root, "profile") switch
         {
             "off" => DebugProfile.Off, "empty" => DebugProfile.Empty,
@@ -44,16 +47,9 @@ internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfi
         if (!body.Root.TryGetProperty("historyScale", out var scale) || scale.ValueKind != JsonValueKind.Number ||
             !scale.TryGetInt32(out var historyScale) || historyScale is not (600 or 2000)) throw Invalid();
         var regenerate = body.Root.TryGetProperty("regenerate", out _) && Boolean(body.Root, "regenerate");
-        var accepted = restart.Accept(context.Response, profile, historyScale, seedMode, regenerate, ReadWindow(body.Root));
+        var accepted = restart.Accept(context.Response, profile, historyScale, seedMode, regenerate);
         return Results.Json(new { accepted.OperationId, accepted.InstanceId, accepted.TargetProfile }, NotificationUseCases.Json,
             statusCode: StatusCodes.Status202Accepted);
-    }
-
-    private static (bool Visible, string Route)? ReadWindow(JsonElement body)
-    {
-        if (!body.TryGetProperty("window", out var window)) return null;
-        ControlRequestBody.RequireMembers(window, "visible", "route");
-        return (Boolean(window, "visible"), DebugColdRestart.NormalizeWindowRoute(Text(window, "route")) ?? throw Invalid());
     }
 
     private async Task<IResult> RunningAsync(HttpContext context)

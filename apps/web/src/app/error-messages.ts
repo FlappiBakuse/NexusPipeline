@@ -53,6 +53,7 @@ const messages: Readonly<Record<string, readonly [string, string]>> = {
   extension_not_installed: ["插件尚未安装，请先安装插件。", "The extension is not installed. Install it first."],
   extension_preparation_timeout: ["插件界面准备超时，请重新准备。", "Extension interface preparation timed out. Retry preparation."],
   host_restart_unavailable: ["当前无法重启宿主，请等待进行中的操作结束。", "The Host cannot restart now. Wait for pending operations to finish."],
+  host_restart_port_unavailable: ["无法绑定目标服务端口，请检查端口占用或更换端口后重试。", "Unable to bind the configured service port. Check whether it is in use or choose another port."],
   host_unavailable: ["宿主服务暂不可用，请检查服务状态。", "The Host is unavailable. Check its status."],
   interface_change_busy: ["界面设置正在保存，请稍候。", "Interface settings are being saved. Please wait."],
   interface_change_pending: ["界面设置结果待确认。", "The interface change outcome is unknown."],

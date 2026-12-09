@@ -51,6 +51,18 @@ internal sealed class StartupChannel : IDisposable
         await SendAsync(new { kind = "ready", config });
     }
 
+    internal Task RestartingAsync(string reason)
+    {
+        _ready = false;
+        return SendAsync(new { kind = "restarting", reason });
+    }
+
+    internal Task RestartReadyAsync(object value)
+    {
+        _ready = true;
+        return SendAsync(value);
+    }
+
     internal async Task FailAsync(string reason, int errorCode)
     {
         _failed = true; _ready = false;

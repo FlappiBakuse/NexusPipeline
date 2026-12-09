@@ -49,9 +49,11 @@ function connectStartup(config) {
         else if (value.kind === 'restart') { for (const listener of listeners) listener(value); }
         else if (value.kind === 'present') resolvePresentable();
         else if (value.kind === 'complete') { resolvePresentable(); resolveComplete(); }
-        else if (value.kind === 'stage' || value.kind === 'failed' || value.kind === 'activate') {
+        else if (value.kind === 'stage' || value.kind === 'failed' || value.kind === 'activate' || value.kind === 'restarting') {
           if (value.kind === 'stage' && (!Number.isInteger(value.stage) || value.stage < 0 || value.stage >= 12 || value.total !== 12))
             throw new Error('desktop_startup_stage_invalid');
+          if (value.kind === 'restarting' && !['service', 'debug'].includes(value.reason))
+            throw new Error('desktop_restart_message_invalid');
           if (value.kind === 'stage' && (snapshot.kind === 'failed' || value.stage < snapshot.stage)) continue;
           if (value.kind === 'activate') activated = true;
           if (value.kind === 'failed') {
@@ -70,6 +72,10 @@ function connectStartup(config) {
     ready, presentable, complete, get activated() { return activated; }, get failed() { return snapshot.kind === 'failed'; },
     get snapshot() { return snapshot; },
     subscribe(listener) { listeners.add(listener); listener(snapshot); return () => listeners.delete(listener); },
+    reportFailure(reason) {
+      snapshot = failure = { kind: 'failed', reason, errorCode: 0 };
+      for (const listener of listeners) listener(snapshot);
+    },
     menu(browser, busy, locale) {
       if (requests.size) return Promise.resolve(0);
       return new Promise((resolve, reject) => { const id = ++sequence; requests.set(id, { resolve, reject });
@@ -77,7 +83,11 @@ function connectStartup(config) {
     },
     presented: surface => send({ kind: 'presented', surface }),
     measure: (stage, elapsedMilliseconds) => send({ kind: 'measurement', stage, elapsedMilliseconds }),
-    dismiss() { if (!ended) send({ kind: 'dismiss' }); },
+    dismiss() {
+      if (ended || failure?.errorCode === 0) return false;
+      send({ kind: 'dismiss' });
+      return true;
+    },
     dispose() { ended = true; socket.destroy(); listeners.clear(); }
   };
 }

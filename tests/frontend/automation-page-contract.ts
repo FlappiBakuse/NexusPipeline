@@ -2,6 +2,7 @@ import { createApp, h, ref } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { createStore } from '../../apps/web/src/app/store';
 import PageActions from '../../apps/web/src/components/PageActions.vue';
+import FormSelect from '../../apps/web/src/components/FormSelect';
 import { ControlClient, ControlFailure } from '../../apps/web/src/control/client';
 import type { AutomationBundle, ControlAutomationChange } from '../../apps/web/src/control/wire.generated';
 import AutomationPage from '../../apps/web/src/pages/AutomationPage.vue';
@@ -24,7 +25,7 @@ function mountPage(parent: HTMLElement, store: Store, kind: 'users' | 'scripts' 
   actions.id = 'page-actions';
   parent.append(actions, holder);
   const app = createApp({ render: () => h(AutomationPage, { store, kind, visible: true }) });
-  app.component('PageActions', PageActions);
+  app.component('PageActions', PageActions).component('FormSelect', FormSelect);
   app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined));
   app.mount(holder);
   return { holder, actions, dispose: () => { app.unmount(); store.dispose(); holder.remove(); actions.remove(); } };
@@ -283,12 +284,15 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
       .querySelector<HTMLButtonElement>('button[aria-label="移除绑定"]')!.click();
     openBinding();
     await settle();
+    check(account.querySelector('[slot="title"] h2')?.textContent === '用户管理 · Native fixture' &&
+      !account.querySelector('nav[slot="title"]') && !!account.querySelector('button.modal-step-back'),
+      'binding details use the existing account dialog with a back button and combined title');
     account.querySelector<HTMLButtonElement>('.edit-configuration')!.click();
     await settle();
     const editor = [...holder.querySelectorAll('nexus-modal')].find(modal => modal !== account)!;
     editor.shadowRoot!.querySelector<HTMLButtonElement>('button.close')!.click();
     await settle();
-    press(account, '返回上级');
+    press(account, '← 返回');
     await settle();
     press(account, '编辑绑定');
     await settle();
@@ -326,7 +330,7 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
     check(account.contains(row) && managed.signal.aborted &&
       writes.some(route => route.endsWith('/' + stagedId + '/discard')) && !writes.some(route => route.includes('/results/')),
       'discarding a staged configuration keeps the binding and releases its candidate and managed editor state');
-    press(account, '返回上级');
+    press(account, '← 返回');
     await settle();
     press(account, '编辑绑定');
     await settle();
@@ -372,43 +376,51 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
       await settle();
       actions.querySelector('button')!.click();
       await settle();
-      const grid = holder.querySelector<HTMLElement>('.script-types')!;
-      const chooser = grid.closest('nexus-modal');
+      const grid = () => holder.querySelector<HTMLElement>('.script-types');
+      const chooser = () => grid()?.closest('nexus-modal');
       const editor = () => holder.querySelector('#automation-editor-scripts');
       if (kind === 'none') {
-        check(!chooser?.shadowRoot?.querySelector('dialog')?.open && !editor(),
+        check(!chooser()?.shadowRoot?.querySelector('dialog')?.open && !editor(),
           'the type chooser stays closed while the installed plugin list is pending');
         pendingTypes.resolve();
         await settle();
-        check(!!editor() && !chooser?.shadowRoot?.querySelector('dialog')?.open,
+        check(!!editor() && !chooser()?.shadowRoot?.querySelector('dialog')?.open,
           'unrelated installed plugins leave the generic editor as the direct create entry');
         continue;
       }
       if (kind === 'data-specialized') {
-        check(!chooser?.shadowRoot?.querySelector('dialog')?.open, 'the picker waits for its installed plugin icons');
+        check(!chooser()?.shadowRoot?.querySelector('dialog')?.open, 'the picker waits for its installed plugin icons');
         pendingIcons.resolve();
       }
       await new Promise<void>((resolve, reject) => {
         const limit = Date.now() + 3000;
         const timer = setInterval(() => {
-          if (!chooser?.shadowRoot?.querySelector('dialog')?.open && Date.now() < limit) return;
+          if (!chooser()?.shadowRoot?.querySelector('dialog')?.open && Date.now() < limit) return;
           clearInterval(timer);
-          if (chooser?.shadowRoot?.querySelector('dialog')?.open) resolve();
+          if (chooser()?.shadowRoot?.querySelector('dialog')?.open) resolve();
           else reject(new Error('The script type picker stayed closed while an unrelated plugin icon was pending'));
         }, 20);
       });
-      const cards = grid.querySelectorAll<HTMLButtonElement>('.type-choice');
+      const cards = grid()!.querySelectorAll<HTMLButtonElement>('.type-choice');
       check(cards[1]?.querySelector('img')?.src.startsWith('blob:'), 'the picker first shows the plugin icon: ' + kind);
       check(!requestedUnrelated, 'the picker requests only its selectable plugin icons: ' + kind);
-      const width = grid.getBoundingClientRect().width;
+      const width = grid()!.getBoundingClientRect().width;
       const genericWidth = cards[0]?.getBoundingClientRect().width ?? 0;
-      check(cards.length === 2 && chooser?.shadowRoot?.querySelector('dialog')?.open && !editor(),
+      check(cards.length === 2 && chooser()?.shadowRoot?.querySelector('dialog')?.open && !editor(),
         'installed script-capable plugins keep the type chooser: ' + kind);
       check(width > 0 && (kind === 'managed-code' ? genericWidth < width * 0.6 : Math.abs(genericWidth - width) < 1),
         'generic script card width follows the visible driver choice: ' + kind);
+      const shell = chooser();
+      const dialog = shell?.shadowRoot?.querySelector('dialog');
       cards[0]?.click();
       await settle();
-      check(!!editor(), 'choosing the generic card opens the same editor: ' + kind);
+      check(!!editor() && editor()?.closest('nexus-modal') === shell && dialog?.open &&
+        document.activeElement === shell?.querySelector('[slot="title"] h2'),
+        'choosing the generic card keeps the shell open and focuses its form title: ' + kind);
+      shell?.querySelector<HTMLButtonElement>('button.modal-step-back')?.click();
+      await settle();
+      check(chooser() === shell && dialog?.open && document.activeElement === cards[0],
+        'returning to script types preserves the shell and restores the selected card focus: ' + kind);
     } finally { pendingTypes.resolve(); pendingIcons.resolve(); unrelatedIcon.resolve(); dispose(); clearExtensionIcons(); }
   }
 }

@@ -139,6 +139,10 @@ public sealed class RuntimeStorageTests
             }
             throw new IOException("fixture_host_not_ready: " + await errors.WaitAsync(limit.Token));
         }
+        catch (Exception error) when (host.HasExited)
+        {
+            throw new IOException("fixture_host_exited: " + await errors.WaitAsync(TimeSpan.FromSeconds(10)), error);
+        }
         finally
         {
             if (!host.HasExited) host.Kill(entireProcessTree: true);

@@ -130,19 +130,18 @@ export function createDebugSession(client: ControlClient, host: HostState, recon
 
   async function changeProfile(selection: DebugProfileSelection, regenerate: boolean): Promise<void> {
     const current = enabled.value, status = host.status;
-    if (!canWrite.value || !current || state.action || state.pending || !status ||
+    if (!canWrite.value || !current?.generation || state.action || state.pending || !status ||
         (regenerate ? selection.profile === 'off' || selection.profile !== current.activeProfile : !profileChanged(current, selection))) return;
-    const expected = { instanceId: status.instanceId, processId: status.processId, profile: selection.profile };
+    const expected: DebugRestart = { ...selection, instanceId: status.instanceId, generation: current.generation };
     const signal = actionSignal();
-    const request = { ...selection, window: { visible: document.visibilityState === 'visible', route: '/' + host.page } };
     readOwner?.abort();
     state.action = 'submitting';
     state.feedback = null;
     try {
-      await writeDebugProfile(client, expected, request, regenerate, signal, async () => {
+      await writeDebugProfile(client, expected, selection, regenerate, signal, async operationId => {
         signal.throwIfAborted();
-        state.pending = expected;
-        await observeRestart(expected, signal);
+        state.pending = { ...expected, operationId };
+        await observeRestart(state.pending, signal);
       });
     } catch (error) {
       if (signal.aborted) return;

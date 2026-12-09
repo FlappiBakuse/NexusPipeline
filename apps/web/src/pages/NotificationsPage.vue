@@ -8,6 +8,9 @@ import type { ControlNotificationCommand } from '../control/wire.generated';
 import NotificationEditor from './NotificationEditor.vue';
 import { notificationEditorPort } from './notification-commands';
 import ModalTransition from '../components/ModalTransition.vue';
+import ModalStepHeading from '../components/ModalStepHeading.vue';
+import ModalStepTransition from '../components/ModalStepTransition.vue';
+import { scrollModalStep } from '../components/modal-step-scroll';
 import { copyDraft } from '../app/editor-drafts';
 import { locale, registerMessages, t } from '../app/locale';
 import OutcomeTrend from '../components/OutcomeTrend.vue';
@@ -37,6 +40,24 @@ const loadError = ref('');
 const editor = ref(false);
 const choosing = ref(false);
 const editing = ref<NotificationTask | null>(null);
+const editorView = ref<InstanceType<typeof NotificationEditor>>();
+const stepHeading = ref<InstanceType<typeof ModalStepHeading>>();
+const chooser = ref<HTMLElement>();
+let lastChannel = 'SMTP';
+const selecting = computed(() => choosing.value && !editor.value);
+const editorModal = ref<HTMLElement>();
+const channelSteps = ref<HTMLElement>();
+let channelScroll = 0;
+watch(selecting, selectingChannel => {
+  if (!choosing.value || !props.visible || !editorModal.value || !channelSteps.value) return;
+  if (!selectingChannel) channelScroll = editorModal.value.scrollTop;
+  void scrollModalStep(editorModal.value, channelSteps.value, selectingChannel ? channelScroll : 0);
+});
+const dialogTitle = computed(() => {
+  if (editing.value && editor.value) return t('编辑通知');
+  const label = channel.value === 'smtp' ? 'SMTP' : 'Webhook';
+  return t('添加通知任务') + (editor.value && choosing.value ? ' · ' + label : '');
+});
 const channel = ref<NotificationChannel>('smtp');
 const deleting = ref<NotificationTask | null>(null);
 const instanceId = props.store.state.capabilities!.instanceId;
@@ -94,6 +115,7 @@ watch([() => props.store.state.eventStreamId, publishedRevision], ([stream], [pr
   if (previous && stream !== previous) {
     readOwner?.abort();
     editor.value = false;
+    choosing.value = false;
     catalog.value = null;
   }
   refreshIfNeeded();
@@ -153,6 +175,7 @@ function resumeEditor(result: NotificationCatalog): void {
   } else if (result.tasks.length < result.maximumTasks) openNew(target.channel);
 }
 function closeEditor(result?: NotificationCatalog): void {
+  choosing.value = false;
   if (!editor.value) return;
   if (result) adoptCatalog(result);
   editor.value = false;
@@ -167,12 +190,21 @@ function openEditor(): void {
   session.editorTarget = { id: editing.value?.id, channel: channel.value };
 }
 function openNew(value: NotificationChannel): void {
-  choosing.value = false;
+  lastChannel = value === 'smtp' ? 'SMTP' : 'Webhook';
   channel.value = value;
   editing.value = null;
   openEditor();
 }
+async function returnToChannels(): Promise<void> {
+  editor.value = false;
+  delete session.editorTarget;
+  refreshIfNeeded();
+  await nextTick();
+  chooser.value?.querySelector<HTMLElement>(`[aria-label="${lastChannel}"]`)?.focus({ preventScroll: true });
+}
+watch(() => editor.value && choosing.value, step => { if (step) stepHeading.value?.focus(); }, { flush: 'post' });
 function openEdit(task: NotificationTask): void {
+  choosing.value = false;
   channel.value = task.kind === 'smtp' ? 'smtp' : task.configuration.webhookKind;
   editing.value = task;
   openEditor();
@@ -303,20 +335,6 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
         {{ t('添加通知任务') }}
       </button>
   </PageActions>
-    <ModalTransition v-if="choosing">
-      <nexus-modal :open.prop="visible" :title="t('添加通知任务')" @nexus-close="choosing = false">
-        <div class="channel-choices">
-          <button aria-label="SMTP" @click="openNew('smtp')">
-            <strong>SMTP</strong>
-            <span>{{ t('通过邮件服务器发送通知。') }}</span>
-          </button>
-          <button aria-label="Webhook" @click="openNew('feishu')">
-            <strong>Webhook</strong>
-            <span>{{ t('发送到飞书、企业微信、Slack、Discord 或自定义 Webhook。') }}</span>
-          </button>
-        </div>
-      </nexus-modal>
-    </ModalTransition>
     <template v-if="visible && !editor">
       <nexus-toast v-if="session.error || loadError" :tone="session.pending ? 'warning' : 'danger'" :message.prop="t(session.error || loadError)" />
       <nexus-toast v-else-if="session.notice" :message.prop="t(session.notice)" @nexus-close="session.notice = ''" />
@@ -370,17 +388,33 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
       :description="t('点击右上角“添加通知任务”，配置 SMTP 或 Webhook 发送目标。')"
     />
     <ModalTransition>
-      <NotificationEditor
-        v-if="editor && catalog"
-        :key="editing?.id || channel"
-        :port="editorPort"
-        :task="editing"
-        :channel="channel"
-        :catalog-revision="catalog.revision"
-        :visible="visible"
-        @close="closeEditor()"
-        @saved="closeEditor"
-      />
+      <nexus-modal v-if="choosing || editor && catalog" ref="editorModal" :open.prop="visible" :title="dialogTitle" :size="selecting ? 'normal' : 'wide'"
+        :locked.prop="!!editorView?.busy" @nexus-close="closeEditor()">
+        <ModalStepHeading v-if="choosing && editor" ref="stepHeading" slot="title" :title="dialogTitle" back
+          :locked="!!editorView?.busy || !!editorView?.pending" @back="returnToChannels" />
+        <div ref="channelSteps" class="modal-steps">
+          <ModalStepTransition :forward="!selecting">
+            <div v-if="choosing" v-show="selecting" ref="chooser" :inert="!selecting" class="channel-choices">
+              <button type="button" aria-label="SMTP" :disabled="!catalog" @click="openNew('smtp')">
+                <strong>SMTP</strong>
+                <span>{{ t('通过邮件服务器发送通知。') }}</span>
+              </button>
+              <button type="button" aria-label="Webhook" :disabled="!catalog" @click="openNew('feishu')">
+                <strong>Webhook</strong>
+                <span>{{ t('发送到飞书、企业微信、Slack、Discord 或自定义 Webhook。') }}</span>
+              </button>
+            </div>
+          </ModalStepTransition>
+          <ModalStepTransition :forward="!selecting">
+            <div v-if="editor && catalog" :key="editing?.id || channel">
+              <NotificationEditor ref="editorView" footer="#notification-editor-actions"
+                :port="editorPort" :task="editing" :channel="channel" :catalog-revision="catalog.revision"
+                :visible="visible" @close="closeEditor()" @saved="closeEditor" />
+            </div>
+          </ModalStepTransition>
+        </div>
+        <div v-if="editor && catalog" id="notification-editor-actions" slot="footer" />
+      </nexus-modal>
     </ModalTransition>
     <ModalTransition>
       <nexus-confirm-dialog

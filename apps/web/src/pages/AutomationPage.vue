@@ -6,8 +6,7 @@ import BindingEditorDialog from './BindingEditorDialog.vue';
 import AutomationRows from './AutomationRows.vue';
 import AutomationEditorDialog from './AutomationEditorDialog.vue';
 import AutomationDeleteDialog from './AutomationDeleteDialog.vue';
-import ScriptTypes, { type ScriptChoice } from './ScriptTypes.vue';
-import type { ExtensionState } from '../control/extensions';
+import { useScriptTypes, type ScriptChoice } from './script-types';
 import { scriptPathKey } from './script-paths';
 import type { AutomationDraft } from '../control/automation';
 import type { AutomationBundle } from '../control/wire.generated';
@@ -83,7 +82,17 @@ const exchangeMounted = ref(false);
 const exchangePending = ref(false);
 const importFile = ref<File>();
 const typesOpen = ref(false);
-const scriptCatalog = shallowRef<readonly ExtensionState[]>();
+const scriptChoice = ref('');
+let chosenCard: HTMLElement | undefined;
+const { installed: scriptCatalog, choices: scriptChoices, genericOnly, loading: typesLoading, error: typesError } =
+  useScriptTypes(props.store, () => props.kind === 'scripts' && props.visible, () => typesOpen.value);
+const typesReady = computed(() => typesOpen.value && !genericOnly.value && !typesLoading.value &&
+  (!!scriptCatalog.value || !!typesError.value));
+watch([typesOpen, genericOnly, () => props.visible], ([open, direct, visible]) => {
+  if (!open || !direct || !visible) return;
+  editorModel.createScript();
+  typesOpen.value = false;
+});
 const listedRows = computed(() => {
   const values = bundle.value?.[props.kind] || [];
   return [...values].sort((a, b) => Number('order' in a ? a.order : 0) - Number('order' in b ? b.order : 0));
@@ -106,12 +115,27 @@ const emptyText = computed(
 function beginCreate(): void {
   activeKind.value = props.kind;
   userGlobal.value = false;
-  if (activeKind.value === 'scripts') typesOpen.value = true;
-  else edit();
+  if (activeKind.value === 'scripts') {
+    chosenCard = undefined;
+    typesOpen.value = true;
+  } else edit();
 }
-function chooseScript(choice?: ScriptChoice): void {
-  typesOpen.value = false;
+function chooseScript(event: MouseEvent, choice?: ScriptChoice): void {
   editorModel.createScript(choice?.extensionId);
+  if (!editing.value) return;
+  chosenCard = event.currentTarget as HTMLElement;
+  scriptChoice.value = choice?.label ?? t('通用脚本');
+  typesOpen.value = false;
+}
+async function returnToTypes(): Promise<void> {
+  typesOpen.value = true;
+  editing.value = false;
+  await nextTick();
+  chosenCard?.focus({ preventScroll: true });
+}
+function closeEditor(): void {
+  typesOpen.value = false;
+  editing.value = false;
 }
 async function importScript(file: File): Promise<void> {
   if (saving.value || pending.value || exchangePending.value) return;
@@ -209,7 +233,10 @@ watch(
   }
 );
 watch(editing, (value) => {
-  if (!value) activeKind.value = props.kind;
+  if (!value) {
+    activeKind.value = props.kind;
+    scriptChoice.value = '';
+  }
 });
 watch(() => props.visible, visible => { if (!visible) deleting.value = null; });
 function openRow(row: unknown, global: boolean): void {
@@ -228,8 +255,6 @@ function openRow(row: unknown, global: boolean): void {
       {{ t(createLabel) }}
     </button>
   </PageActions>
-  <ScriptTypes v-if="kind === 'scripts'" v-model:installed="scriptCatalog" :store="store" :active="visible"
-    :visible="visible && typesOpen" @choose="chooseScript" @close="typesOpen = false" />
   <div class="entity-list-page">
     <template v-if="visible && !editing">
       <nexus-toast v-if="error && !deleting" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
@@ -272,10 +297,15 @@ function openRow(row: unknown, global: boolean): void {
     </section>
     <ModalTransition>
       <AutomationEditorDialog
-        v-if="editing"
+        v-if="editing || typesReady"
         :store="store"
         :kind="kind"
         :visible="visible && !nativeBinding"
+        :choosing="typesReady"
+        :script-choice="scriptChoice"
+        :script-choices="scriptChoices"
+        :types-loading="typesLoading"
+        :types-error="typesError"
         :model="editorModel"
         :session="session"
         :confirming="confirming"
@@ -283,7 +313,8 @@ function openRow(row: unknown, global: boolean): void {
         :source-action="sourceAction"
         :exchange-pending="exchangePending"
         :script-type="scriptCatalog?.find(item => item.extensionId === draft.extensionId)"
-        @close="editing = false"
+        @close="closeEditor"
+        @choose-script="chooseScript" @back-to-types="returnToTypes"
         @import="importScript"
         @configure="nativeBinding = $event"
         @save-source="commands.continueSource()"

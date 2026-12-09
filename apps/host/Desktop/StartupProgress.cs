@@ -31,7 +31,7 @@ internal enum StartupStage
 [SupportedOSPlatform("windows")]
 internal sealed class StartupProgress : IDisposable
 {
-    private readonly long _started = Stopwatch.GetTimestamp();
+    private long _started = Stopwatch.GetTimestamp();
     private long _stageStarted = Stopwatch.GetTimestamp();
     private StartupStage _stage;
     private readonly StartupChannel _channel = new();
@@ -69,6 +69,13 @@ internal sealed class StartupProgress : IDisposable
 
     internal void Activate() => _channel.Publish(new { kind = "activate" });
 
+    internal Task RestartingAsync(string reason)
+    {
+        _started = _stageStarted = Stopwatch.GetTimestamp();
+        _stage = StartupStage.OpeningInstance;
+        return _channel.RestartingAsync(reason);
+    }
+
     internal void Advance(StartupStage stage)
     {
         var previous = _stage;
@@ -97,7 +104,7 @@ internal sealed class StartupProgress : IDisposable
     internal Task PresentInterfaceAsync() => _channel.SendAsync(new { kind = "present" });
 
     internal Task RefreshAsync(int port, DesktopPreferences preferences) =>
-        _channel.SendAsync(new { kind = "restart", address = "http://127.0.0.1:" + port,
+        _channel.RestartReadyAsync(new { kind = "restart", address = "http://127.0.0.1:" + port,
             minimizeToTray = preferences.MinimizeToTray,
             mode = preferences.Mode == DesktopMode.Browser ? "browser" : "desktop" });
 

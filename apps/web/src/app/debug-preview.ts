@@ -20,7 +20,7 @@ export const diagnosticWarningCopy = {
 export const debugPreviewOptions = [
   ...Object.values(diagnosticWarningCopy),
   { id: 'restart', title: '预览「服务需重启」提示条',
-    description: '在设置页显示重启提示，预览期间无法发起重启。' }
+    description: '在系统提醒中显示重启提示，预览期间无法发起重启。' }
 ] as const;
 
 export const debugToastOptions = [

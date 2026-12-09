@@ -82,7 +82,7 @@ registerMessages({
   '预览「数据库恢复受限」提醒': 'Preview the database recovery alert',
   '在右下角显示提醒，并在设置入口标记异常。': 'Show an alert in the lower-right corner and mark the Settings link.',
   '在右下角和系统诊断中显示数据库恢复受限。': 'Show restricted recovery in the lower-right corner and in System diagnostics.',
-  '在设置页显示重启提示，预览期间无法发起重启。': 'Show the restart notice in Settings with its action disabled.',
+  '在系统提醒中显示重启提示，预览期间无法发起重启。': 'Show the restart notice in system alerts with its action disabled.',
   '预览「服务需重启」提示条': 'Preview the service restart banner',
   '触发信息 Toast': 'Show info toast', '触发警告 Toast': 'Show warning toast', '触发错误 Toast': 'Show error toast',
   '这是一条信息 Toast 预览。': 'This is an info toast preview.',

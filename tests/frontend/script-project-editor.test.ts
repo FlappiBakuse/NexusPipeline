@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from 'vitest';
-import { createApp, h, nextTick, ref, type VNode } from 'vue';
+import { createApp, h, nextTick, type VNode } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { createStore } from '../../apps/web/src/app/store';
 import { errorMessage, locale } from '../../apps/web/src/app/locale';
@@ -15,6 +15,7 @@ import GameFields from '../../apps/web/src/pages/GameFields.vue';
 import ScriptFields from '../../apps/web/src/pages/ScriptFields.vue';
 import SettingsUpdates from '../../apps/web/src/pages/SettingsUpdates.vue';
 import ScriptTypes from '../../apps/web/src/pages/ScriptTypes.vue';
+import { useScriptTypes } from '../../apps/web/src/pages/script-types';
 import { AutomationCommands, AutomationEditor, AutomationSave, automationSession } from '../../apps/web/src/pages/automation-editor';
 import { clearExtensionIcons } from '../../apps/web/src/control/extension-icons';
 import { FrontendRegistry, registryKey } from '../../apps/web/src/extensions/frontend-registry';
@@ -91,9 +92,12 @@ test('ScriptTypes opens while a prepared directory read is in flight', async () 
   const store = storeFor(async input => new URL(String(input)).pathname.endsWith('/extensions')
     ? directory.promise : new Response(null, { status: 204 }));
   const prepared = store.prepareEditorDirectory('extensions', extensionList, new AbortController().signal);
-  const installed = ref<readonly ExtensionState[]>();
-  const holder = mount(() => h(ScriptTypes, { store, visible: true, active: true, installed: installed.value,
-    'onUpdate:installed': value => { installed.value = value; } }));
+  const holder = mount(() => h({
+    setup() {
+      const { choices, loading, error } = useScriptTypes(store, () => true);
+      return () => h(ScriptTypes, { choices: choices.value, loading: loading.value, error: error.value, canDeclare: true });
+    }
+  }));
   store.client.invalidatePrepared();
   directory.resolve(Response.json(catalog));
   await prepared;

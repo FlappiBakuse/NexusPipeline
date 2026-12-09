@@ -13,6 +13,8 @@ import { MediaPool } from '../control/media-pool';
 import { LiveLogs } from '../control/live-logs';
 import { EditorDraftStore } from './editor-drafts';
 import { createDebugSession } from './debug-session';
+import { createServiceRestart } from '../pages/service-restart';
+import { remoteAccessTurningOff } from '../pages/settings-session';
 
 export { navigation, routePage } from './navigation';
 export type { PageId, AppRoute } from './navigation';
@@ -32,6 +34,14 @@ export function createStore(client: ControlClient) {
   const snapshots = new HostSnapshots(client, state, interfaces);
   const session = new AppSession(client, state, snapshots, report, routePage);
   const debug = createDebugSession(client, state, signal => session.reconnectAfterRestart(signal));
+  const can = (capability: string) => state.capabilities?.capabilities.includes(capability) === true;
+  const restart = createServiceRestart(client, () => state.capabilities?.instanceId, () => debug.warnings.value.restart,
+    () => can('maintenance.restart') && (!client.hasBearer ||
+      !!state.settings?.saved.values.service.allowRemoteAccess && !remoteAccessTurningOff(state)),
+    async signal => {
+      await session.reconnectAfterRestart(signal);
+      state.notice = '宿主服务已重启，界面已重新连接。';
+    });
   const directoryAccess = () => JSON.stringify([state.capabilities?.instanceId, state.capabilities?.hostVersion,
     state.capabilities?.capabilities.toSorted()]);
   const directoryScope = (name: EditorDirectory) => {
@@ -95,6 +105,7 @@ export function createStore(client: ControlClient) {
     dirty,
     editors,
     debug,
+    restart,
     report,
     change,
     command,
@@ -123,9 +134,9 @@ export function createStore(client: ControlClient) {
     },
     media: new MediaPool(client),
     logs: new LiveLogs(client),
-    can: (capability: string) => state.capabilities?.capabilities.includes(capability) === true,
+    can,
     start: (signal?: AbortSignal) => session.start(signal),
-    dispose: () => { debug.dispose(); session.dispose(); editors.dispose(); drafts.clear(); dirty.clear(); }
+    dispose: () => { restart.dispose(); debug.dispose(); session.dispose(); editors.dispose(); drafts.clear(); dirty.clear(); }
   };
 }
 

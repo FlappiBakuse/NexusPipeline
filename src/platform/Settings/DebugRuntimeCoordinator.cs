@@ -309,22 +309,23 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
     private static Source[] Inventory(string root, IEnumerable<string> roots)
     {
         var result = new List<Source>();
-        foreach (var relative in roots) Visit(relative);
-        return result.OrderBy(item => item.Path, StringComparer.Ordinal).ToArray();
-
-        void Visit(string relative)
+        foreach (var relative in roots)
         {
             var physical = PathFor(root, relative);
-            if (File.Exists(physical))
-            {
-                var file = new FileInfo(physical);
-                result.Add(new(relative, file.Length, file.LastWriteTimeUtc.Ticks));
-            }
-            else if (Directory.Exists(physical))
-            {
-                result.Add(new(relative, null, Directory.GetLastWriteTimeUtc(physical).Ticks));
-                foreach (var child in Directory.EnumerateFileSystemEntries(physical)) Visit(relative + "/" + Path.GetFileName(child));
-            }
+            var file = new FileInfo(physical);
+            if (file.Exists) Visit(relative, file);
+            else if (Directory.Exists(physical)) Visit(relative, new DirectoryInfo(physical));
+        }
+        return result.OrderBy(item => item.Path, StringComparer.Ordinal).ToArray();
+
+        void Visit(string relative, FileSystemInfo item)
+        {
+            if (!RuntimeFileNames.IsLeaf(item.Name)) throw new IOException("debug_source_path_invalid");
+            if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("filesystem_reparse_point_rejected");
+            result.Add(new(relative, item is FileInfo file ? file.Length : null, item.LastWriteTimeUtc.Ticks));
+            if (item is DirectoryInfo directory)
+                foreach (var child in directory.EnumerateFileSystemInfos()) Visit(relative + "/" + child.Name, child);
         }
     }
 

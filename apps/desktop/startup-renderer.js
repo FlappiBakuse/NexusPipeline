@@ -10,20 +10,25 @@ const labels = [
 let state, elapsed = 0, updated = performance.now(), elapsedTimer;
 function render(value) {
   const now = performance.now();
-  elapsed = Math.max(elapsed + now - updated, Number.isFinite(value.elapsedMilliseconds) ? value.elapsedMilliseconds : 0);
+  const restarting = value.kind === 'restarting';
+  elapsed = restarting ? 0 : Math.max(elapsed + now - updated, Number.isFinite(value.elapsedMilliseconds) ? value.elapsedMilliseconds : 0);
   state = value; updated = now;
   const en = value.locale === 'en-US';
   const failed = value.kind === 'failed';
   document.documentElement.lang = en ? 'en' : 'zh-CN';
-  document.querySelector('#stage').textContent = failed ? (en ? 'Startup failed' : '启动失败') :
-    `${value.stage + 1}/${value.total} · ${labels[value.stage][en ? 1 : 0]}`;
-  document.querySelector('#progress').hidden = failed;
-  if (!failed) document.querySelector('#progress').value = value.stage + 1;
+  const restartLabels = value.reason === 'debug' ? ['正在切换调试运行态', 'Switching debug mode'] :
+    ['正在重启宿主服务', 'Restarting Host service'];
+  const stageText = restarting ? restartLabels[en ? 1 : 0] :
+    failed ? (en ? 'Startup failed' : '启动失败') : `${value.stage + 1}/${value.total} · ${labels[value.stage][en ? 1 : 0]}`;
+  document.querySelector('#stage').textContent = stageText;
+  const progress = document.querySelector('#progress');
+  progress.hidden = failed;
+  if (restarting) progress.removeAttribute('value');
+  else if (!failed) { progress.max = value.total; progress.value = value.stage + 1; }
   if (!failed && value.preparation) {
     const phases = { '准备界面': 'Preparing interface', '加载插件界面': 'Loading extension interfaces', '准备页面数据': 'Preparing page data', '准备首次显示': 'Preparing first display' };
     const { stage, done, total } = value.preparation;
     document.querySelector('#stage').textContent = `${en ? phases[stage] : stage}${total ? ` · ${done}/${total}` : ''}`;
-    const progress = document.querySelector('#progress');
     if (total) { progress.max = total; progress.value = done; }
     else progress.removeAttribute('value');
   }

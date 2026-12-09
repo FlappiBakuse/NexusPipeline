@@ -42,6 +42,9 @@ registerMessages({
   '自定义令牌支持 4–256 个英文字母、数字、短横线或下划线，移开焦点即保存。留空保持当前令牌。':
     'Use 4–256 letters (A–Z, a–z), digits, hyphens, or underscores. Move focus away to save. Leave blank to keep the current token.',
   重启服务: 'Restart service',
+  立即重启服务: 'Restart service now',
+  需要重启: 'Restart required',
+  服务配置已变更: 'Service configuration changed',
   '远程访问和 MCP': 'Remote access and MCP',
   设置类别: 'Settings categories',
   '设置加载中…': 'Loading settings…',

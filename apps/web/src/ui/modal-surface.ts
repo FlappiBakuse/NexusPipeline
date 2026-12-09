@@ -4,7 +4,7 @@ export const closeIcon =
 
 export const modalStyles = `
 :host{display:contents}
-dialog{top:var(--nx-desktop-offset,0px);width:min(680px,calc(100vw - 28px));height:fit-content;max-width:none;max-height:none;padding:0;overflow:visible;
+dialog{top:var(--nx-desktop-offset,0px);width:calc(100vw - 28px);height:fit-content;max-width:680px;max-height:none;padding:0;overflow:visible;
 border:0;outline:0;color:var(--nx-color-text);background:transparent;
   box-shadow: none;}
 dialog[open]{display:block;animation:modal-fade var(--nx-motion-duration-fast,160ms) var(--nx-motion-ease,cubic-bezier(.2,.8,.2,1))}
@@ -12,7 +12,8 @@ dialog[open]{display:block;animation:modal-fade var(--nx-motion-duration-fast,16
 border:1px solid var(--nx-color-border);border-radius:var(--nx-radius-lg);background:var(--content-card,var(--nx-color-surface));
 box-shadow:var(--nx-surface-shadow,0 16px 40px #0005);animation:modal-enter var(--nx-motion-duration-normal,200ms) var(--nx-motion-ease,cubic-bezier(.2,.8,.2,1))}
 .mask{position:fixed;inset:var(--nx-desktop-offset,0px) 0 0;z-index:-1;background:var(--mask,rgba(3,8,16,.68));animation:modal-fade var(--nx-motion-duration-fast,160ms) var(--nx-motion-ease,cubic-bezier(.2,.8,.2,1))}
-dialog[data-size=wide]{width:min(960px,calc(100vw - 28px))}
+dialog[data-size=wide]{max-width:960px}
+@media(prefers-reduced-motion:no-preference){dialog[open]{transition:max-width var(--nx-motion-duration-fast,160ms) var(--nx-motion-ease,cubic-bezier(.2,.8,.2,1))}}
 dialog[data-surface=secondary]>.panel{background:var(--content-card-secondary,var(--content-card-soft))}
 dialog::backdrop{background:transparent}
 header{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;padding-block:var(--_nexus-modal-inline-padding) 16px;padding-inline:var(--_nexus-modal-inline-padding)}

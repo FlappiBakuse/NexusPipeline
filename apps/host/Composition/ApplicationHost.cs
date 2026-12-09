@@ -55,7 +55,7 @@ internal static class ApplicationHost
         InstanceLease startupLease, bool maintenanceRestart,
         UpdateWindowIntent? resumeWindow, (string Directory, ExtensionStoreChannel Channel)? installationBundle,
         bool showStartupProgress, StartupProgress? startup, HostServiceRestart serviceRestart,
-        DebugRuntimeCoordinator debugStorage, DebugSessionState debugSession, bool launchDesktop)
+        DebugRuntimeCoordinator debugStorage, DebugSessionState debugSession)
     {
         using var externalNativeBinding = nativeClientProcessId is { } nativePid ? new NativeClientBinding(nativePid) : null;
         var contracts = new ContractReader();
@@ -68,7 +68,7 @@ internal static class ApplicationHost
 #if NEXUS_FAST_BUILD
         _ = FastExtensionPayloads.ForApplication(payloadRoots.HostPayloadRoot, contracts, required: true);
 #endif
-        var progress = serviceRestart.Previous is null ? startup : null;
+        var progress = startup;
         var runtime = RuntimeReadiness.Verify(instance, contracts, instanceLease, payloadRoots,
             stage => progress?.Advance(stage));
         if (runtime is null) return 0;
@@ -102,7 +102,7 @@ internal static class ApplicationHost
         if (!simulation)
             using (StartupProfile.Begin("execution.reconcile", null))
                 new RecoveryCompletionService(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery).ReconcilePending();
-        if (!simulation && !maintenanceRestart && serviceRestart.Previous is null &&
+        if (!simulation && !maintenanceRestart && !serviceRestart.IsRestart &&
             runtime.Recovery.Current is { IsReady: true, Isolations.Count: 0, ResourceHolds.Count: 0 })
             using (StartupProfile.Begin("storage.payload_reclamation", null))
                 NexusPipeline.Platform.Storage.Sqlite.RuntimePayloadReclamation.AfterRecovery(instance, runtime.Database, instanceLease);
@@ -315,9 +315,9 @@ internal static class ApplicationHost
             automaticUpdates, services.Scheduling, services.Retention, new(payloadRoots.HostPayloadRoot, port, mcpPort, definitions.Read, extensions),
             storageAdmission);
         new RuntimeStorageControl(controlAuthority, configuration, runtime.Database, instance).Map(app);
-        new DebugControl(controlAuthority, configuration, debugSession,
+        new DebugControl(controlAuthority, configuration, debugSession, instanceLease, serviceRestart,
             new(debugStorage, debugSession, instanceLease, configuration, runtime.Database, lifecycle, resources,
-                app.Lifetime, ownedDesktop, desktop, launchDesktop, port, settingsService), running).Map(app);
+                app.Lifetime, serviceRestart, port), running).Map(app);
         var recordUseCases = new NexusPipeline.Host.Control.Records.RecordUseCases(
             new NexusPipeline.Platform.Records.RunRecordStore(runtime.Database),
             new NexusPipeline.Platform.Execution.AttemptHistoryReader(runtime.Database, instance),
@@ -425,7 +425,7 @@ internal static class ApplicationHost
                     CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             if (progress is not null) await progress.CompleteAsync();
             serviceRestart.Ready();
-            if (serviceRestart.Previous is not null && startup is not null)
+            if (serviceRestart.IsRestart && startup is not null)
                 await startup.RefreshAsync(port, savedStartup.Desktop);
             var webAddress = app.Urls.Single(value => new Uri(value).Port != mcpPort);
             var advertised = new UriBuilder(webAddress) { Host = IPAddress.Loopback.ToString() }.Uri.GetLeftPart(UriPartial.Authority);
@@ -440,7 +440,7 @@ internal static class ApplicationHost
                 ? UpdateWindowHost.ServeAsync(payloadRoots.HostPayloadRoot, updates, maintenance, settingsService,
                     windowIntent ?? new(UpdateWindowMode.Headless, false, "/"), windowStop.Token, default)
                 : Task.CompletedTask;
-            if (!simulation) automaticUpdates.Start(serviceRestart.Previous is null && !startupConfig.SettingsInvalid);
+            if (!simulation) automaticUpdates.Start(!serviceRestart.IsRestart && !startupConfig.SettingsInvalid);
             try { await app.WaitForShutdownAsync(); }
             finally { windowStop.Cancel(); await updateWindow; }
         }
@@ -490,7 +490,7 @@ internal static class ApplicationHost
             progress?.Advance(StartupStage.StartingServer);
             await app.StartAsync();
             progress?.Advance(StartupStage.StartingDesktop);
-            if (progress is not null) await progress.ConfigureAsync(port, savedStartup.Desktop);
+            if (!serviceRestart.IsRestart && progress is not null) await progress.ConfigureAsync(port, savedStartup.Desktop);
         }
     }
 }

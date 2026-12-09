@@ -19,21 +19,22 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
     if (!presented) void desktop?.preparation?.({ stage: stage.value, done, total }).catch(store.report);
   };
   const report = (error: unknown) => { failed.value = true; store.report(error); };
-  function prepare(): Promise<void> {
+  function prepare(afterRestart = false): Promise<void> {
     if (work) return work;
     const owner = new AbortController(); current = owner;
-    work = run(owner).finally(() => { if (current === owner) work = undefined; });
+    work = run(owner, afterRestart).finally(() => { if (current === owner) work = undefined; });
     return work;
   }
-  async function run(owner: AbortController): Promise<void> {
-    preparing.value = !presented; failed.value = false; coreFailed.value = false;
+  async function run(owner: AbortController, afterRestart: boolean): Promise<void> {
+    preparing.value = afterRestart || !presented; failed.value = false; coreFailed.value = false;
+    if (afterRestart) surfacesReady.value = false;
     const advance = (done: number, total: number) => {
       if (current === owner && !owner.signal.aborted) progress(done, total);
     };
     frontend.progress = advance;
     try {
       stage.value = '准备界面'; progress(0, 0);
-      await abortable(store.start(owner.signal), owner.signal);
+      if (!afterRestart) await abortable(store.start(owner.signal), owner.signal);
       performance.mark('nexus.session.prepared');
     } catch (error) {
       if (owner.signal.aborted) return;

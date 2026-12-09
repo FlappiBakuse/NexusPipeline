@@ -20,7 +20,7 @@ public sealed class InstanceLease : IDisposable
     public RuntimeInstance Instance { get; }
     internal Sqlite.NexusStateDatabase? Database { get; private set; }
     internal Guid StartupGeneration { get; private set; } = Guid.NewGuid();
-    internal IInstanceLeaseServices Services { get; }
+    internal IInstanceLeaseServices Services { get; private set; }
 
     private InstanceLease(RuntimeInstance instance, FileStream instanceLock, FileStream identity, StableDirectoryLease? identityDirectory)
     {
@@ -104,8 +104,7 @@ public sealed class InstanceLease : IDisposable
         lock (_databaseGate)
         {
             VerifyHeld(Instance);
-            if (Database is not null) return Database;
-            var state = Sqlite.NexusStateDatabase.OpenOrCreate(Instance, this);
+            var state = Database ?? Sqlite.NexusStateDatabase.OpenOrCreate(Instance, this);
             BindDatabase(state);
             return state;
         }
@@ -124,7 +123,21 @@ public sealed class InstanceLease : IDisposable
         }
     }
 
-    internal void BeginServiceGeneration() => Services.BeginGeneration(() => StartupGeneration = Guid.NewGuid());
+    internal void BeginServiceGeneration(bool switchDebugSession) => Services.BeginGeneration(() =>
+    {
+        lock (_databaseGate)
+        {
+            _databaseReads?.Dispose();
+            _databaseReads = null;
+            if (switchDebugSession)
+            {
+                Services.Close();
+                Database = null;
+                Services = StorageRuntimeServices.Current.CreateLeaseServices(this);
+            }
+            StartupGeneration = Guid.NewGuid();
+        }
+    });
 
     internal void RequirePublicationEntry() => _executionPublications.RequireNotReentrant();
     internal int ExecutionPublicationCount => _executionPublications.PendingCount;
