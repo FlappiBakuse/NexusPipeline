@@ -90,6 +90,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         _lease.VerifyHeld(_instance);
         var settings = new HostSettingsStore(_database).Read();
         var active = Activator.ReadPublishedScopes().ToDictionary(item => item.ExtensionId, item => item.ActivationId, StringComparer.Ordinal);
+        var admission = new ExtensionManifestAdmission(_contracts);
         var states = new List<ExtensionRuntimeState>();
         foreach (var id in ExtensionInstalledRows.ReadIds(_database, installedOnly: false))
         {
@@ -99,32 +100,59 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             var installed = ExtensionInstalledRows.Read(_database, id);
             if (installed is null) continue;
             var desired = settings.Values.Extensions.Any(item => item.ExtensionId == id && item.Enabled);
-            var manifest = installed.Metadata.IsInstalled ? new ExtensionManifestAdmission(_contracts).ReadCurrent(installed.ManifestBytes, id) : null;
-            var metadata = ExtensionMetadataReader.Read(manifest?.Metadata);
-            states.Add(new(id, installed.Metadata.Revision, installed.Metadata.IsInstalled, desired,
-                active.TryGetValue(id, out var activation) ? activation : null,
-                installed.Metadata.IsInstalled ? InstalledFailure(id, desired, installed) : null)
-            {
-                PackageVersion = manifest?.PackageVersion, Kind = manifest?.Kind, ArtifactName = manifest?.ArtifactName,
-                Capabilities = manifest?.Capabilities ?? [], IsUnofficial = installed.Catalog is null,
-                Metadata = metadata is null ? null : metadata with { CreatedAt = installed.CreatedAt, UpdatedAt = installed.UpdatedAt }
-            });
+            states.Add(ReadInstalledState(admission, installed, desired, active.TryGetValue(id, out var activation) ? activation : null));
         }
 #if NEXUS_FAST_BUILD
         foreach (var (id, payload) in _development)
-        {
-            var manifest = payload.Manifest;
-            var desired = payload.Enabled(_database);
-            states.Add(new(id, payload.Evidence.Metadata.Revision, true, desired,
-                active.TryGetValue(id, out var activation) ? activation : null, Failure(id, desired, null))
-            {
-                PackageVersion = manifest.PackageVersion, Kind = manifest.Kind, ArtifactName = manifest.ArtifactName,
-                Capabilities = manifest.Capabilities, IsUnofficial = true, Metadata = ExtensionMetadataReader.Read(manifest.Metadata)
-            });
-        }
+            states.Add(ReadDevelopmentState(id, payload, active.TryGetValue(id, out var activation) ? activation : null));
 #endif
         return DebugSimulationExtensions.Project(_lease.ActiveDebugProfile, states.AsReadOnly());
     }
+
+    private ExtensionRuntimeState? ReadState(string id)
+    {
+        var activation = Activator.ReadPublishedActivation(id);
+#if NEXUS_FAST_BUILD
+        if (_development.TryGetValue(id, out var payload)) return ReadDevelopmentState(id, payload, activation);
+#endif
+        var installed = ExtensionInstalledRows.Read(_database, id);
+        if (installed is null) return null;
+        var desired = new HostSettingsStore(_database).Read().Values.Extensions.Any(item => item.ExtensionId == id && item.Enabled);
+        return ReadInstalledState(new(_contracts), installed, desired, activation);
+    }
+
+    private ExtensionRuntimeState ReadInstalledState(ExtensionManifestAdmission admission, ExtensionInstallation installed,
+        bool desired, Guid? activation)
+    {
+        var row = installed.Metadata;
+        var id = row.ExtensionId;
+        var manifest = admission.ReadInstalled(installed);
+        var incompatible = row.IsInstalled && manifest is null;
+        var metadata = ExtensionMetadataReader.Read(manifest?.Metadata);
+        return new(id, row.Revision, row.IsInstalled, desired, incompatible ? null : activation,
+            incompatible ? ExtensionManifestAdmission.Incompatible : row.IsInstalled ? InstalledFailure(id, desired, installed) : null)
+        {
+            PackageVersion = row.IsInstalled ? row.Package.PackageVersion : null,
+            Kind = row.IsInstalled ? installed.Entry.Kind : null,
+            ArtifactName = row.IsInstalled ? installed.Entry.ArtifactName : null,
+            Capabilities = manifest?.Capabilities ?? [], IsUnofficial = installed.Catalog is null,
+            Metadata = metadata is null ? null : metadata with { CreatedAt = installed.CreatedAt, UpdatedAt = installed.UpdatedAt }
+        };
+    }
+
+#if NEXUS_FAST_BUILD
+    private ExtensionRuntimeState ReadDevelopmentState(string id, FastExtensionPayload payload, Guid? activation)
+    {
+        var manifest = payload.Manifest;
+        var desired = payload.Enabled(_database);
+        return new(id, payload.Evidence.Metadata.Revision, true, desired, activation, Failure(id, desired, null))
+        {
+            PackageVersion = manifest.PackageVersion, Kind = manifest.Kind, ArtifactName = manifest.ArtifactName,
+            Capabilities = manifest.Capabilities, IsUnofficial = true, IsDevelopmentManaged = true,
+            Metadata = ExtensionMetadataReader.Read(manifest.Metadata)
+        };
+    }
+#endif
 
     private string? InstalledFailure(string id, bool desired, ExtensionInstallation installed)
     {
@@ -158,6 +186,9 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         foreach (var id in ExtensionInstalledRows.ReadIds(_database, installedOnly: true))
         {
             cancellation.ThrowIfCancellationRequested();
+#if NEXUS_FAST_BUILD
+            if (_development.ContainsKey(id)) continue;
+#endif
             var target = PathGuard.Resolve(_roots.ExtensionPayloadRoot, id);
             if (Path.Exists(target))
             {
@@ -206,18 +237,18 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         var id = selection.ExtensionId;
         lock (_gate) if (_stopping) throw new IOException("extension_runtime_stopping");
         using var root = await ReservePreferenceAsync(id, cancellation).ConfigureAwait(false);
-        var current = ReadStates().SingleOrDefault(item => item.ExtensionId == id) ?? throw new IOException("extension_not_installed");
+        var current = ReadState(id) ?? throw new IOException("extension_not_installed");
         if (selection.ExpectedInstalledRevision != current.InstalledRevision ||
             selection.ExpectedSettingsRevision != new HostSettingsStore(_database).Read().Revision)
             throw new IOException("extension_runtime_revision_conflict");
         if (current.DesiredEnabled && !current.IsInstalled) throw new IOException("extension_not_installed");
-        if (current.DesiredEnabled && current.ActivationId.HasValue) return current;
+        if (current.DesiredEnabled && (current.ActivationId.HasValue ||
+            current.UnavailableReason == ExtensionManifestAdmission.Incompatible)) return current;
         using var reservation = await Activator.ReserveForApplyAsync(root, id, cancellation, false).ConfigureAwait(false);
         try
         {
             if (current.DesiredEnabled)
             {
-                var installed = ExtensionInstalledRows.Read(_database, id);
 #if NEXUS_FAST_BUILD
                 if (_development.TryGetValue(id, out var payload))
                 {
@@ -230,6 +261,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
                 else
 #endif
                 {
+                    var installed = ExtensionInstalledRows.Read(_database, id);
                     await using var activation = await PrepareAsync(installed ?? throw new IOException("extension_not_installed"), root,
                         reservation, cancellation).ConfigureAwait(false);
                     activation.Publish();
@@ -242,7 +274,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             lock (_gate) _failures[id] = "extension_preference_activation_failed";
             throw;
         }
-        return ReadStates().Single(item => item.ExtensionId == id);
+        return ReadState(id) ?? throw new IOException("extension_not_installed");
     }
 
     private async Task<ResourceOperationLease> ReservePreferenceAsync(string id, CancellationToken cancellation)
@@ -278,6 +310,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         }
         var settings = new HostSettingsStore(_database).Read().Revision;
         var states = ReadStates().Where(item => item.IsInstalled && item.DesiredEnabled && !item.ActivationId.HasValue &&
+            item.UnavailableReason != ExtensionManifestAdmission.Incompatible &&
             (!_lease.IsSimulation || DebugExtensionFixtures.MayActivate(item.ExtensionId)));
         await Parallel.ForEachAsync(states, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellation },
             async (item, token) =>

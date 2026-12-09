@@ -17,6 +17,7 @@ namespace NexusPipeline.Platform.Extensions;
 
 public sealed class ExtensionManifestAdmission
 {
+    internal const string Incompatible = "extension_manifest_incompatible";
     private readonly ContractReader _reader;
     private readonly string _hostVersion;
 
@@ -32,6 +33,14 @@ public sealed class ExtensionManifestAdmission
     {
         var manifest = Validate(_reader.Read<ExtensionManifest>(bytes));
         return RequireCurrent(manifest, expectedExtensionId, _hostVersion);
+    }
+
+    internal ExtensionManifest? ReadInstalled(ExtensionInstallation installed)
+    {
+        if (!installed.Metadata.IsInstalled) return null;
+        try { return ReadCurrent(installed.ManifestBytes, installed.Metadata.ExtensionId); }
+        catch (Exception error) when (error is JsonException or InvalidDataException or IOException)
+        { return null; }
     }
 
     internal ExtensionManifest ReadLocal(ReadOnlyMemory<byte> bytes)

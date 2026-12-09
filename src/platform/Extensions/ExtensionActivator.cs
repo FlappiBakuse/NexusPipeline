@@ -117,6 +117,17 @@ public sealed partial class ExtensionActivator
                 .Select(item => new PublishedExtensionScope(item.Key, item.Scope!.ActivationId)).ToArray());
     }
 
+    internal Guid? ReadPublishedActivation(string extensionId)
+    {
+        _lease?.VerifyHeld(_lease.Instance);
+        lock (_gate)
+        {
+            if (!_slots.TryGetValue(extensionId, out var slot)) return null;
+            var scope = slot.CandidateCommitted ? slot.CandidateScope : slot.Scope;
+            return scope is { IsPublished: true } && scope.Activation.IsAccepting ? scope.ActivationId : null;
+        }
+    }
+
     internal void RequireReplaceableNative(string extensionId)
     { lock (_gate) if (_slots.TryGetValue(extensionId, out var slot)) slot.Native.RequireNoResidency(); }
 

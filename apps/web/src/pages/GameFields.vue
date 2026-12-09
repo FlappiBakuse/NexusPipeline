@@ -23,7 +23,7 @@ const paths = computed(() => readScriptPaths(props.store, props.modelValue));
 const choosePath = usePathPicker();
 const available = useAdapterAvailability(props.store, () => props.modelValue.extensionId || null, () => true, () => {});
 const policyPending = computed(() => props.modelValue.kind === 'specialized' && !available.details.value);
-const policy = computed(() => available.details.value?.manifest.specialized?.instancePolicy);
+const policy = computed(() => available.details.value?.manifest?.specialized?.instancePolicy);
 const selfManagedPc = computed(() => policy.value?.selfManagedPcLaunch === true && target.value.kind === 'pc');
 watch([policy, () => props.modelValue.target?.kind], () => {
   const rule = policy.value;

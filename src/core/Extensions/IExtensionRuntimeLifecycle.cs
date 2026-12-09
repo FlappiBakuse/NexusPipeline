@@ -8,6 +8,7 @@ public sealed record ExtensionRuntimeState(string ExtensionId, long InstalledRev
     bool DesiredEnabled, Guid? ActivationId, string? UnavailableReason)
 {
     public bool IsUnofficial { get; init; }
+    public bool IsDevelopmentManaged { get; init; }
     public string? PackageVersion { get; init; }
     public string? Kind { get; init; }
     public string? ArtifactName { get; init; }

@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Extensions;
 
 public sealed record ExtensionDetails(string ExtensionId, long InstalledRevision, string PackageVersion,
-    JsonElement Manifest, IReadOnlyDictionary<string, string> Documents, string ArtifactSha256)
+    JsonElement? Manifest, IReadOnlyDictionary<string, string> Documents, string ArtifactSha256)
 {
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> DiagnosticLocales { get; init; } =
         new Dictionary<string, IReadOnlyDictionary<string, string>>();
@@ -22,7 +22,9 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
     {
         lease.VerifyHeld(instance);
         NexusPipeline.Core.Extensions.ExtensionIdentifiers.Require(extensionId);
-        var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
+        var installations = new ExtensionInstallations(database, contracts, roots);
+        if (ReadIncompatible(installations, extensionId) is not null) return null;
+        var installed = installations.ReadRuntime(extensionId);
         if (installed?.Metadata.IsInstalled != true) return null;
         var manifest = ReadListing(installed);
         if (manifest.Icon is not { } name) return null;
@@ -55,7 +57,9 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         lease.VerifyHeld(instance);
         if (extensionId.Length is < 1 or > 96 || extensionId.Any(c => c is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '-')))
             throw new ArgumentException("extension_id_invalid");
-        var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
+        var installations = new ExtensionInstallations(database, contracts, roots);
+        if (ReadIncompatible(installations, extensionId) is { } incompatible) return incompatible;
+        var installed = installations.ReadRuntime(extensionId);
         if (installed is null || !installed.Metadata.IsInstalled) return null;
         var manifestBytes = ReadFile("manifest.json", 256 * 1024) ?? throw new IOException("extension_manifest_missing");
         if (Convert.ToHexStringLower(SHA256.HashData(manifestBytes)) != installed.Metadata.Package.ManifestSha256)
@@ -91,5 +95,17 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
                 throw new IOException("extension_document_changed");
             return bytes;
         }
+    }
+
+    private ExtensionDetails? ReadIncompatible(ExtensionInstallations installations, string id)
+    {
+#if NEXUS_FAST_BUILD
+        if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).ContainsKey(id)) return null;
+#endif
+        var saved = installations.ReadCurrent(id);
+        if (saved is not { Metadata.IsInstalled: true } || new ExtensionManifestAdmission(contracts).ReadInstalled(saved) is not null)
+            return null;
+        var row = saved.Metadata;
+        return new(id, row.Revision, row.Package.PackageVersion, null, new Dictionary<string, string>(), row.Package.ArchiveSha256);
     }
 }

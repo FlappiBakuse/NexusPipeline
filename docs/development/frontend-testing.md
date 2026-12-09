@@ -62,6 +62,10 @@ node node_modules/vitest/vitest.mjs run --config tests/frontend/script-project-e
 node node_modules/vitest/vitest.mjs run --config tests/frontend/host-control-browser.vitest.config.mts
 ```
 
+### 不兼容插件的冷启动与卸载
+
+使用 `tooling/nexus.py test --group storage --method NexusPipeline.StorageTests.OfflineRemovalTests.ShowsAndRemovesTheIncompatiblePluginInEdge`，并提供 `--build-root` 与 `--output`。设置 `NEXUS_TEST_BROWSER_EXE`、`NEXUS_BROWSER_NODE`、`NEXUS_BROWSER_MODULES`、`NEXUS_PLUGIN_ISOLATION_BROWSER_SCRIPT` 和 `NEXUS_PLUGIN_ISOLATION_SCREENSHOTS` 的绝对路径。脚本入口为 `tests/integration/browser/plugin-isolation.mjs`，模块目录来自锁定的 `tests/browser-tools` 依赖。测试在独立 Test Host 内启动两个安装项，从详情卸载不兼容项，在截图目录记录 1280×800 截图和 `receipt.json`。
+
 ### 运行中心与实时日志
 
 运行中心与实时日志场景基于真实的 `RunningExecution`、`LiveLogPanel` 及页面组件验证以下行为：

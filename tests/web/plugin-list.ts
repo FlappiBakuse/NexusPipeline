@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { pluginIndex, matchesPlugin, comparePlugins } from '../../apps/web/src/pages/plugin-catalog';
+import { pluginBadges, pluginIndex, matchesPlugin, comparePlugins } from '../../apps/web/src/pages/plugin-catalog';
+import type { ExtensionState, LocalExtensionCandidate } from '../../apps/web/src/control/extensions';
 import { metadataText, taskTitle, type ExtensionMetadata } from '../../apps/web/src/control/extension-metadata';
 import { createLocalPlugins } from '../../apps/web/src/pages/local-plugins';
 import { ControlFailure } from '../../apps/web/src/control/client';
@@ -47,9 +48,29 @@ export async function run(): Promise<string[]> {
   assert.deepEqual(names.map(item => item.name), Array.from({ length: 128 }, (_, index) => '脚本 ' + (index + 1)));
   assert.equal(collators, 0, `sorting 128 localized names constructs ${collators} collators`);
   cases.push('name ordering reuses one pinyin collator while preserving numeric order for 128 localized names');
-  const candidate = { candidateId: 'a'.repeat(64), discoveryId: 'a'.repeat(64), extensionId: 'local-fixture-plugin', name: 'Local plugin',
+  const candidate: LocalExtensionCandidate = { candidateId: 'a'.repeat(64), discoveryId: 'a'.repeat(64), extensionId: 'local-fixture-plugin', name: 'Local plugin',
     summary: 'Local test package', kind: 'managed-code', packageVersion: '1.0.0', minHostVersion: '1.0.0',
     relativePath: 'fixture.zip', capabilities: [], state: 'pendingApproval', reason: null };
+  const installed: ExtensionState = { extensionId: row.extensionId, installedRevision: 1, isInstalled: true,
+    desiredEnabled: true, activationId: 'activation', unavailableReason: null, capabilities: [] };
+  const entry = { ...row, version: '1.0.0', update: false };
+  const badges = (value: Parameters<typeof pluginBadges>[0], pending = false, compatible = true) =>
+    pluginBadges(value, pending, compatible).map(badge => [badge.label, badge.tone]);
+  assert.deepEqual(badges({ ...entry, kind: '', installed: { ...installed, unavailableReason: 'extension_files_changed' } },
+    true, false), [['类型未知', 'neutral'], ['已损坏', 'danger']]);
+  assert.deepEqual(badges({ ...entry, local: candidate }),
+    [['通用插件', 'neutral'], ['待启用', 'warning'], ['非官方', 'warning']]);
+  assert.deepEqual(badges({ ...entry, local: { ...candidate, state: 'pendingUpdate' } }),
+    [['通用插件', 'neutral'], ['有更新', 'info']]);
+  assert.deepEqual(badges({ ...entry, local: { ...candidate, state: 'awaitingVerification', reason: 'extension_registry_not_installed' } }),
+    [['通用插件', 'neutral'], ['等待官方校验', 'warning']]);
+  assert.deepEqual(badges({ ...entry, update: true, installed }),
+    [['通用插件', 'neutral'], ['有更新', 'info']]);
+  assert.deepEqual(badges({ ...entry, installed: { ...installed, activationId: null, unavailableReason: 'debug_simulation_readonly' } }),
+    [['通用插件', 'neutral'], ['启用中', 'success']]);
+  assert.deepEqual(badges({ ...entry, installed: { ...installed, activationId: null, desiredEnabled: false } }),
+    [['通用插件', 'neutral'], ['已停用', 'neutral']]);
+  cases.push('plugin badges keep type, highest-priority state, and optional unofficial status in order');
   const snapshot = { items: [candidate], scanning: false, directoryRevision: 0,
     notice: { batchId: 'startup', removed: ['Removed plugin'], waiting: [], installed: [] } };
   let response = snapshot, remote = false, scans = 0;

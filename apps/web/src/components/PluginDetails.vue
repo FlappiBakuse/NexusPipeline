@@ -6,26 +6,27 @@ import type { ExtensionMetadata } from '../control/extension-metadata';
 type PluginDetailsInput = { name: string; summary: string; kind: string; version: string; metadata?: ExtensionMetadata; candidate?: CatalogEntry; installed?: ExtensionState; local?: LocalExtensionCandidate };
 import { releaseDocument, type ExtensionDetails } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
+import { type PluginBadge } from '../pages/plugin-catalog';
 const MarkdownDocument = defineAsyncComponent(() => import('./MarkdownDocument.vue'));
 const props = defineProps<{
   row: PluginDetailsInput;
   details?: ExtensionDetails;
   loading: boolean;
   error: string;
-  status: string;
-  tone: string;
-  kindLabel: string;
-  unofficial: boolean;
+  badges: readonly PluginBadge[];
   actionError: string;
 }>();
 const readme = computed(() => releaseDocument(props.details, 'README', locale.value));
 const changelog = computed(() => releaseDocument(props.details, 'CHANGELOG', locale.value));
 const metadata = computed(() => props.row.metadata);
 const text = computed(() => metadata.value && metadataText(metadata.value, locale.value));
+const reason = computed(() => {
+  const value = props.row.local?.reason ?? props.row.installed?.unavailableReason;
+  return value && value !== 'debug_simulation_readonly' ? value : '';
+});
 const facts = computed(() => props.row.local ? [
-  ['来源', t(props.unofficial ? '本地投放 · 非官方' : '本地投放')],
   ['版本', props.row.version ? 'v' + props.row.version : ''],
-  ...(props.row.kind ? [['插件类型', props.kindLabel]] : []),
+  ...(props.row.kind ? [['插件类型', t(props.badges[0]!.label)]] : []),
   ['最低宿主版本', props.row.local.minHostVersion ? 'v' + props.row.local.minHostVersion : ''],
   ['文件位置', props.row.local.relativePath],
   ...(props.row.kind === 'data-specialized' ? [
@@ -43,10 +44,10 @@ const facts = computed(() => props.row.local ? [
   ['创建时间', metadata.value?.createdAt ? new Date(metadata.value.createdAt).toLocaleString(locale.value) : ''],
   ['更新时间', metadata.value?.updatedAt ? new Date(metadata.value.updatedAt).toLocaleString(locale.value) : ''],
   ['适用项目', text.value?.gameName || t('通用')],
-  ['插件类型', props.kindLabel],
+  ['插件类型', t(props.badges[0]!.label)],
   [
     '最低宿主版本',
-    props.details?.manifest.minHostVersion
+    props.details?.manifest?.minHostVersion
       ? 'v' + props.details.manifest.minHostVersion
       : props.row.candidate?.minHostVersion
         ? 'v' + props.row.candidate.minHostVersion
@@ -54,7 +55,6 @@ const facts = computed(() => props.row.local ? [
   ],
   ['作者', metadata.value?.author || ''],
   ['标签', metadata.value?.tags.join(' · ') || ''],
-  ...(props.unofficial ? [['来源', t('本地投放 · 非官方')]] : [])
 ]);
 </script>
 <template>
@@ -65,11 +65,6 @@ const facts = computed(() => props.row.local ? [
     :aria-busy="loading"
   >
     <header>
-      <div class="badges">
-        <nexus-badge v-if="kindLabel" :tone="row.kind === 'data-specialized' ? 'info' : 'neutral'" :label="kindLabel" />
-        <nexus-badge :tone="tone" :label="status" />
-        <nexus-badge v-if="unofficial" tone="warning" :label="t('非官方')" />
-      </div>
       <div class="detail-actions"><slot name="actions" /></div>
       <h3 tabindex="-1">{{ row.name }}</h3>
     </header>
@@ -81,7 +76,7 @@ const facts = computed(() => props.row.local ? [
       </div>
     </dl>
     <p v-if="actionError" class="detail-error" role="alert">{{ t(actionError) }}</p>
-    <p v-else-if="row.local?.reason" class="detail-reason">{{ t(row.local.reason) }}</p>
+    <p v-else-if="reason" class="detail-reason">{{ t(reason) }}</p>
     <template v-if="!row.local">
       <nexus-spinner v-if="loading && !details" :label="t('正在验证发行文档…')" />
       <nexus-toast v-if="error" tone="danger" :message.prop="t(error)" />
@@ -116,23 +111,15 @@ header {
   align-items: start;
   gap: 10px 12px;
 }
-.badges {
-  grid-row: 1;
-  grid-column: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .detail-actions {
   grid-column: 2;
-  grid-row: 1 / span 2;
+  grid-row: 1;
   display: flex;
   gap: 8px;
 }
 h3 {
   grid-column: 1;
-  grid-row: 2;
+  grid-row: 1;
   margin: 0;
   font-size: clamp(20px, 2.3vw, 28px);
   line-height: 1.35;
@@ -195,12 +182,6 @@ dd {
 @media (max-width: 719px) {
   header {
     gap: 6px 12px;
-  }
-  h3 {
-    grid-row: 1;
-  }
-  .badges {
-    grid-row: 2;
   }
   .plugin-facts {
     grid-template-columns: minmax(0, 1fr);

@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onMounted, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { confirmAction } from './plugin-operations';
 import { locale, t } from '../app/locale';
-import { usePluginBrowser, compatiblePlugin, pluginRowId, type PluginRow } from './plugin-catalog';
+import { usePluginBrowser, canUninstall, compatiblePlugin, pluginBadges, pluginRowId, type PluginRow } from './plugin-catalog';
 import { localPluginsKey } from './local-plugins';
 import { observationLabel, usePendingObservation } from './pending-observation';
 import { PluginOperations } from './plugin-operations';
@@ -59,46 +59,11 @@ const { history, historyNext, historyBusy, loadHistory } = usePluginHistory(
 onMounted(() => {
   descriptionTarget.value = document.getElementById('page-description-override');
 });
-const kindLabel = (row: PluginRow): string => row.kind ? t(row.kind === 'data-specialized' ? '专项插件' : '通用插件') : '';
 const compatible = (row: PluginRow) =>
   compatiblePlugin(row, props.store.state.capabilities?.hostVersion || '0.0.0');
-const unofficial = (row: PluginRow) => !!row.installed?.isUnofficial || row.local?.state === 'pendingApproval';
-function status(row: PluginRow): string {
-  if (session.pending?.extensionId === row.extensionId) return t('待应用');
-  if (row.local) {
-    if (row.local.state === 'pendingApproval') return t('待启用');
-    if (row.local.state === 'pendingUpdate') return t('待确认更新');
-    if (row.local.state === 'awaitingVerification') return t('等待官方校验');
-    if (row.local.reason === 'extension_host_version_unsupported') return t('需要更新宿主');
-    return t(row.local.reason === 'extension_local_source_unverified' ? '来源待核验' : '不可用');
-  }
-  if (view.value === 'installed') {
-    if (row.installed?.unavailableReason === 'extension_files_changed') return t('插件文件损坏');
-    if (row.installed?.unavailableReason === 'extension_directory_unavailable') return t('插件目录不可用');
-    if (row.installed?.unavailableReason === 'extension_files_removed') return t('等待移除');
-  }
-  if (view.value === 'store')
-    return t(!compatible(row) ? '需要更新宿主' : row.update ? '可更新' : row.installed ? '已安装' : '未安装');
-  const debug = props.store.state.debug;
-  if (debug?.debugEnabled && (debug.activeProfile === 'light' || debug.activeProfile === 'heavy') &&
-    row.installed?.desiredEnabled && row.installed.unavailableReason === 'debug_simulation_readonly')
-    return t('运行中');
-  return t(
-    row.installed?.activationId
-      ? '运行中'
-      : row.installed?.unavailableReason || row.installed?.desiredEnabled
-        ? '待应用'
-        : '已禁用'
-  );
-}
-const tone = (row: PluginRow): string =>
-  status(row) === t('运行中') || status(row) === t('已安装')
-    ? 'success'
-    : status(row) === t('已禁用') || status(row) === t('未安装')
-      ? 'neutral'
-      : 'warning';
+const badges = (row: PluginRow) => pluginBadges(row, session.pending?.extensionId === row.extensionId, compatible(row));
 async function apply(row: PluginRow, action: 'install' | 'upgrade' | 'remove'): Promise<void> {
-  if (locked.value || !canManage.value || (action !== 'remove' && (!row.candidate || !compatible(row))))
+  if (locked.value || !canManage.value || (action === 'remove' ? !canUninstall(row) : !row.candidate || !compatible(row)))
     return;
   if (action === 'remove' && !(await confirmAction(t('卸载此插件？运行中的资源将由宿主协调。'), undefined, {}))) return;
   await owner.apply(
@@ -301,14 +266,7 @@ async function backToList(): Promise<void> {
             <strong>{{ row.name }}</strong>
             <span class="row-summary">{{ row.summary || row.extensionId }}</span>
             <span class="badges">
-              <nexus-badge
-                v-if="row.kind"
-                :tone="row.kind === 'data-specialized' ? 'info' : 'neutral'"
-                :label="kindLabel(row)"
-              />
-              <nexus-badge :tone="tone(row)" :label="status(row)" />
-              <nexus-badge v-if="row.version" tone="neutral" :label="'v' + row.version" />
-              <nexus-badge v-if="unofficial(row)" tone="warning" :label="t('非官方')" />
+              <nexus-badge v-for="badge in badges(row)" :key="badge.label" :tone="badge.tone" :label="t(badge.label)" />
             </span>
           </button>
         </div>
@@ -323,10 +281,7 @@ async function backToList(): Promise<void> {
         :details="details"
         :loading="detailLoading"
         :error="detailError"
-        :status="status(selected)"
-        :tone="tone(selected)"
-        :kind-label="kindLabel(selected)"
-        :unofficial="unofficial(selected)"
+        :badges="badges(selected)"
         :action-error="session.errorExtensionId === selected.extensionId ? session.error : ''"
       >
         <template #actions>
@@ -338,7 +293,7 @@ async function backToList(): Promise<void> {
           </template>
           <template v-else-if="view === 'installed'">
             <button
-              v-if="selected.installed?.isUnofficial || selected.installed?.unavailableReason === 'extension_files_changed'"
+              v-if="canUninstall(selected)"
               :disabled="locked || !canManage"
               :aria-busy="activeButton('remove')" @click="apply(selected, 'remove')"
             >
@@ -353,7 +308,7 @@ async function backToList(): Promise<void> {
           </template>
           <template v-else>
             <button
-              v-if="selected.installed"
+              v-if="canUninstall(selected)"
               :disabled="locked || !canManage"
               :aria-busy="activeButton('remove')" @click="apply(selected, 'remove')"
             >

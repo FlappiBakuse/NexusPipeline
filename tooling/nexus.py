@@ -132,6 +132,8 @@ def main():
 
 
 DESKTOP_MAINTENANCE_METHOD = "NexusPipeline.StorageTests.MaintenanceBinaryTests.RestartsOwnedDesktop"
+PLUGIN_ISOLATION_BROWSER_METHOD = "NexusPipeline.StorageTests.OfflineRemovalTests.ShowsAndRemovesTheIncompatiblePluginInEdge"
+EXTERNAL_STORAGE_METHODS = (DESKTOP_MAINTENANCE_METHOD, PLUGIN_ISOLATION_BROWSER_METHOD)
 
 
 def prepare_output(root, build_root, output):
@@ -232,7 +234,7 @@ def run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, me
     report = run_root / (group + ".trx")
     command = native_test_launcher(sdk, group, method) + binaries + [f"/Logger:trx;LogFileName={group}.trx",
                f"/ResultsDirectory:{run_root}"]
-    selection = suite_filter(source_root, group, method, DESKTOP_MAINTENANCE_METHOD)
+    selection = suite_filter(source_root, group, method)
     if selection is not None:
         command.append("/TestCaseFilter:" + selection)
     env = os.environ.copy()
@@ -283,9 +285,10 @@ def run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, me
                    for item in xml.findall("t:TestDefinitions/t:UnitTest", ns)}
     actual = Counter(definitions[item.attrib["testId"]] for item in results)
     requested = [method] if isinstance(method, str) else list(method or [])
-    excluded = [DESKTOP_MAINTENANCE_METHOD] if group == "storage" and method is None else []
+    excluded = list(EXTERNAL_STORAGE_METHODS) if group == "storage" and method is None else []
     classes = suite_classes(source_root, group)
     valid = bool(actual) and all(item.attrib["outcome"] == "Passed" for item in results)
+    valid = valid and not actual.keys() & set(excluded)
     valid = valid and (set(actual) == set(requested) if requested else
         all(any(identity.startswith(owner + '.') for owner in classes) for identity in actual))
     valid = valid and process.returncode == 0 and len({item.attrib["testId"] for item in results}) == len(results)
@@ -412,6 +415,7 @@ PYTHON_GROUPS = {'tooling', 'host-boundary'}
 DATA_CLASSES = {'DateFilterTests', 'RecordSummaryTests'}
 DATA_ASSEMBLY = 'NexusPipeline.StorageDataTests'
 METHOD_FIXTURES = {
+    PLUGIN_ISOLATION_BROWSER_METHOD: ('NexusPipeline.Host',),
     'NexusPipeline.StorageTests.ActivationFailureTests.RestoresFailedUpgrade': ('ManagedExtension',),
     'NexusPipeline.StorageTests.OfflineRemovalTests.RemovesWithoutNetwork': (),
     'NexusPipeline.StorageTests.UpgradeRemoveTests.RejectsStableReplacement': (),
@@ -459,7 +463,7 @@ def suite_classes(source_root, group):
     return sorted(classes)
 
 
-def suite_filter(root, group, method, desktop_method):
+def suite_filter(root, group, method):
     if method is not None:
         methods = [method] if isinstance(method, str) else method
         return "|".join("FullyQualifiedName=" + identity for identity in methods)
@@ -468,7 +472,7 @@ def suite_filter(root, group, method, desktop_method):
     if group == "storage":
         excluded = suite_classes(root, "storage-config-cross-volume")
         exclusion = "&".join(["FullyQualifiedName!~" + owner + "." for owner in excluded] +
-                              ["FullyQualifiedName!=" + desktop_method])
+                              ["FullyQualifiedName!=" + identity for identity in EXTERNAL_STORAGE_METHODS])
         selection = "(" + selection + ")&" + exclusion
     return selection
 

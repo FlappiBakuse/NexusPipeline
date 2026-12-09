@@ -405,7 +405,7 @@ internal static class ExtensionInstalledRows
 
     private static long Count(SqliteConnection connection, SqliteTransaction transaction)
     {
-        using var command = DatabaseConnections.Command(connection, transaction, "SELECT count(*) FROM main.extensions;");
+        using var command = DatabaseConnections.Command(connection, transaction, "SELECT count(*) FROM main.extensions WHERE is_installed=1;");
         return (long)command.ExecuteScalar()!;
     }
 
@@ -413,9 +413,10 @@ internal static class ExtensionInstalledRows
         ExtensionInstallation installed, long expectedRevision)
     {
         var row = installed.Metadata;
-        if ((ReadCurrentMetadata(connection, transaction, row.ExtensionId)?.Revision ?? 0) != expectedRevision)
+        var current = ReadCurrentMetadata(connection, transaction, row.ExtensionId);
+        if ((current?.Revision ?? 0) != expectedRevision)
             throw new ExtensionApplyException("extension_installed_revision_conflict");
-        if (expectedRevision == 0 && Count(connection, transaction) >= 256)
+        if (row.IsInstalled && current?.IsInstalled != true && Count(connection, transaction) >= 256)
             throw new ExtensionApplyException("extension_runtime_installation_capacity");
         var data = new PackageData(installed.Entry, installed.Catalog, installed.KeyId, installed.KeyFingerprint,
             installed.Files, installed.RootIdentity, installed.ManifestBytes, installed.CreatedAt, installed.UpdatedAt);

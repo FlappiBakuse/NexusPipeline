@@ -19,12 +19,10 @@ internal static class DebugSimulationExtensions
     internal static string[] ReadAvailable(RuntimeInstance instance, NexusStateDatabase database, DebugProfile profile)
     {
         var contracts = new ContractReader();
-        var roots = new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(),
-            Path.Combine(instance.RuntimeRoot, "extensions"));
-        var evidence = new ExtensionInstallations(database, contracts, roots);
+        var admission = new ExtensionManifestAdmission(contracts);
         var specialized = new List<string>();
 #if NEXUS_FAST_BUILD
-        var development = FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts);
+        var development = FastExtensionPayloads.ForApplication(PhysicalPathPolicy.RuntimeApplicationDirectory(), contracts);
         foreach (var (id, payload) in development)
             if (IsSpecialized(payload.Manifest.Kind, payload.Manifest.Capabilities)) specialized.Add(id);
 #endif
@@ -33,9 +31,9 @@ internal static class DebugSimulationExtensions
 #if NEXUS_FAST_BUILD
             if (development.ContainsKey(id)) continue;
 #endif
-            var saved = evidence.ReadCurrent(id) ?? throw new IOException("extension_runtime_installation_missing");
-            var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(saved.ManifestBytes, id);
-            if (IsSpecialized(manifest.Kind, manifest.Capabilities)) specialized.Add(id);
+            var saved = ExtensionInstalledRows.Read(database, id);
+            if (saved is not null && admission.ReadInstalled(saved) is { } manifest &&
+                IsSpecialized(manifest.Kind, manifest.Capabilities)) specialized.Add(id);
         }
         var ordered = OrderSpecialized(specialized);
         var samples = SelectSamples(profile, ordered);
@@ -45,7 +43,7 @@ internal static class DebugSimulationExtensions
     internal static IReadOnlyList<ExtensionRuntimeState> Project(DebugProfile? profile, IReadOnlyList<ExtensionRuntimeState> states)
     {
         if (!ProjectsStates(profile)) return states;
-        var installed = states.Where(item => item.IsInstalled).ToArray();
+        var installed = states.Where(item => item.IsInstalled && item.UnavailableReason != ExtensionManifestAdmission.Incompatible).ToArray();
         var specialized = OrderSpecialized(installed.Where(item => IsSpecialized(item.Kind, item.Capabilities))
             .Select(item => item.ExtensionId));
         var ids = specialized.ToHashSet(StringComparer.Ordinal);
@@ -57,7 +55,7 @@ internal static class DebugSimulationExtensions
             .TakeLast(unofficialCount).ToHashSet(StringComparer.Ordinal);
         return Array.AsReadOnly(states.Select(item =>
         {
-            if (!item.IsInstalled) return item;
+            if (!item.IsInstalled || item.UnavailableReason == ExtensionManifestAdmission.Incompatible) return item;
             var id = item.ExtensionId;
             if (samples.TryGetValue(id, out var sample))
                 return item with { DesiredEnabled = sample.Enabled, UnavailableReason = sample.Reason, IsUnofficial = unofficial.Contains(id) };

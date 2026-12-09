@@ -22,6 +22,46 @@ export interface PluginRow {
 }
 
 export const pluginRowId = (row: PluginRow): string => row.local ? 'local/' + row.local.candidateId : row.extensionId;
+export const canUninstall = (row: PluginRow): boolean => !!row.installed && !row.installed.isDevelopmentManaged;
+export const incompatibleManifest = 'extension_manifest_incompatible';
+
+export interface PluginBadge {
+  label: string;
+  tone: 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+}
+
+function pluginStatus(row: PluginRow, pending: boolean, compatible: boolean): PluginBadge {
+  const reason = row.local?.reason ?? row.installed?.unavailableReason;
+  if (reason === 'extension_files_changed' || reason === 'extension_directory_unavailable')
+    return { label: '已损坏', tone: 'danger' };
+  if (reason === incompatibleManifest) return { label: '不兼容', tone: 'danger' };
+  if (reason === 'extension_host_version_unsupported' || !compatible)
+    return { label: '需更新宿主', tone: 'warning' };
+  if (reason === 'extension_local_source_unverified') return { label: '来源待核验', tone: 'warning' };
+  if (row.local?.state === 'unavailable' ||
+      (!row.local && reason && reason !== 'debug_simulation_readonly' && reason !== 'extension_files_removed'))
+    return { label: '不可用', tone: 'warning' };
+  if (pending) return { label: '待应用', tone: 'warning' };
+  if (reason === 'extension_files_removed') return { label: '等待移除', tone: 'warning' };
+  if (row.local?.state === 'pendingApproval') return { label: '待启用', tone: 'warning' };
+  if (row.local?.state === 'awaitingVerification') return { label: '等待官方校验', tone: 'warning' };
+  if (row.update || row.local?.state === 'pendingUpdate') return { label: '有更新', tone: 'info' };
+  if (row.installed?.activationId || (reason === 'debug_simulation_readonly' && row.installed?.desiredEnabled))
+    return { label: '启用中', tone: 'success' };
+  if (row.installed?.desiredEnabled) return { label: '待应用', tone: 'warning' };
+  return { label: row.installed ? '已停用' : '未安装', tone: 'neutral' };
+}
+
+export function pluginBadges(row: PluginRow, pending: boolean, compatible: boolean): PluginBadge[] {
+  const badges: PluginBadge[] = [
+    row.kind === 'data-specialized' ? { label: '专项插件', tone: 'info' } :
+      { label: row.kind === 'managed-code' ? '通用插件' : '类型未知', tone: 'neutral' },
+    pluginStatus(row, pending, compatible)
+  ];
+  if (row.installed?.isUnofficial || row.local?.state === 'pendingApproval')
+    badges.push({ label: '非官方', tone: 'warning' });
+  return badges;
+}
 
 export function usePluginBrowser(store: AppStore, visible: () => boolean, local: Ref<LocalExtensionCandidate[]>, revision: () => number) {
   const installed = ref<ExtensionState[]>([]),
@@ -65,16 +105,16 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
       const text = metadata && metadataText(metadata, locale.value);
       return {
         extensionId,
-        name: text?.displayName || details?.manifest.displayName || state?.artifactName || candidate?.artifactName || extensionId,
+        name: text?.displayName || details?.manifest?.displayName || state?.artifactName || candidate?.artifactName || extensionId,
         summary: text?.summary || releaseSummary(details, locale.value),
-        kind: state?.kind || details?.manifest.kind || candidate?.kind || '',
+        kind: state?.kind || details?.manifest?.kind || candidate?.kind || '',
         version: view.value === 'installed' ? state?.packageVersion || details?.packageVersion || '' : candidate?.packageVersion || '',
         metadata, artifactName: state?.artifactName || candidate?.artifactName,
         installed: state,
         installation,
         candidate,
         details,
-        update: !!state && upgradeAvailable(installedDetails, candidate, channel.value)
+        update: !!state && !state.isDevelopmentManaged && upgradeAvailable(installedDetails, candidate, channel.value)
       };
     });
     if (view.value === 'store') return known;

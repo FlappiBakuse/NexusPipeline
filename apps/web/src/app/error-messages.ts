@@ -18,6 +18,7 @@ const messages: Readonly<Record<string, readonly [string, string]>> = {
   initial_extensions_pending: ["正在安装随附插件。你可以浏览页面，安装完成后可保存设置和运行任务。", "Installing bundled plugins. You can browse pages now and save settings or run tasks when installation is complete."],
   extension_files_removed: ["插件文件已移除，正在等待资源释放后更新安装状态。", "Plugin files were removed. Waiting for resources before updating installation state."],
   extension_files_changed: ["插件文件缺失或已被修改，请卸载后重新安装。", "Plugin files are missing or changed. Uninstall and reinstall the plugin."],
+  extension_manifest_incompatible: ["此插件的清单与当前宿主不兼容。卸载后可安装兼容版本。", "This plugin's manifest is incompatible with the current Host. Uninstall it to install a compatible version."],
   extension_directory_unavailable: ["插件目录不可访问或归属已变化，请检查目录后重试。", "The plugin directory is unavailable or its ownership changed. Check the directory and retry."],
   extension_host_version_unsupported: ["当前宿主版本不支持此插件。", "This plugin requires a compatible Host version."],
   extension_local_official_verification_required: ["请提供对应的官方 ZIP，或恢复网络后校验插件。", "Provide the matching official ZIP or reconnect to verify this plugin."],

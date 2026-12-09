@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Security.Cryptography;
 using NexusPipeline.Extensibility.Compilation;
+using NexusPipeline.Extensibility;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
@@ -24,6 +25,33 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class FastHostLoaderTests
 {
+    [Fact]
+    public async Task IgnoresMissingPersistentPayloadWhenAFastPayloadOwnsTheId()
+    {
+        using var fixture = new InstallRuntimeFixture();
+        await fixture.InstallAsync();
+        await fixture.Runtime.DisposeAsync();
+        var owner = fixture.Package.Catalog;
+        var installed = fixture.ReadInstalled()!;
+        var id = installed.Metadata.ExtensionId;
+        var directory = Path.Combine(fixture.Roots.HostPayloadRoot, "resources", "fast-plugins");
+        Directory.CreateDirectory(directory);
+        Directory.Move(fixture.Package.Deployed, Path.Combine(directory, id));
+        var members = installed.Files.Entries.Where(entry => entry.Kind == FileObjectKind.File)
+            .Select(entry => new { path = entry.RelativePath, sizeBytes = entry.SizeBytes, sha256 = entry.Sha256 });
+        File.WriteAllBytes(Path.Combine(directory, "index.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = "nexus.fast.plugins", version = 1, sdkVersion = SdkIdentity.Version,
+            contractFingerprint = SdkIdentity.ContractFingerprint, extensions = new[] { new { extensionId = id, members } }
+        }));
+        Directory.Delete(fixture.Target, recursive: true);
+        await using var runtime = new ExtensionRuntimeLifecycle(owner.Instance, owner.Database, owner.Lease,
+            owner.Contracts, fixture.Roots, owner.Resources, owner.Index, new(), null);
+        await runtime.ReconcileFilesAsync(default);
+        Assert.True(fixture.ReadInstalled()!.Metadata.IsInstalled);
+        Assert.True(Assert.Single(runtime.ReadStates()).IsDevelopmentManaged);
+    }
+
     [Fact]
     public void SampleIndexAdmitsAllManifestEntrypoints()
     {

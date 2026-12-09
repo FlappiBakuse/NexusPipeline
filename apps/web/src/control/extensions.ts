@@ -12,6 +12,7 @@ export interface ExtensionState {
   kind?: ExtensionManifest['kind'];
   artifactName?: string;
   isUnofficial?: boolean;
+  isDevelopmentManaged?: boolean;
   capabilities: string[];
   metadata?: ExtensionMetadata;
 }
@@ -42,7 +43,7 @@ export interface ExtensionCatalog {
 export interface ExtensionDetails {
   extensionId: string;
   packageVersion: string;
-  manifest: ExtensionManifest;
+  manifest: ExtensionManifest | null;
   documents: Record<string, string>;
   installedRevision?: number;
   artifactSha256?: string;
@@ -85,9 +86,9 @@ export const extensionCatalog = (value: unknown): ExtensionCatalog | null => val
 
 export function extensionDetails(value: unknown, id: string): ExtensionDetails {
   const details = value as ExtensionDetails;
-  if (details.extensionId !== id || details.manifest.extensionId !== id)
+  if (details.extensionId !== id || (details.manifest === null ? details.installedRevision == null : details.manifest.extensionId !== id))
     throw new TypeError('extension_details_unbound');
-  return { ...details, metadata: details.manifest.metadata as ExtensionMetadata | undefined,
+  return { ...details, metadata: details.manifest?.metadata as ExtensionMetadata | undefined,
     diagnosticLocales: details.diagnosticLocales ?? {} };
 }
 
