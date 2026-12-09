@@ -1,0 +1,40 @@
+{
+  "maxSqliteTables": 56,
+  "sqliteSchemaPath": "src/platform/Storage/Sqlite/NexusStateSchema.sql",
+  "sqliteCheckPaths": [
+    "src/platform/Storage/Sqlite/NexusStateDatabase.cs",
+    "src/platform/Storage/Sqlite/DatabaseInspection.cs"
+  ],
+  "osHandlePaths": [
+    "apps/maintenance/UpdateHostImage.cs",
+    "sdk/dotnet/Execution/ExecutionWorkDirectory.cs",
+    "src/platform/Storage/Files/PhysicalIdentity.cs"
+  ],
+  "banPhysicalIdentity": false,
+  "maxLintAllows": 31,
+  "maxLintAllowsByRule": {
+    "LLM_NO_SILENT_CATCH": 8,
+    "PERF_SHA256_HOT_PATH_GUARD": 8,
+    "PERF_NO_BUSY_POLLING": 7,
+    "PERF_NO_WRITETHROUGH_OR_FSYNC": 4,
+    "PERF_NO_FRONTEND_POLLING": 2,
+    "PERF_NO_NAMED_MUTEX": 1,
+    "PERF_NO_SQLITE_UNSAFE_PRAGMA": 1
+  },
+  "allowPaths": {
+    "PERF_NO_WRITETHROUGH_OR_FSYNC": [
+      "src/platform/Storage/Files/",
+      "src/platform/Security/SecretPayloadFiles.cs",
+      "src/platform/Configuration/ConfigurationFileTree.cs"
+    ],
+    "PERF_NO_FRONTEND_POLLING": [
+      "apps/desktop/"
+    ],
+    "PERF_NO_NAMED_MUTEX": [
+      "src/platform/Installation/InstallerRuntimeGate.cs"
+    ],
+    "PERF_NO_SQLITE_UNSAFE_PRAGMA": [
+      "src/platform/Storage/Sqlite/DatabaseConnections.cs"
+    ]
+  }
+}
