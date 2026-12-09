@@ -5,11 +5,12 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tooling'))
 from source_snapshot import hash_file
-from product_assembly import assemble_product, copy_initial
+from product_assembly import PREFIX, assemble_product, collect_initial, copy_initial, frozen_declarations
 from product_publish import desktop_execution_level, inventory, publish_product
 from asset_qualification import build_assets, prepare_output, write_archive
 from artifact_lock import artifact_lock
@@ -96,6 +97,43 @@ class ProductAssemblyTests(unittest.TestCase):
         self.assertFalse(initial.exists())
         self.assertFalse((self.output / 'plugins').exists())
         self.assertEqual(b'owned runtime', (runtime / 'instance.json').read_bytes())
+
+    def test_initial_selection_supports_zero_one_and_multiple_plugins(self):
+        store = self.root / 'store'
+        bundle = store / 'bundle'
+        bundle.mkdir(parents=True)
+        ids = ['alpha', 'beta', 'gamma']
+        entries = [dict(extensionId=name, artifactName=name.title(), packageVersion='0.5.0') for name in ids]
+        write_json(bundle / 'catalog.json', dict(channel='stable', entries=entries))
+        for name in ['index.json', 'catalog.sig.json', *(name.title() + '-0.5.0.zip' for name in ids)]:
+            (bundle / name).write_bytes(name.encode())
+        for selected in ([], ['beta'], ['gamma', 'alpha']):
+            with self.subTest(selected=selected):
+                write_json(store / 'store-receipt.json', dict(status='PASS_LOCAL_SIGNED_STORE', profile='test',
+                    bundledExtensions=selected, pointer=dict(catalogSha256=hash_file(bundle / 'catalog.json')),
+                    files=inventory(bundle)))
+                with patch('product_assembly.verify_store', return_value=bundle):
+                    inputs, receipt = collect_initial(store, 'test')
+                if selected:
+                    self.assertEqual(sorted(selected), json.loads(inputs[PREFIX + 'selection.json'])['extensionIds'])
+                    self.assertEqual(4 + len(selected), len(receipt['files']))
+                else:
+                    self.assertEqual(({}, None), (inputs, receipt))
+
+    def test_frozen_declarations_admit_plugins_without_frontends(self):
+        source = self.root / 'frozen'
+        plugin = source / 'plugins/specialized/sample'
+        plugin.mkdir(parents=True)
+        (source / 'tooling').mkdir()
+        write_json(plugin / 'extension.json', dict(extensionId='sample'))
+        write_json(source / 'tooling/build-policy.json', dict(bundledExtensions=[]))
+        manifest = source / 'source-manifest.json'
+        write_json(manifest, dict(files=inventory(source)))
+        receipt = dict(exportRoot=str(source), sourceManifestPath=str(manifest), sourceSnapshotHash=hash_file(manifest))
+        self.assertEqual({'sample': (False, False)}, frozen_declarations(receipt))
+        write_json(plugin / 'extension.json', dict(extensionId='sample', frontend={'entry': 'main.js'}))
+        with self.assertRaisesRegex(ValueError, 'differs from frozen source'):
+            frozen_declarations(receipt)
 
     def test_writes_zip(self):
         original = self.root / 'original.bin'

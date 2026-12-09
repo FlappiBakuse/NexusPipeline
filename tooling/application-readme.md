@@ -8,7 +8,7 @@
 
 如果更新程序提供中间版本，请先应用该版本并重启，再检查下一次更新。
 
-软件默认附带「模拟器支持」与「实时截图」两个插件，首次初始化安装完成后会自动清理随包材料；此后所有已安装插件统一存放在 `runtime/extensions` 目录中，其他插件可在「插件中心」按需安装。卸载或重装插件不会删除账号与配置，如需清理数据请在操作时显式选择。
+软件默认附带「模拟器支持」插件，首次初始化安装完成后会自动清理随包材料。实时画面由宿主提供。所有已安装插件统一存放在 `runtime/extensions` 目录中，其他插件可在「插件中心」按需安装。卸载或重装插件会保留账号与配置，如需清理数据请在操作时显式选择。
 
 ---
 
@@ -18,4 +18,4 @@ Double-click `NexusPipeline.update.exe` to check for, download, cancel, or apply
 
 If the updater offers an intermediate release, apply it and restart before checking again.
 
-Emulator Support and Live Screenshot are installed automatically during first-time initialization, and the one-time package inputs are removed once initialization succeeds. All installed plugins are managed under `runtime/extensions`, and additional plugins can be installed from the Plugin Center.
+Emulator Support is installed automatically during first-time initialization, and the one-time package inputs are removed once initialization succeeds. The Host provides live preview. All installed plugins are managed under `runtime/extensions`, and additional plugins can be installed from the Plugin Center.

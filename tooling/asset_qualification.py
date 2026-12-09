@@ -11,15 +11,12 @@ import zipfile
 import uuid
 from source_snapshot import hash_file
 from desktop_bundle import require_no_links
-from product_assembly import ordered_inventory, owned_inventory
-from product_assembly import records, from_assembly
+from product_assembly import PREFIX, ordered_inventory, owned_inventory, records, from_assembly
 from source_snapshot import write_json
 from datetime import datetime, timezone
 from artifact_lock import artifact_lock
 from build_product import python_inputs
 from product_publish import MANIFEST, kind, product_version
-from product_assembly import owned_inventory
-from product_assembly import from_assembly, records
 import re
 from product_publish import read_bundle, read_member
 import hashlib
@@ -35,7 +32,7 @@ def execute(command, output, label, environment):
     return dict(command=command, exitCode=result.returncode)
 
 
-def probe(application, runtime, output, label, environment):
+def probe(application, runtime, output, label, environment, expected_extensions):
     host = application / 'NexusPipeline.exe'
     version = subprocess.run([str(host), '--version'], capture_output=True, env=environment,
         timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -65,13 +62,14 @@ def probe(application, runtime, output, label, environment):
             if status['processId'] != process.pid or status['instanceId'] != ready['instanceId']:
                 raise ValueError('Standalone Host identity mismatch')
             installed = [item for item in extensions if item['isInstalled']]
-            if len(installed) != 2 or any(not item['activationId'] for item in installed):
+            if sorted(item['extensionId'] for item in installed) != expected_extensions or any(not item['activationId'] for item in installed):
                 raise ValueError('Default bundled extensions did not activate')
             if (application / 'plugins').exists() or (application / 'package-info/initial-extensions').exists():
                 raise ValueError('First-install inputs were not consumed')
-            initialized = json.loads((runtime / 'initial-extensions.json').read_bytes())
-            if not initialized['complete'] or initialized['instanceId'] != ready['instanceId']:
-                raise ValueError('First-install completion was not bound to this instance')
+            if expected_extensions:
+                initialized = json.loads((runtime / 'initial-extensions.json').read_bytes())
+                if not initialized['complete'] or initialized['instanceId'] != ready['instanceId']:
+                    raise ValueError('First-install completion was not bound to this instance')
             return dict(processId=process.pid, instanceId=ready['instanceId'], extensions=installed)
         finally:
             if process.poll() is None:
@@ -123,7 +121,7 @@ def runtime_snapshot(runtime):
     return dict(files=ordered_inventory(directory), objects=objects)
 
 
-def reinstall_setup(command, target, manager, records, preserved, owned, output, environment):
+def reinstall_setup(command, target, manager, records, preserved, owned, output, environment, expected_extensions):
     runtime = target / 'runtime'
     before = runtime_snapshot(runtime)
     if before['files'] != preserved:
@@ -138,7 +136,7 @@ def reinstall_setup(command, target, manager, records, preserved, owned, output,
     current = json.loads((output / 'reinstall-ownership.stdout.log').read_bytes())
     if result['exitCode'] or current != owned:
         raise ValueError('Retained Setup reinstall changed installation or runtime identity')
-    host = probe(target, runtime, output, 'reinstall', environment)
+    host = probe(target, runtime, output, 'reinstall', environment, expected_extensions)
     if host['instanceId'] != owned['runtimeId']:
         raise ValueError('Reinstalled Host did not reopen the original runtime')
     after = runtime_snapshot(runtime)
@@ -150,7 +148,7 @@ def reinstall_setup(command, target, manager, records, preserved, owned, output,
         runtimePhysicalObjectsPreserved=len(before['objects']), host=host, uninstall=removed)
 
 
-def qualify_setup(setup, output, records, environment, results, profile, version):
+def qualify_setup(setup, output, records, environment, results, profile, version, expected_extensions):
     import winreg
     key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\NexusPipeline.PerUser_is1'
     if profile == 'test':
@@ -190,7 +188,7 @@ def qualify_setup(setup, output, records, environment, results, profile, version
     if inspect['exitCode'] or owned['kind'] != 'owned' or owned['productVersion'] != version:
         raise ValueError('Actual Setup did not register its installation ownership')
     results['installedOwnership'] = owned
-    results['setupHost'] = probe(target, target / 'runtime', output, 'setup', environment)
+    results['setupHost'] = probe(target, target / 'runtime', output, 'setup', environment, expected_extensions)
     marker = target / 'runtime/user-preservation.txt'
     marker.write_bytes(b'User data survives uninstall.\n')
     preserved = runtime_snapshot(target / 'runtime')['files']
@@ -213,7 +211,7 @@ def qualify_setup(setup, output, records, environment, results, profile, version
             raise ValueError('Setup uninstall left its registration')
     except FileNotFoundError:
         pass
-    results['retainedReinstall'] = reinstall_setup(command, target, manager, records, preserved, owned, output, environment)
+    results['retainedReinstall'] = reinstall_setup(command, target, manager, records, preserved, owned, output, environment, expected_extensions)
 
 
 def run(args):
@@ -244,11 +242,14 @@ def run(args):
         assemblyReceiptSha256=hash_file(args.assembly_receipt), results={})
     try:
         portable = output / 'portable'
-        extract(paths['Portable.zip'], portable, assembly['files'], records(from_assembly(assembly)))
+        initial = from_assembly(assembly)
+        selected = initial.get(PREFIX + 'selection.json')
+        expected_extensions = sorted(json.loads(selected)['extensionIds']) if selected is not None else []
+        extract(paths['Portable.zip'], portable, assembly['files'], records(initial))
         report['results']['missingRuntime'] = reject_missing_runtime(portable, output, environment)
-        report['results']['portableHost'] = probe(portable, portable / 'runtime', output, 'portable', environment)
+        report['results']['portableHost'] = probe(portable, portable / 'runtime', output, 'portable', environment, expected_extensions)
         version = json.loads((portable / MANIFEST).read_bytes())['productVersion']
-        qualify_setup(paths['Setup.exe'], output, assembly['files'], environment, report['results'], assembly['profile'], version)
+        qualify_setup(paths['Setup.exe'], output, assembly['files'], environment, report['results'], assembly['profile'], version, expected_extensions)
         report['status'] = 'PASS_SETUP_PORTABLE_RUNTIME'
         report['scope'] = 'Original assets, exact single-file payload, missing-runtime rejection, HTTP startup with installed .NET 10, default plugins, nonempty target rejection, actual Setup registration, retained-data reinstall with preserved runtime bytes and physical objects, original installation/runtime identity and actual native uninstall preserving exact runtime data. Desktop, data deletion and active current-generation transition qualification are separate.'
     except Exception as error:

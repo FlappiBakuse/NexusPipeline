@@ -11,6 +11,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tooling"))
 from artifact_lock import artifact_lock
+from ci_check import local_scope
 from desktop_bundle import bundle_desktop
 from orchestrate_build import BuildRun, invoke
 from product_assembly import next_sequence
@@ -52,6 +53,21 @@ class BuildOrchestrationTests(unittest.TestCase):
     def test_new_store_generation_preserves_monotonic_sequence(self):
         previous = next_sequence(self.root)
         self.assertGreater(next_sequence(self.root), previous)
+
+    def test_deleted_plugin_does_not_expand_local_build_scope(self):
+        host = self.root / "host"
+        partner = self.root / "plugins-repo"
+        remaining = partner / "plugins/managed/remaining"
+        remaining.mkdir(parents=True)
+        write_json(remaining / "extension.json", {"extensionId": "remaining"})
+        deleted = "plugins/specialized/removed"
+        partner_changes = [deleted + "/extension.json", deleted + "/adapter/main.js"]
+        prior = (deleted + "/extension.json\0plugins/managed/remaining/extension.json\0").encode()
+        with (patch("ci_check.difference", side_effect=[([], None), (partner_changes, None)]),
+              patch("ci_check.git", return_value=prior)):
+            scope = local_scope(host, partner, "dev")
+        self.assertEqual([], scope["extensions"])
+        self.assertEqual(partner_changes, scope["changedPaths"]["plugins"])
 
     def test_invocation_scrubs_signing_environment(self):
         with (patch.dict(os.environ, NEXUS_SIGNING_KEY="secret", NEXUS_SIGNING_PASSPHRASE="secret"),

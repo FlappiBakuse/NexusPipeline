@@ -234,6 +234,8 @@ def collect_initial(directory, profile):
     if catalog['channel'] != 'stable' or hash_file(bundle / 'catalog.json') != stored['pointer']['catalogSha256']:
         raise ValueError('Signed initial catalog changed')
     ids = stored['bundledExtensions']
+    if not ids:
+        return {}, None
     selected = [item for item in catalog['entries'] if item['extensionId'] in ids]
     if len(set(ids)) != len(ids) or len(selected) != len(ids) or not 1 <= len(ids) <= 64:
         raise ValueError('Initial extensions are incomplete')
@@ -306,39 +308,86 @@ def sign_store(log, host, root, package_set, channel, sequence, producer_sha256,
     return result, [receipt, package_set, *Path(result["bundle"]).iterdir()]
 
 
-def assemble(log, host, candidate, publication, plugins_result, sdk, stable, develop):
+def package_identities(rows, identity):
+    result = {row["extensionId"]: identity(row) for row in rows}
+    if len(result) != len(rows):
+        raise ValueError("Repeated extension in package identities")
+    return result
+
+
+def catalog_identities(rows):
+    return package_identities(rows, lambda row: [row["packageVersion"], row["artifact"]["sha256"], row["manifestSha256"]])
+
+
+def assemble(log, host, candidate, publication, package_set, packages, frontends, sdk, stable, develop):
     from orchestrate_build import document, invoke, python
     app = candidate / "release-payload"
+    bundle = ("--bundle-root", Path(stable["receipt"]).parent) if stable else ()
     invoke(log, host, python(host, "tooling/nexus.py", "product-assemble", "--publication-root", publication,
-                            "--output", app, "--bundle-root", Path(stable["receipt"]).parent), signing_key=None)
+                            "--output", app, *bundle), signing_key=None)
     receipt = app / "assembly.json"
     record = document(receipt)
     if record["status"] != "PASS_APPLICATION_ASSEMBLED" or not record["acceptance"]:
         raise ValueError("Complete acceptance application is missing")
-    packages = document(Path(plugins_result["packageSet"]))["runs"]
-    if len(packages) != 14 or len(plugins_result["frontends"]) != 5:
-        raise ValueError("Acceptance requires 14 plugins and 5 frontend modules")
-    paths = [receipt, *[app / row["path"] for row in record["files"] + record["initialExtensions"]["files"]]]
+    initial = record["initialExtensions"]
+    paths = [receipt, *[app / row["path"] for row in record["files"]]]
+    if initial:
+        for row in initial["files"]:
+            path = app / row["path"]
+            if path.stat().st_size != row["sizeBytes"] or hash_file(path) != row["sha256"]:
+                raise ValueError("Assembled initial extension differs from its receipt")
+            paths.append(path)
+    if bool(initial) != bool(stable):
+        raise ValueError("Initial extension receipt differs from the selected bundle")
     stores = {}
     for channel, store in (("stable", stable), ("develop", develop)):
+        if store is None:
+            continue
         bundle = candidate / "stores" / channel
         bundle.mkdir(parents=True)
-        for row in document(Path(store["receipt"]))["files"]:
+        store_receipt = document(Path(store["receipt"]))
+        verify_store(Path(store["receipt"]).parent, store_receipt, verify_bytes=True)
+        for row in store_receipt["files"]:
             target = bundle / row["path"]
             copy_file(Path(store["bundle"]) / row["path"], target, row, immutable_slot=candidate.parents[1])
             paths.append(target)
         stores[channel] = dict(bundle=str(bundle))
+    identities = package_identities([dict(package, extensionId=manifest["extensionId"], packageVersion=manifest["packageVersion"])
+                                     for package, manifest, _ in packages],
+                                    lambda row: [row["packageVersion"], row["artifact"]["sha256"], row["manifestSha256"]])
     catalog = document(candidate / "stores/develop/catalog.json")
-    identities = {row["extensionId"]: [row["packageVersion"], row["artifact"]["sha256"], row["manifestSha256"]]
-                  for row in catalog["entries"]}
-    if len(catalog["entries"]) != 14 or len(identities) != 14:
-        raise ValueError("Develop store must contain the 14 candidate package identities")
+    if catalog_identities(catalog["entries"]) != identities:
+        raise ValueError("Develop store differs from the candidate packages")
+    if initial:
+        selected = {manifest["extensionId"] for package, manifest, _ in packages if package["bundledByDefault"]}
+        selection = document(app / (PREFIX + "selection.json"))["extensionIds"]
+        catalog = document(candidate / "stores/stable/catalog.json")
+        if selection != sorted(selected) or catalog_identities(catalog["entries"]) != {name: identities[name] for name in selected}:
+            raise ValueError("Initial bundle differs from the selected candidate packages")
     wrapper = candidate / "plugins.json"
-    write_json(wrapper, dict(store=stores["develop"], initialStore=stores["stable"], sdk=sdk["receipt"],
-                             packageCount=len(packages), packages=packages))
+    write_json(wrapper, dict(store=stores["develop"], initialStore=stores.get("stable"), sdk=sdk["receipt"],
+                             packageCount=len(packages), packages=document(package_set)["runs"]))
     paths.append(wrapper)
     return dict(status=record["status"], receipt=str(receipt), candidateRoot=str(candidate), packageCount=len(packages),
-                packageIdentities=identities, frontendCount=len(plugins_result["frontends"])), paths
+                packageIdentities=identities, frontendCount=len(frontends)), paths
+
+
+def frozen_declarations(source):
+    def read(row):
+        path = ordinary_path(Path(source["exportRoot"]) / row["path"])
+        raw = path.read_bytes()
+        if len(raw) != row["sizeBytes"] or digest(raw) != row["sha256"]:
+            raise ValueError("Plugin declaration differs from frozen source: " + row["path"])
+        return json.loads(raw)
+
+    rows = {row["path"]: row for row in manifest_records(source)}
+    bundled = read(rows["tooling/build-policy.json"])["bundledExtensions"]
+    manifests = [read(row) for path, row in rows.items()
+                 if re.fullmatch(r"plugins/(managed|specialized)/[^/]+/extension\.json", path)]
+    declarations = package_identities(manifests, lambda row: (row["extensionId"] in bundled, bool(row.get("frontend"))))
+    if len(set(bundled)) != len(bundled) or set(bundled) - declarations.keys():
+        raise ValueError("Bundled plugin selection is invalid")
+    return declarations
 
 
 def finish_acceptance(log, run, host, slot_root, publication, compiled, sdk, batch):
@@ -351,14 +400,25 @@ def finish_acceptance(log, run, host, slot_root, publication, compiled, sdk, bat
                for row in batch["packages"]]
     write_json(package_set, dict(status="PASS", sdkReceiptSha256=batch["sdkReceiptSha256"], runs=entries))
     producer_hash = digest(json.dumps(document(Path(compiled["source"]["sourceManifestPath"]))["files"], sort_keys=True).encode())
-    frontends = document(run.slot / "plugins/frontend/build-receipt.json")["selectedExtensions"]
     packages = package_inputs(package_set)
+    declarations = frozen_declarations(batch["source"])
+    packaged = {manifest["extensionId"]: (package["bundledByDefault"], "frontend" in manifest)
+                for package, manifest, _ in packages}
+    if packaged != declarations or len(packaged) != len(packages):
+        raise ValueError("Plugin packages differ from the frozen source declarations")
+    frontends = sorted(name for name, (_, frontend) in declarations.items() if frontend)
+    if frontends:
+        frontend_receipt = Path(batch["nodes"]["frontend"]["result"]["receipt"])
+        if sorted(document(frontend_receipt)["selectedExtensions"]) != frontends:
+            raise ValueError("Built frontends differ from the frozen source declarations")
     stores = {}
     for channel in ("develop", "stable"):
+        if channel == "stable" and not any(bundled for bundled, _ in declarations.values()):
+            continue
         sequence = next_sequence(slot_root)
         stores[channel], _ = sign_store(run.run / ("store-" + channel + ".log"), host,
             run.slot / "stores" / str(sequence), package_set, channel, sequence, producer_hash, packages)
     result, paths = assemble(log, host, run.slot / "candidates" / run.run.name, publication,
-        dict(packageSet=str(package_set), frontends=frontends), sdk, stores["stable"], stores["develop"])
+        package_set, packages, frontends, sdk, stores.get("stable"), stores["develop"])
     run.nodes["application"]["files"] = [file_record(path) for path in paths]
     return result

@@ -347,7 +347,7 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
       extensionId, isInstalled: true, installedRevision: 1, desiredEnabled: true, activationId: 'fixture-active',
       unavailableReason: null, kind: pluginKind, artifactName: extensionId, capabilities
     });
-    const other = plugin('live-screenshot', 'managed-code', []);
+    const other = plugin('fixture-ordinary-plugin', 'managed-code', []);
     const types = kind === 'none' ? [other] : [other, kind === 'managed-code'
       ? plugin('maa-framework', kind, ['task.adapt', 'source.compile', 'execution.drive'])
       : plugin('fixture-adapter', kind, ['task.adapt'])];
@@ -358,7 +358,7 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
     const store = createStore(new ControlClient(location.origin, async input => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith('/icon')) {
-        if (path.endsWith('/live-screenshot/icon')) {
+        if (path.endsWith('/fixture-ordinary-plugin/icon')) {
           requestedUnrelated = true;
           if (kind === 'managed-code') await unrelatedIcon.promise;
         }

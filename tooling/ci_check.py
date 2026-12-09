@@ -376,12 +376,17 @@ def local_scope(host, partner, mode):
                     web=True, desktop=True)
     host_changes = difference(host, None, None, None, True)[0]
     plugin_changes = difference(partner, None, None, None, True)[0]
+    prior = git(partner, "ls-tree", "-rz", "--name-only", "HEAD", "--", "plugins", data=None).decode("utf-8").split("\0")
+    removed = {path.rsplit("/", 1)[0] for path in prior if re.fullmatch(
+        r"plugins/(?:managed|specialized)/[^/]+/extension\.json", path) and not (partner / path).exists()}
     scope = host_scope(host_changes, host)
     selection = set(declarations) if scope["extensions"] else set()
     for path in plugin_changes:
         matched = {name for name, value in declarations.items() if path.startswith(value["path"] + "/")}
         if matched:
             selection.update(matched)
+        elif any(path.startswith(directory + "/") and not (partner / path).exists() for directory in removed):
+            continue
         elif path.startswith("plugins/managed/frontend-ui/"):
             selection.update(name for name, value in declarations.items() if value["frontend"])
         elif path.startswith("adapter-runtime/"):
