@@ -19,6 +19,10 @@
 
 未发布迭代原地更新当前实现和测试，保持首版标识，禁止兼容分支或 fallback。使用 `python -B tooling/nexus.py check --scope versions` 检查工作树，部分暂存时使用 `python -B tooling/version_guard.py --mode staged` 核对索引。守卫报错后暂停版本变更，向用户说明位点、变更原因和影响范围，取得明确授权后再决定后续操作。
 
+本地经维护者批准调整版本声明清单时，可将精确批准记录放在仓外，通过 `--approval` 或进程变量 `NEXUS_VERSION_GUARD_APPROVAL` 传入。记录使用 `repository`、`baseCommit` 和 `files`，绑定当前 HEAD 与 `tooling/version-policy.json` 的 SHA-256。工作树模式读取磁盘文件，暂存模式和提交钩子读取 Git 索引。两种模式均继续校验版本值及仍存在的原有声明。
+
+插件仓策略可启用 `extensionDiscovery`，从 `plugins/managed` 和 `plugins/specialized` 的直接子目录读取 `extension.json`。用 `extensionDiscovery.sharedDirectories` 登记共享目录的仓内相对路径。托管插件根目录提供一个有精确 SDK 版本引用的入口项目，`worker/` 中的项目保持同一包版本，其直接 SDK 引用也必须使用精确版本。
+
 `main` 和 `next` 的 PR 使用目标分支已纳入的守卫与策略。基线纳入后，以目标分支运行的 `pull_request_target` 版本守卫检查工作流自身的改动，普通 PR 事件继续运行构建检查。首次纳管可由维护者直合可信基线，或在仓库变量 `VERSION_GUARD_APPROVAL` 提供一次性批准。首次批准在下述字段外增加 `bootstrap: true`，精确绑定 `base`、`head`、`target` 与所有变更的受保护路径。守卫完整检查 PR 与合并树，合入后移除该变量。后续策略、共享守卫或 `.github/workflows/ci.yml` 变更须由维护者在 GitHub 仓库变量 `VERSION_GUARD_APPROVAL` 中提供 JSON 授权记录，本地复验可通过 `--approval` 指向仓外同格式文件。记录包含 `repository`、`base`、`head`、`target`、`paths`、`approver` 和 `reason`，绑定当前 PR 的基线、提交、目标树和全部变更的受保护路径。
 
 所有业务代码必须遵守[性能优先编码与校验边界规范](docs/development/coding-standards.md)，以性能为最优先并只在绝对必要边界加入校验，避免银行级过度防御。模块边界见[系统架构](docs/architecture/overview.md)，用例归属见 [Storage owner](docs/architecture/storage-owners.md)，文件职责、命名与阅读成本见[命名与文件组织](docs/development/naming.md)。代码注释重点解释不易从代码本身看出的原因；长期文档只描述最终行为与依然有效的设计背景。

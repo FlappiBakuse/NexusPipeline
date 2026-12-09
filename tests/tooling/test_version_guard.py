@@ -1,4 +1,5 @@
 """Exercise declared version changes through the same CLI used by Git and CI."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,116 @@ class VersionGuardTests(unittest.TestCase):
                 target=head, paths=[POLICY, "tooling/version_guard.py"], approver="maintainer", reason="reviewed")),
                 encoding="utf-8")
             self.guard("ci", *args, "--approval", str(ticket), success=True)
+
+    def test_local_policy_approval_binds_policy_bytes_and_checks_declared_versions(self):
+        original = (self.root / POLICY).read_bytes()
+        changed = original + b"\n"
+        self.write(POLICY, changed)
+        self.git("add", POLICY)
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as directory:
+            ticket = Path(directory) / "approval.json"
+            ticket.write_text(json.dumps(dict(repository=self.policy["repository"], baseCommit=self.base,
+                files={POLICY: sha256(changed).hexdigest()})), encoding="utf-8")
+            for mode in ("working-tree", "staged"):
+                self.guard(mode, "--approval", str(ticket), success=True)
+            self.write(POLICY, changed + b"\n")
+            self.guard("working-tree", "--approval", str(ticket), success=False)
+            self.guard("staged", "--approval", str(ticket), success=True)
+            key = "sdk"
+            anchor = next(item for item in self.policy["anchors"] if item["version"] == key and "json" in item)
+            path = anchor["path"]
+            source = json.loads((self.root / path).read_bytes())
+            source[anchor["json"][0]] = "99.0.0"
+            self.write(path, json.dumps(source).encode())
+            self.git("add", path)
+            self.assert_version_rejected("staged", key, path, "--approval", str(ticket))
+            revised_policy = dict(self.policy, anchors=[item for item in self.policy["anchors"] if item != anchor])
+            revised = json.dumps(revised_policy).encode()
+            self.write(POLICY, revised)
+            self.git("add", POLICY)
+            ticket.write_text(json.dumps(dict(repository=self.policy["repository"], baseCommit=self.base,
+                files={POLICY: sha256(revised).hexdigest()})), encoding="utf-8")
+            for mode in ("working-tree", "staged"):
+                self.assert_version_rejected(mode, key, path, "--approval", str(ticket))
+
+    def use_discovery(self):
+        self.policy["versions"].update(package="0.5.0", minHost="0.18.0")
+        self.policy["extensionDiscovery"] = {"sharedDirectories": ["plugins/managed/frontend-ui"]}
+        self.write(POLICY, json.dumps(self.policy).encode())
+        self.git("add", POLICY)
+        self.base = self.commit(self.base)
+        self.git("update-ref", "HEAD", self.base)
+
+    def plugin(self, directory, *, managed=True, **overrides):
+        group = "managed" if managed else "specialized"
+        root = f"plugins/{group}/{directory}"
+        declaration = dict(extensionId=directory, artifactName=directory.title(), packageVersion="0.5.0",
+                           minHostVersion="0.18.0", kind="managed-code" if managed else "data-specialized")
+        declaration.update(overrides)
+        manifest = root + "/extension.json"
+        self.write(manifest, json.dumps(declaration).encode())
+        if managed:
+            sdk = self.policy["versions"]["sdk"]
+            self.write(root + "/Plugin.csproj", f'<Project><PropertyGroup><Version>0.5.0</Version></PropertyGroup>'
+                       f'<ItemGroup><PackageReference Include="NexusPipeline.Extensibility" Version="[{sdk}]" /></ItemGroup></Project>'.encode())
+        else:
+            self.write(root + "/adapter/main.js", b"export {}\n")
+        return manifest
+
+    def test_discovery_uses_index_and_rejects_half_deletions(self):
+        self.use_discovery()
+        manifest = self.plugin("managed-fixture", frontend={"sdkVersion": self.policy["versions"]["sdk"]})
+        other = self.plugin("adapter-fixture", managed=False)
+        self.write("plugins/managed/frontend-ui/src/shared.ts", b"export {}\n")
+        worker = "plugins/managed/managed-fixture/worker/Worker.csproj"
+        self.write(worker, b'<Project><PropertyGroup><Version>0.5.0</Version></PropertyGroup>'
+                   b'<ItemGroup><ProjectReference Include="../Plugin.csproj" /></ItemGroup></Project>')
+        self.guard("working-tree", success=True)
+        self.git("add", "plugins")
+        for path in (manifest, other):
+            (self.root / path).unlink()
+        self.guard("staged", success=True)
+        failures = self.guard("working-tree", success=False)
+        self.assertEqual({(manifest, "VERSION_DECLARATION_MISSING"), (other, "VERSION_DECLARATION_MISSING")},
+                         {(row["path"], row["code"]) for row in failures})
+        self.git("add", "-u", "plugins")
+        self.guard("staged", success=False)
+        self.git("rm", "-rf", "plugins/managed/managed-fixture", "plugins/specialized/adapter-fixture")
+        self.guard("working-tree", success=True)
+        self.guard("staged", success=True)
+
+    def test_discovery_rejects_identity_and_version_drift(self):
+        self.use_discovery()
+        path = self.plugin("one", packageVersion="99.0.0", frontend={"sdkVersion": "99.0.0"})
+        wrong = self.plugin("two", managed=False, extensionId="one", artifactName="One", kind="managed-code")
+        self.assert_version_rejected("working-tree", "package", path)
+        self.git("add", "plugins")
+        self.assert_version_rejected("staged", "sdk", path)
+        failures = self.guard("staged", success=False)
+        self.assertTrue({"extensionId", "artifactName", "kind"} <= {row["id"] for row in failures if row["path"] == wrong})
+
+    def test_discovery_validates_independent_additions_and_deletions_on_both_ci_trees(self):
+        self.use_discovery()
+        self.plugin("remove-base", managed=False)
+        removed = self.plugin("remove-head")
+        self.git("add", "plugins")
+        origin = self.commit(self.base)
+        self.git("update-ref", "HEAD", origin)
+        self.git("rm", "-r", "plugins/specialized/remove-base")
+        self.plugin("base-added", managed=False)
+        self.git("add", "plugins")
+        base = self.commit(origin)
+        self.git("checkout", "--detach", "-f", origin)
+        self.git("rm", "-r", str(Path(removed).parent.as_posix()))
+        self.plugin("head-added")
+        self.git("add", "plugins")
+        head = self.commit(origin)
+        self.guard("ci", "--base", base, "--head", head, success=True)
+        self.plugin("head-added", artifactName="Base-Added")
+        self.git("add", "plugins")
+        collision = self.commit(origin)
+        findings = self.guard("ci", "--base", base, "--head", collision, success=False)
+        self.assertIn("artifactName", {row["id"] for row in findings})
 
     def test_source_lint_flags_performance_rules_and_text_format(self):
         path = "src/platform/fixture.cs"
