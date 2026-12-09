@@ -65,7 +65,6 @@
           "configuration.edit",
           "schedule.register",
           "notification.submit",
-          "media.capture",
           "source.compile"
         ]
       },

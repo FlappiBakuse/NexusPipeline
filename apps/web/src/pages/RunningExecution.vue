@@ -4,6 +4,8 @@ import type { AppStore } from '../app/store';
 import { currentStep, finishedSteps, type ActiveRun } from '../control/execution';
 import type { LiveLogs } from '../control/live-logs';
 import LiveLogPanel from '../components/LiveLogPanel.vue';
+import LiveScreenshotPanel from '../components/LiveScreenshotPanel.vue';
+import { readLiveScreenshot } from '../control/live-screenshot';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
 import LiveTaskSteps from './LiveTaskSteps.vue';
 import { t, registerMessages } from '../app/locale';
@@ -27,6 +29,7 @@ const identity = computed(() =>
     : undefined
 );
 const subscribeLog: LiveLogs['subscribe'] = (key, listener) => props.store.logs.subscribe(key, listener);
+const readScreenshot = (signal: AbortSignal) => readLiveScreenshot(props.store.client, props.store.media, props.run, signal);
 registerMessages({
   手动: 'Manual',
   自动: 'Automatic',
@@ -94,13 +97,11 @@ registerMessages({
       <LiveLogPanel :key="(current?.stepId || '') + '/' + (current?.invocationOrdinal || 0)"
         :subscribe="subscribeLog" v-bind="identity ? { identity } : {}"
         :roles="current?.logRoles || []" :visible="visible" />
-      <ExtensionOutlet
-        :store="store"
-        v-if="!stopping && ['preparing', 'running'].includes(run.phase)"
-        target="execution.running.preview"
+      <LiveScreenshotPanel
+        v-if="!stopping && store.can('media.preview.grant') && ['preparing', 'running'].includes(run.phase)"
+        :key="run.attemptId + '/' + (current?.stepId || '')"
+        :read="readScreenshot"
         :visible="visible"
-        :run-id="run.runId"
-        :attempt-id="run.attemptId"
       />
     </div>
     <ExtensionOutlet
@@ -204,18 +205,18 @@ header button {
   background: var(--accent-strong);
   transition: width 0.4s ease;
 }
-.running-content:has(.surface-outlet-content:not(:empty)) {
+.running-content:has(> .screenshot-panel) {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(195px, 1fr);
   gap: 10px;
   align-items: stretch;
   margin-top: 16px;
 }
-.running-content:has(.surface-outlet-content:not(:empty)) :deep(.run-log-resizable) {
+.running-content:has(> .screenshot-panel) :deep(.run-log-resizable) {
   margin-top: 0;
 }
 @container run-detail (max-width: 520px) {
-  .running-content:has(.surface-outlet-content:not(:empty)) {
+  .running-content:has(> .screenshot-panel) {
     grid-template-columns: minmax(0, 1fr);
   }
 }

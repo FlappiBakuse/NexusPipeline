@@ -73,6 +73,8 @@ node node_modules/vitest/vitest.mjs run --config tests/frontend/host-control-bro
 | 增量日志 | 完整接收 500 帧并合并刷新；切换身份、页面隐藏、离开视口或卸载时释放旧流，晚到回调仍归原订阅 |
 | 依赖边界 | TS/Vue AST 门禁禁止面板直接导入应用 store、宽端口、原始 Control client 或日志服务值，仅允许日志类型与页面组装 |
 
+`tests/integration/browser/shell-layout.mjs` 接收 Test Host、OwnedWriter、Edge、锁定的 Playwright 模块目录和输出目录五个绝对路径。在新建的 Test Host 实例中测试远程认证、桌面和窄屏底部浮层，再以 OwnedWriter 的 640×360 原生窗口测试抓帧、暂停、刷新与日志拖拽。输出目录保留五张截图和 `screenshots-receipt.json`，并记录故意触发的认证与画面就绪 HTTP 状态。
+
 配置读取还须按[配置读取验收](../reference/configuration-storage.md#配置读取验收)核对，前端通过不能替代真实专项与原始配置字节的验收。
 
 ### 控件与受控 Host 浏览器入口
@@ -85,7 +87,7 @@ node tooling/web_browser.mjs --root <源码根> --modules <上述modules> --brow
 - **Host 场景**：支持 `host-automation`、`host-source`、`host-installed`、`host-checkin`、`host-activities`、`host-screenshot`、`host-plugin-list`，需额外传入 `--host-input <JSON>`，且仅连接操作者创建的隔离回环 Host。该 JSON 须包含：
   - `address`、`instanceId`、`fixtureRoot`、`tokenEnvironment`（仅填环境变量名，凭据值通过该环境变量传递）；
   - `productReceipt`（含 `path`、`sha256` 的同源成功构建回执）与 `pluginReceipts`（该场景真实插件回执数组）；
-  - `context`：按场景预置的夹具（如 `automation` 需提供 `queueId`，`source` 需提供 `directory`）；`plugin-list` 需提供 `uninstalledExtensionId` 与 `searches`，且目录包含该未安装包与两个已安装包，使用原包本地化与安装事实而不启动任务。
+  - `context`：按场景提供夹具。 `automation` 提供 `queueId`，`source` 提供 `directory`，`host-installed` 提供含前端贡献的 `extensionId`，`host-screenshot` 提供两个原生抓帧用绑定及其期望尺寸。 `plugin-list` 提供 `uninstalledExtensionId` 与 `searches`，目录包含该未安装包和两个已安装包。
 - Host 身份经 `capabilities` 核验，源码、候选与插件均按摘要绑定。`host-automation` 会通过真实编辑器连续保存同一队列两次；既有插件场景保持各自受控 I/O 与真实安装边界。直接运行 Storage 浏览器集成时，还需配置 `NEXUS_TEST_BROWSER_EXE`、当前 NODE/MODULES/SCRIPT 与原包输入。
 
 ### Storage 成品浏览器集成方法

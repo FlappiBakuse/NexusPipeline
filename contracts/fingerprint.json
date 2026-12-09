@@ -1,7 +1,7 @@
 {
   "algorithm": "nexus-sdk-public-semantic-sha256-v1",
   "sdkVersion": "0.1.0",
-  "contractFingerprint": "ec774e87eb2f7cd11dae3f061155b2fea6cf970a6ddbca6994c0632f77101a5d",
+  "contractFingerprint": "9d3fd78e020599a46685d908eaa6b459d98b38b43699dce8825f3726b94740b7",
   "publicSchemaNames": [
     "adapter-instance-policy.schema.json",
     "adapter-source-policy.schema.json",
@@ -31,8 +31,6 @@
     "frontend-handshake.schema.json",
     "manual-work-invocation.schema.json",
     "manual-work-task.schema.json",
-    "media-capture.schema.json",
-    "media-frame.schema.json",
     "notification-submission.schema.json",
     "scheduled-invocation.schema.json",
     "scheduled-planned-invocation.schema.json",

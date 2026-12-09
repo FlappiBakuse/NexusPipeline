@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Extensibility.Emulation;
-using NexusPipeline.Extensibility.Media;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Extensibility.Scheduling;
 using NexusPipeline.Platform.Scheduling;
@@ -117,31 +116,4 @@ internal sealed class InstalledSchedulePort(InstalledActivation source, Installe
             finally { root.Dispose(); await root.WhenReleased.ConfigureAwait(false); }
         }
     }
-}
-
-[SupportedOSPlatform("windows")]
-internal sealed class InstalledMediaPort(InstalledActivation source, InstalledExtensionConsumption consumption,
-    IMediaPreviewRegistrationPort inner) : IMediaPreviewRegistrationPort
-{
-    public async ValueTask RegisterAsync(string providerId, IMediaFrameProvider provider, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(provider); cancellationToken.ThrowIfCancellationRequested();
-        source.RequireBeforeCallback();
-        await inner.RegisterAsync(providerId, new Provider(consumption, provider), cancellationToken).ConfigureAwait(false);
-        source.RequireBeforeCallback();
-    }
-
-    private sealed class Provider(InstalledExtensionConsumption consumption, IMediaFrameProvider provider) : IMediaFrameProvider
-    {
-        public ValueTask<MediaFrameContent> CaptureAsync(MediaCapture request, CancellationToken cancellationToken) =>
-            MediaContentStream.CaptureAsync(consumption, provider.CaptureAsync, request, cancellationToken);
-    }
-}
-
-[SupportedOSPlatform("windows")]
-internal sealed class InstalledScreenshotPort(InstalledExtensionConsumption consumption, IRunScreenshotPort inner)
-    : IRunScreenshotPort
-{
-    public ValueTask<MediaFrameContent> CaptureAsync(MediaCapture request, CancellationToken cancellationToken) =>
-        MediaContentStream.CaptureAsync(consumption, inner.CaptureAsync, request, cancellationToken);
 }

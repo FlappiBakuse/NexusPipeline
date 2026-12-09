@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const token = process.env[input.tokenEnvironment];
-if (!token || !path.isAbsolute(input.output) || !path.isAbsolute(input.modules)) throw new Error('browser_inputs_required');
+const extensionId = input.context?.extensionId;
+if (!token || !/^[a-z][a-z0-9-]{1,63}$/.test(extensionId ?? '') || !path.isAbsolute(input.output) || !path.isAbsolute(input.modules)) throw new Error('browser_inputs_required');
 const { chromium } = await import(pathToFileURL(path.join(input.modules, 'playwright-core/index.mjs')).href);
 const executable = input.browser;
 const local = ['127.0.0.1', 'localhost'].includes(new URL(input.address).hostname);
@@ -32,13 +33,13 @@ async function json(route, body) {
 async function setEnabled(enabled) {
   const settings = await json('/control/v1/settings');
   settings.saved.values.extensions = settings.saved.values.extensions.map(item => ({ ...item,
-    enabled: item.extensionId === 'live-screenshot' ? enabled : item.enabled }));
+    enabled: item.extensionId === extensionId ? enabled : item.enabled }));
   await json('/control/v1/settings', { format: 'nexus.control.host-settings', version: 1,
     operationId: crypto.randomUUID(), expectedRevision: settings.saved.revision, values: settings.saved.values });
   const state = await json('/control/v1/extensions');
-  const installed = state.items.find(item => item.extensionId === 'live-screenshot');
+  const installed = state.items.find(item => item.extensionId === extensionId);
   const current = await json('/control/v1/settings');
-  await json('/control/v1/extensions/reconcile', { extensionId: 'live-screenshot',
+  await json('/control/v1/extensions/reconcile', { extensionId,
     expectedInstalledRevision: installed.installedRevision, expectedSettingsRevision: current.saved.revision });
 }
 try {
@@ -46,8 +47,8 @@ try {
   assert.ok(local ? anonymous.ok : [401, 403].includes(anonymous.status));
   checks.push(local ? 'loopback catalog retains local-user access' : 'anonymous catalog refused');
   const catalog = await json('/control/v1/extensions/frontend');
-  const module = catalog.extensions.find(item => item.manifest.extensionId === 'live-screenshot'); assert.ok(module);
-  const base = `/control/v1/extensions/live-screenshot/frontend/${module.activationId}`;
+  const module = catalog.extensions.find(item => item.manifest.extensionId === extensionId); assert.ok(module);
+  const base = `/control/v1/extensions/${extensionId}/frontend/${module.activationId}`;
   const anonymousAsset = await request(base + '/assets/entry', undefined, false);
   assert.ok(local ? anonymousAsset.ok : [401, 403].includes(anonymousAsset.status));
   checks.push(local ? 'loopback module asset retains local-user access' : 'anonymous module asset refused');
@@ -70,19 +71,19 @@ try {
     await page.locator('.authentication input[type=password]').fill(token);
     await page.locator('.authentication button').click();
   }
-  await page.waitForFunction(() => document.querySelectorAll('style[data-extension-id="live-screenshot"]').length === 1);
+  await page.locator('style[data-extension-id="' + extensionId + '"]').waitFor({ state: 'attached' });
   assert.ok(requests.length >= 2 && requests.every(item => item.authenticated === !local));
   checks.push(local ? 'actual loopback app loads its module and stylesheet without retaining a remote bearer' :
     'actual app authenticated both module and stylesheet requests');
   await page.screenshot({ path: path.join(input.output, 'active-module.png') });
   await setEnabled(false);
-  await page.waitForFunction(() => !document.querySelector('style[data-extension-id="live-screenshot"]'));
+  await page.locator('style[data-extension-id="' + extensionId + '"]').waitFor({ state: 'detached' });
   const stale = await request(base + '/assets/entry'); assert.ok(!stale.ok);
   checks.push('disable revokes original activation and removes its browser style');
   await setEnabled(true);
-  await page.waitForFunction(() => document.querySelectorAll('style[data-extension-id="live-screenshot"]').length === 1);
+  await page.locator('style[data-extension-id="' + extensionId + '"]').waitFor({ state: 'attached' });
   const renewed = await json('/control/v1/extensions/frontend');
-  assert.notEqual(renewed.extensions.find(item => item.manifest.extensionId === 'live-screenshot').activationId, module.activationId);
+  assert.notEqual(renewed.extensions.find(item => item.manifest.extensionId === extensionId).activationId, module.activationId);
   assert.equal(errors.length, 0); checks.push('reenable creates exactly one replacement browser owner');
   assert.deepEqual({ script: hash(process.argv[1]), browser: hash(executable) }, before);
   fs.writeFileSync(path.join(input.output, 'result.json'), JSON.stringify({ status: 'PASS',

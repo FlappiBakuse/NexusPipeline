@@ -33,6 +33,8 @@ Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开�
 | 扩展与商店 | `extensions/details`、`extension-catalog/refresh/operation/apply/reconcile`（已认证远程可常规管理） | 不开放 |
 | 本地插件投放 | `GET /control/v1/extensions/local`、`POST .../local/scan`、`POST .../local/enable`（仅本机） | 不开放 |
 | 事件流与实时预览 | `events-snapshot/events`、`media-open/frame/close`（绑定运行与主体，允许已认证远程预览） | 不开放实时预览 |
+
+`POST /control/v1/media/previews` 接收 `nexus.control.media-grant` 的 `runId` 和 `attemptId`，要求 `media.preview.grant`。返回的 `previewId` 用于抓帧和关闭，主体与步骤退场时收回会话。远程浏览器在独立认证页输入令牌，令牌保存在当前标签页的内存中。
 | 桌面与系统完成动作 | 固定本机授权入口；`pending`/`cancel` 提供倒计时与撤销（CLI 可撤销，不可伪造确认） | 不开放 |
 | 宿主维护更新 | `maintenance-feed/refresh/prepare/operation/start/cancel`（查询绑定主体，写入仅本机） | 不开放 |
 

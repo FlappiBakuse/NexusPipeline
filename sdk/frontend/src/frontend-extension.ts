@@ -6,7 +6,7 @@ export const surfaceIds = Object.freeze([
   'automation.users.badges', 'automation.binding.editor', 'automation.global.editor',
   'automation.scripts.badges', 'automation.script.editor',
   'automation.queues.badges', 'automation.queue.editor',
-  'execution.cards', 'execution.running.badges', 'execution.running.preview', 'execution.run.details',
+  'execution.cards', 'execution.running.badges', 'execution.run.details',
   'records.list.badges', 'records.detail.sections',
   'settings.extra', 'settings.panels', 'application.navigation', 'application.appearance',
 ] as const);

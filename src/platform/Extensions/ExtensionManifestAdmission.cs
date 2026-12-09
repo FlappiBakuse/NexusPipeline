@@ -48,7 +48,7 @@ public sealed class ExtensionManifestAdmission
             manifest.SdkVersion == SdkIdentity.Version && Digest(manifest.ContractFingerprint));
         var capabilities = manifest.Capabilities;
         Require(Options(capabilities, "ui.contribute", "execution.drive", "emulator.provide", "target.android", "task.adapt",
-            "configuration.edit", "schedule.register", "notification.submit", "media.capture", "source.compile"));
+            "configuration.edit", "schedule.register", "notification.submit", "source.compile"));
         Require(manifest.Kind switch
         {
             "managed-code" => manifest.Managed is not null,

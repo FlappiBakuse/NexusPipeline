@@ -34,7 +34,7 @@ internal sealed class CheckInFixture : IAsyncDisposable
         Notifications = new(source.Instance, source.Database, new(), source.Lease, Execution.Resources, Secrets);
         Notifications.InitializeStartup(); Notifications.BindSchedules(Schedules);
         Installed = new(catalog: Catalog, portDependencies: new(Schedules, Secrets,
-            new SecretAccessPolicy(source.Instance, source.Database, source.Lease, Execution.Resources), null, null, null,
+            new SecretAccessPolicy(source.Instance, source.Database, source.Lease, Execution.Resources),
             () => new HttpClient(Http, disposeHandler: false), null, null, null),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, managedPayloadEdit: inputs.Populate);
     }

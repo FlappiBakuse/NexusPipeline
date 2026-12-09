@@ -13,22 +13,30 @@ internal sealed class MediaUseCases(Guid instanceId, ExecutionLiveMedia media) :
     private readonly Dictionary<Guid, Entry> _handles = [];
     private bool _stopping;
 
-    internal async Task<object> OpenAsync(AuthenticatedControlRequest request, Guid runId, Guid attemptId, string extensionId, string providerId)
+    internal async Task<object> OpenAsync(AuthenticatedControlRequest request, Guid runId, Guid attemptId)
     {
         request.Require(ControlCapability.MediaGrant);
-        lock (_gate) if (_stopping || _handles.Count >= 128) throw new ControlRequestException(409, "media_grant_limit");
-        var preview = media.OpenPreview(request.SubjectId, new(instanceId, runId, attemptId), extensionId, providerId);
+        lock (_gate) RequireCapacity();
+        var preview = media.OpenPreview(request.SubjectId, new(instanceId, runId, attemptId));
         try
         {
             request.Require(ControlCapability.MediaGrant);
             lock (_gate)
             {
-                if (_stopping || _handles.Count >= 128) throw new ControlRequestException(409, "media_grant_limit");
+                RequireCapacity();
                 _handles.Add(preview.PreviewId, new(request.SubjectId, preview));
             }
             return new { preview.PreviewId, runId, attemptId, preview.Source };
         }
         catch { await preview.DisposeAsync(); throw; }
+    }
+
+    private void RequireCapacity()
+    {
+        if (_handles.Count >= 128)
+            foreach (var id in _handles.Where(item => item.Value.Preview.IsClosed).Select(item => item.Key).ToArray())
+                _handles.Remove(id);
+        if (_stopping || _handles.Count >= 128) throw new ControlRequestException(409, "media_grant_limit");
     }
 
     internal async ValueTask<PreviewImage> CaptureAsync(AuthenticatedControlRequest request, Guid id, CancellationToken cancellation)

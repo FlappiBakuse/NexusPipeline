@@ -13,7 +13,7 @@ internal sealed class MediaControl
     private readonly ControlAuthentication authority;
     private readonly MediaUseCases media;
 
-    internal MediaControl(ControlAuthentication authority, MediaUseCases media, ContractReader contracts)
+    internal MediaControl(ControlAuthentication authority, MediaUseCases media)
     {
         this.authority = authority;
         this.media = media;
@@ -23,9 +23,9 @@ internal sealed class MediaControl
         app.MapPost("/control/v1/media/previews", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.MediaGrant); Query(context);
-            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.MediaGrantBody)).Validate();
+            var body = (await ControlRequestBody.ReadAsync(context, 4096, ControlRequestJson.Default.MediaGrantBody)).Validate();
             return Results.Json(await media.OpenAsync(request, ControlRequestBody.Uuid(body.RunId),
-                ControlRequestBody.Uuid(body.AttemptId), body.ExtensionId, body.ProviderId), NotificationUseCases.Json);
+                ControlRequestBody.Uuid(body.AttemptId)), NotificationUseCases.Json);
         });
         app.MapGet("/control/v1/media/previews/{previewId}/frame", async (HttpContext context, string previewId) =>
         {

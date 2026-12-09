@@ -26,7 +26,7 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class LivePreviewTests
 {
-    [Fact(DisplayName = "An Actual Host Serves The Installed Providers Png Only During Its Original Run And Closes The Grant")]
+    [Fact(DisplayName = "An Actual Host Grants The Original Run And Reports A Missing Native Capture Source")]
     public async Task RunsRemotePreview()
     {
         if (Environment.GetEnvironmentVariable("NEXUS_TEST_REMOTE_ACCESS") != "1")
@@ -36,12 +36,6 @@ public sealed class LivePreviewTests
         var roots = new PayloadApplyRoots(Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "host"),
             Path.Combine(instance.RuntimeRoot, "extensions"));
         MaintenanceBinaryFixture.CopyBuild(roots.HostPayloadRoot);
-        using (var installation = new InstallRuntimeFixture(savedEnabled: false, managedMode: "media-frame",
-            payloadRoots: roots, catalog: catalog))
-        {
-            await installation.InstallAsync();
-            await installation.Runtime.DisposeAsync();
-        }
         var executable = Path.Combine(roots.HostPayloadRoot, "NexusPipeline.exe");
         var marker = Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-running");
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -52,7 +46,7 @@ public sealed class LivePreviewTests
                 new DomainDatabaseInspection(instance, new()), null);
             var settingsStore = new HostSettingsStore(database); var savedSettings = settingsStore.Read();
             var enabled = new HostSettingsChange(savedSettings.Revision, savedSettings.Values with
-            { Extensions = [new("fixture-plugin", true)], Service = savedSettings.Values.Service with { AllowRemoteAccess = true } });
+            { Service = savedSettings.Values.Service with { AllowRemoteAccess = true } });
             settingsStore.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", enabled), enabled, DateTimeOffset.UtcNow);
             settingsRevision = settingsStore.Read().Revision;
             binding = Seed(database, marker);
@@ -81,17 +75,6 @@ public sealed class LivePreviewTests
                 .First(item => item.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(item));
             using var remote = new HttpClient { BaseAddress = new($"http://{address}:{client.BaseAddress.Port}"), Timeout = client.Timeout };
             remote.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            var extensionState = await client.GetStringAsync("/control/v1/extensions", deadline.Token);
-            File.WriteAllText(Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "host-extension-state.json"), extensionState);
-            using (var extension = JsonDocument.Parse(extensionState))
-            {
-                Assert.Equal(JsonValueKind.String, extension.RootElement.GetProperty("items")[0].GetProperty("activationId").ValueKind);
-                using var reconciled = await Post(remote, "/control/v1/extensions/reconcile", new
-                { extensionId = "fixture-plugin", expectedInstalledRevision = extension.RootElement.GetProperty("items")[0].GetProperty("installedRevision").GetInt64(),
-                    expectedSettingsRevision = settingsRevision }, deadline.Token);
-                Assert.True(reconciled.RootElement.GetProperty("desiredEnabled").GetBoolean());
-                Assert.Equal(JsonValueKind.String, reconciled.RootElement.GetProperty("activationId").ValueKind);
-            }
             var operation = Guid.NewGuid();
             using var accepted = await Post(remote, $"/control/v1/execution/start/{operation:D}", new
             {
@@ -102,16 +85,13 @@ public sealed class LivePreviewTests
             var attempt = accepted.RootElement.GetProperty("attemptId").GetGuid();
             while (!File.Exists(marker + ".output-ready")) await Task.Delay(20, deadline.Token);
             using var opened = await OpenWhenRegistered(remote, new
-            { format = "nexus.control.media-grant", version = 1, runId = run, attemptId = attempt, extensionId = "fixture-plugin", providerId = "frame" }, deadline.Token);
+            { format = "nexus.control.media-grant", version = 1, runId = run, attemptId = attempt }, deadline.Token);
             var preview = opened.RootElement.GetProperty("previewId").GetGuid();
             var framePath = $"/control/v1/media/previews/{preview:D}/frame";
             using var frame = await remote.GetAsync(framePath, deadline.Token);
-            Assert.Equal(200, (int)frame.StatusCode); Assert.Equal("image/png", frame.Content.Headers.ContentType!.MediaType);
-            var bytes = await frame.Content.ReadAsByteArrayAsync(deadline.Token);
-            Assert.Equal("1", Assert.Single(frame.Headers.GetValues("X-Image-Width")));
-            Assert.Equal("1", Assert.Single(frame.Headers.GetValues("X-Image-Height")));
-            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), Assert.Single(frame.Headers.GetValues("X-Content-Sha256")));
-            Assert.Equal(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/4t8AAAAASUVORK5CYII="), bytes);
+            Assert.Equal(HttpStatusCode.Conflict, frame.StatusCode);
+            using var unavailable = JsonDocument.Parse(await frame.Content.ReadAsByteArrayAsync(deadline.Token));
+            Assert.Equal("media_preview_unavailable", unavailable.RootElement.GetProperty("code").GetString());
             using var closed = await remote.PostAsync($"/control/v1/media/previews/{preview:D}/close", null, deadline.Token);
             Assert.Equal(200, (int)closed.StatusCode);
             using var stale = await remote.GetAsync(framePath, deadline.Token); Assert.Equal(404, (int)stale.StatusCode);

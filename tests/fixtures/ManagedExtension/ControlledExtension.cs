@@ -1,9 +1,6 @@
 using System.Text;
-using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Extensibility.Lifecycle;
-using NexusPipeline.Extensibility.Media;
-using NexusPipeline.Extensibility.Protocol;
 
 namespace Controlled;
 
@@ -25,8 +22,6 @@ public sealed class ManagedExtension(ExtensionActivationContext context) : IExte
             input.Nonce, SdkAssembly = typeof(IExtension).Assembly.FullName,
             SdkLocation = typeof(IExtension).Assembly.Location
         }));
-        if (input.Mode == "media-frame")
-            await context.MediaPreviews.RegisterAsync("frame", new FixedProvider(), cancellationToken);
         if (input.Mode == "throw") throw new InvalidOperationException("controlled_activation_failure");
     }
 
@@ -34,21 +29,6 @@ public sealed class ManagedExtension(ExtensionActivationContext context) : IExte
     {
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         stream.Write(bytes); stream.Flush(flushToDisk: true);
-    }
-
-    private sealed class FixedProvider : IMediaFrameProvider
-    {
-        public ValueTask<MediaFrameContent> CaptureAsync(MediaCapture request, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/4t8AAAAASUVORK5CYII=");
-            return ValueTask.FromResult(new MediaFrameContent(new MediaFrame
-            {
-                CapturedAt = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-                Format = "nexus.media.frame", Version = 1, Capture = request, MimeType = "image/png", Width = 1, Height = 1,
-                SizeBytes = bytes.Length, Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes))
-            }, new MemoryStream(bytes, writable: false)));
-        }
     }
 
     private sealed record Input(string Directory, string Nonce, string Mode);

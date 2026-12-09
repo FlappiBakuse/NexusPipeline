@@ -172,7 +172,7 @@ internal sealed record ProjectCommandBody(string Format, long Version, string Ac
     public JsonElement ProtectedInputs { get; init; }
 }
 
-internal sealed record MediaGrantBody(string Format, long Version, string RunId, string AttemptId, string ExtensionId, string ProviderId);
+internal sealed record MediaGrantBody(string Format, long Version, string RunId, string AttemptId);
 
 internal sealed record RecordRetirementBody(string Format, long Version, string OperationId, string AfterSha256, int Limit);
 

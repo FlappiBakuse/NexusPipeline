@@ -1675,7 +1675,7 @@
         "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"
       ],
       "members": [
-        {"kind":"method","name":".ctor","attributes":6278,"signature":"32:0:18:Void(NexusPipeline.Extensibility.Scheduling.IScheduleRegistrationPort,NexusPipeline.Extensibility.Secrets.IExtensionSecretPort,NexusPipeline.Extensibility.Notifications.INotificationSubmissionPort,NexusPipeline.Extensibility.Media.IMediaPreviewRegistrationPort,NexusPipeline.Extensibility.Media.IRunScreenshotPort,NexusPipeline.Extensibility.Assets.IExtensionPackageAssets,NexusPipeline.Extensibility.Assets.IExtensionRuntimeOutputs,NexusPipeline.Extensibility.State.IExtensionDocuments,NexusPipeline.Extensibility.Networking.IExtensionHttp,NexusPipeline.Extensibility.State.IExtensionImages,NexusPipeline.Extensibility.Lifecycle.IExtensionDesktop,NexusPipeline.Extensibility.Lifecycle.IExtensionActivation,NexusPipeline.Extensibility.State.ISecretDocuments,NexusPipeline.Extensibility.Notifications.INotificationTargets,NexusPipeline.Extensibility.Scheduling.IWorkTasks,NexusPipeline.Extensibility.Scheduling.IWorkEffects,NexusPipeline.Extensibility.Compilation.ICompilerRegistration,NexusPipeline.Extensibility.Emulation.IEmulatorRegistration)","parameters":[{"index":1,"name":"schedules","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":2,"name":"secrets","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":3,"name":"notifications","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":4,"name":"mediaPreviews","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":5,"name":"runScreenshots","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":6,"name":"packageAssets","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":7,"name":"runtimeOutputs","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":8,"name":"documents","attributes":4112,"constant":"NullReference:00000000"},{"index":9,"name":"http","attributes":4112,"constant":"NullReference:00000000"},{"index":10,"name":"images","attributes":4112,"constant":"NullReference:00000000"},{"index":11,"name":"desktop","attributes":4112,"constant":"NullReference:00000000"},{"index":12,"name":"activation","attributes":4112,"constant":"NullReference:00000000"},{"index":13,"name":"secretDocuments","attributes":4112,"constant":"NullReference:00000000"},{"index":14,"name":"notificationTargets","attributes":4112,"constant":"NullReference:00000000"},{"index":15,"name":"workTasks","attributes":4112,"constant":"NullReference:00000000"},{"index":16,"name":"workEffects","attributes":4112,"constant":"NullReference:00000000"},{"index":17,"name":"compilers","attributes":4112,"constant":"NullReference:00000000"},{"index":18,"name":"emulators","attributes":4112,"constant":"NullReference:00000000"}]},
+        {"kind":"method","name":".ctor","attributes":6278,"signature":"32:0:16:Void(NexusPipeline.Extensibility.Scheduling.IScheduleRegistrationPort,NexusPipeline.Extensibility.Secrets.IExtensionSecretPort,NexusPipeline.Extensibility.Notifications.INotificationSubmissionPort,NexusPipeline.Extensibility.Assets.IExtensionPackageAssets,NexusPipeline.Extensibility.Assets.IExtensionRuntimeOutputs,NexusPipeline.Extensibility.State.IExtensionDocuments,NexusPipeline.Extensibility.Networking.IExtensionHttp,NexusPipeline.Extensibility.State.IExtensionImages,NexusPipeline.Extensibility.Lifecycle.IExtensionDesktop,NexusPipeline.Extensibility.Lifecycle.IExtensionActivation,NexusPipeline.Extensibility.State.ISecretDocuments,NexusPipeline.Extensibility.Notifications.INotificationTargets,NexusPipeline.Extensibility.Scheduling.IWorkTasks,NexusPipeline.Extensibility.Scheduling.IWorkEffects,NexusPipeline.Extensibility.Compilation.ICompilerRegistration,NexusPipeline.Extensibility.Emulation.IEmulatorRegistration)","parameters":[{"index":1,"name":"schedules","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":2,"name":"secrets","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":3,"name":"notifications","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":4,"name":"packageAssets","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":5,"name":"runtimeOutputs","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},{"index":6,"name":"documents","attributes":4112,"constant":"NullReference:00000000"},{"index":7,"name":"http","attributes":4112,"constant":"NullReference:00000000"},{"index":8,"name":"images","attributes":4112,"constant":"NullReference:00000000"},{"index":9,"name":"desktop","attributes":4112,"constant":"NullReference:00000000"},{"index":10,"name":"activation","attributes":4112,"constant":"NullReference:00000000"},{"index":11,"name":"secretDocuments","attributes":4112,"constant":"NullReference:00000000"},{"index":12,"name":"notificationTargets","attributes":4112,"constant":"NullReference:00000000"},{"index":13,"name":"workTasks","attributes":4112,"constant":"NullReference:00000000"},{"index":14,"name":"workEffects","attributes":4112,"constant":"NullReference:00000000"},{"index":15,"name":"compilers","attributes":4112,"constant":"NullReference:00000000"},{"index":16,"name":"emulators","attributes":4112,"constant":"NullReference:00000000"}]},
         {"kind":"method","name":"get_Activation","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Lifecycle.IExtensionActivation()"},
         {"kind":"method","name":"get_Compilers","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Compilation.ICompilerRegistration()"},
         {"kind":"method","name":"get_Desktop","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Lifecycle.IExtensionDesktop()"},
@@ -1683,11 +1683,9 @@
         {"kind":"method","name":"get_Emulators","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Emulation.IEmulatorRegistration()"},
         {"kind":"method","name":"get_Http","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Networking.IExtensionHttp()"},
         {"kind":"method","name":"get_Images","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.State.IExtensionImages()"},
-        {"kind":"method","name":"get_MediaPreviews","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Media.IMediaPreviewRegistrationPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"method","name":"get_NotificationTargets","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Notifications.INotificationTargets()"},
         {"kind":"method","name":"get_Notifications","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Notifications.INotificationSubmissionPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"method","name":"get_PackageAssets","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Assets.IExtensionPackageAssets()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"]},
-        {"kind":"method","name":"get_RunScreenshots","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Media.IRunScreenshotPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"method","name":"get_RuntimeOutputs","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Assets.IExtensionRuntimeOutputs()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"method","name":"get_Schedules","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Scheduling.IScheduleRegistrationPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"method","name":"get_SecretDocuments","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.State.ISecretDocuments()"},
@@ -1701,11 +1699,9 @@
         {"kind":"property","name":"Emulators","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Emulation.IEmulatorRegistration()","getter":"get_Emulators:32:0:0:NexusPipeline.Extensibility.Emulation.IEmulatorRegistration()"},
         {"kind":"property","name":"Http","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Networking.IExtensionHttp()","getter":"get_Http:32:0:0:NexusPipeline.Extensibility.Networking.IExtensionHttp()"},
         {"kind":"property","name":"Images","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.State.IExtensionImages()","getter":"get_Images:32:0:0:NexusPipeline.Extensibility.State.IExtensionImages()"},
-        {"kind":"property","name":"MediaPreviews","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Media.IMediaPreviewRegistrationPort()","getter":"get_MediaPreviews:32:0:0:NexusPipeline.Extensibility.Media.IMediaPreviewRegistrationPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"property","name":"NotificationTargets","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Notifications.INotificationTargets()","getter":"get_NotificationTargets:32:0:0:NexusPipeline.Extensibility.Notifications.INotificationTargets()"},
         {"kind":"property","name":"Notifications","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Notifications.INotificationSubmissionPort()","getter":"get_Notifications:32:0:0:NexusPipeline.Extensibility.Notifications.INotificationSubmissionPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"property","name":"PackageAssets","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Assets.IExtensionPackageAssets()","getter":"get_PackageAssets:32:0:0:NexusPipeline.Extensibility.Assets.IExtensionPackageAssets()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},
-        {"kind":"property","name":"RunScreenshots","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Media.IRunScreenshotPort()","getter":"get_RunScreenshots:32:0:0:NexusPipeline.Extensibility.Media.IRunScreenshotPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"property","name":"RuntimeOutputs","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Assets.IExtensionRuntimeOutputs()","getter":"get_RuntimeOutputs:32:0:0:NexusPipeline.Extensibility.Assets.IExtensionRuntimeOutputs()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"property","name":"Schedules","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Scheduling.IScheduleRegistrationPort()","getter":"get_Schedules:32:0:0:NexusPipeline.Extensibility.Scheduling.IScheduleRegistrationPort()","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100010000"]},
         {"kind":"property","name":"SecretDocuments","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.State.ISecretDocuments()","getter":"get_SecretDocuments:32:0:0:NexusPipeline.Extensibility.State.ISecretDocuments()"},
@@ -1995,56 +1991,6 @@
         {"kind":"property","name":"Kind","attributes":0,"signature":"40:0:0:String()","getter":"get_Kind:32:0:0:String()","setter":"set_Kind:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)"},
         {"kind":"property","name":"MaximumLength","attributes":0,"signature":"40:0:0:Int32()","getter":"get_MaximumLength:32:0:0:Int32()","setter":"set_MaximumLength:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int32)"},
         {"kind":"property","name":"Path","attributes":0,"signature":"40:0:0:[System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>()","getter":"get_Path:32:0:0:[System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>()","setter":"set_Path:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void([System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>)"}
-      ]
-    },
-    {
-      "name": "NexusPipeline.Extensibility.Media.IMediaFrameProvider",
-      "attributes": 1048737,
-      "custom": [
-        "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"
-      ],
-      "members": [
-        {"kind":"method","name":"CaptureAsync","attributes":1478,"signature":"32:0:2:[System.Runtime]System.Threading.Tasks.ValueTask`1<NexusPipeline.Extensibility.Media.MediaFrameContent>(NexusPipeline.Extensibility.Protocol.MediaCapture,[System.Runtime]System.Threading.CancellationToken)","parameters":[{"index":0,"custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte[]):01000200000000010000"]},{"index":1,"name":"request"},{"index":2,"name":"cancellationToken"}]}
-      ]
-    },
-    {
-      "name": "NexusPipeline.Extensibility.Media.IMediaPreviewRegistrationPort",
-      "attributes": 1048737,
-      "custom": [
-        "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"
-      ],
-      "members": [
-        {"kind":"method","name":"RegisterAsync","attributes":1478,"signature":"32:0:3:[System.Runtime]System.Threading.Tasks.ValueTask(String,NexusPipeline.Extensibility.Media.IMediaFrameProvider,[System.Runtime]System.Threading.CancellationToken)","parameters":[{"index":1,"name":"providerId"},{"index":2,"name":"provider"},{"index":3,"name":"cancellationToken"}]}
-      ]
-    },
-    {
-      "name": "NexusPipeline.Extensibility.Media.IRunScreenshotPort",
-      "attributes": 1048737,
-      "custom": [
-        "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"
-      ],
-      "members": [
-        {"kind":"method","name":"CaptureAsync","attributes":1478,"signature":"32:0:2:[System.Runtime]System.Threading.Tasks.ValueTask`1<NexusPipeline.Extensibility.Media.MediaFrameContent>(NexusPipeline.Extensibility.Protocol.MediaCapture,[System.Runtime]System.Threading.CancellationToken)","parameters":[{"index":0,"custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte[]):01000200000000010000"]},{"index":1,"name":"request"},{"index":2,"name":"cancellationToken"}]}
-      ]
-    },
-    {
-      "name": "NexusPipeline.Extensibility.Media.MediaFrameContent",
-      "attributes": 1048833,
-      "baseType": "[System.Runtime]System.Object",
-      "interfaces": [
-        {"type":"[System.Runtime]System.IAsyncDisposable","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100000000"]}
-      ],
-      "custom": [
-        "[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100000000",
-        "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000"
-      ],
-      "members": [
-        {"kind":"method","name":".ctor","attributes":6278,"signature":"32:0:2:Void(NexusPipeline.Extensibility.Protocol.MediaFrame,[System.Runtime]System.IO.Stream)","parameters":[{"index":1,"name":"descriptor"},{"index":2,"name":"content"}]},
-        {"kind":"method","name":"DisposeAsync","attributes":486,"signature":"32:0:0:[System.Runtime]System.Threading.Tasks.ValueTask()"},
-        {"kind":"method","name":"get_Content","attributes":2182,"signature":"32:0:0:[System.Runtime]System.IO.Stream()"},
-        {"kind":"method","name":"get_Descriptor","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Protocol.MediaFrame()"},
-        {"kind":"property","name":"Content","attributes":0,"signature":"40:0:0:[System.Runtime]System.IO.Stream()","getter":"get_Content:32:0:0:[System.Runtime]System.IO.Stream()"},
-        {"kind":"property","name":"Descriptor","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Protocol.MediaFrame()","getter":"get_Descriptor:32:0:0:NexusPipeline.Extensibility.Protocol.MediaFrame()"}
       ]
     },
     {
@@ -3944,105 +3890,6 @@
         {"kind":"property","name":"TimeZoneId","attributes":0,"signature":"40:0:0:String()","getter":"get_TimeZoneId:32:0:0:String()","setter":"set_TimeZoneId:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000a74696d655a6f6e6549640000"]},
         {"kind":"property","name":"TimeoutSeconds","attributes":0,"signature":"40:0:0:Int64()","getter":"get_TimeoutSeconds:32:0:0:Int64()","setter":"set_TimeoutSeconds:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000e74696d656f75745365636f6e64730000"]},
         {"kind":"property","name":"Version","attributes":0,"signature":"40:0:0:Int64()","getter":"get_Version:32:0:0:Int64()","setter":"set_Version:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000776657273696f6e0000"]}
-      ]
-    },
-    {
-      "name": "NexusPipeline.Extensibility.Protocol.MediaCapture",
-      "attributes": 1048833,
-      "baseType": "[System.Runtime]System.Object",
-      "interfaces": [
-        {"type":"[System.Runtime]System.IEquatable`1<NexusPipeline.Extensibility.Protocol.MediaCapture>","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100000000"]}
-      ],
-      "custom": [
-        "[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100000000",
-        "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000",
-        "[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000",
-        "[System.Text.Json]System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute:32:0:1:Void([System.Text.Json]System.Text.Json.Serialization.JsonUnmappedMemberHandling):0100010000000000"
-      ],
-      "members": [
-        {"kind":"method","name":".ctor","attributes":6278,"signature":"32:0:0:Void()","custom":["[System.Runtime]System.ObsoleteAttribute:32:0:2:Void(String,Boolean):01005f436f6e7374727563746f7273206f662074797065732077697468207265717569726564206d656d6265727320617265206e6f7420737570706f7274656420696e20746869732076657273696f6e206f6620796f757220636f6d70696c65722e010000","[System.Runtime]System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute:32:0:1:Void(String):01000f52657175697265644d656d626572730000"]},
-        {"kind":"method","name":"<Clone>$","attributes":134,"signature":"32:0:0:NexusPipeline.Extensibility.Protocol.MediaCapture()"},
-        {"kind":"method","name":"Equals","attributes":198,"signature":"32:0:1:Boolean(Object)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"obj"}]},
-        {"kind":"method","name":"Equals","attributes":486,"signature":"32:0:1:Boolean(NexusPipeline.Extensibility.Protocol.MediaCapture)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"other"}]},
-        {"kind":"method","name":"GetHashCode","attributes":198,"signature":"32:0:0:Int32()"},
-        {"kind":"method","name":"ToString","attributes":198,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_AttemptId","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_Format","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_InstanceId","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_PreviewId","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_RequestId","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_RunId","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_Sequence","attributes":2182,"signature":"32:0:0:Int64()"},
-        {"kind":"method","name":"get_Version","attributes":2182,"signature":"32:0:0:Int64()"},
-        {"kind":"method","name":"op_Equality","attributes":2198,"signature":"0:0:2:Boolean(NexusPipeline.Extensibility.Protocol.MediaCapture,NexusPipeline.Extensibility.Protocol.MediaCapture)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"left"},{"index":2,"name":"right"}]},
-        {"kind":"method","name":"op_Inequality","attributes":2198,"signature":"0:0:2:Boolean(NexusPipeline.Extensibility.Protocol.MediaCapture,NexusPipeline.Extensibility.Protocol.MediaCapture)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"left"},{"index":2,"name":"right"}]},
-        {"kind":"method","name":"set_AttemptId","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Format","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_InstanceId","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_PreviewId","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_RequestId","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_RunId","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Sequence","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Version","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"property","name":"AttemptId","attributes":0,"signature":"40:0:0:String()","getter":"get_AttemptId:32:0:0:String()","setter":"set_AttemptId:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):010009617474656d707449640000"]},
-        {"kind":"property","name":"Format","attributes":0,"signature":"40:0:0:String()","getter":"get_Format:32:0:0:String()","setter":"set_Format:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):010006666f726d61740000"]},
-        {"kind":"property","name":"InstanceId","attributes":0,"signature":"40:0:0:String()","getter":"get_InstanceId:32:0:0:String()","setter":"set_InstanceId:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000a696e7374616e636549640000"]},
-        {"kind":"property","name":"PreviewId","attributes":0,"signature":"40:0:0:String()","getter":"get_PreviewId:32:0:0:String()","setter":"set_PreviewId:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):0100097072657669657749640000"]},
-        {"kind":"property","name":"RequestId","attributes":0,"signature":"40:0:0:String()","getter":"get_RequestId:32:0:0:String()","setter":"set_RequestId:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):0100097265717565737449640000"]},
-        {"kind":"property","name":"RunId","attributes":0,"signature":"40:0:0:String()","getter":"get_RunId:32:0:0:String()","setter":"set_RunId:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000572756e49640000"]},
-        {"kind":"property","name":"Sequence","attributes":0,"signature":"40:0:0:Int64()","getter":"get_Sequence:32:0:0:Int64()","setter":"set_Sequence:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000873657175656e63650000"]},
-        {"kind":"property","name":"Version","attributes":0,"signature":"40:0:0:Int64()","getter":"get_Version:32:0:0:Int64()","setter":"set_Version:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000776657273696f6e0000"]}
-      ]
-    },
-    {
-      "name": "NexusPipeline.Extensibility.Protocol.MediaFrame",
-      "attributes": 1048833,
-      "baseType": "[System.Runtime]System.Object",
-      "interfaces": [
-        {"type":"[System.Runtime]System.IEquatable`1<NexusPipeline.Extensibility.Protocol.MediaFrame>","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100000000"]}
-      ],
-      "custom": [
-        "[System.Runtime]System.Runtime.CompilerServices.NullableAttribute:32:0:1:Void(Byte):0100000000",
-        "[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100010000",
-        "[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000",
-        "[System.Text.Json]System.Text.Json.Serialization.JsonUnmappedMemberHandlingAttribute:32:0:1:Void([System.Text.Json]System.Text.Json.Serialization.JsonUnmappedMemberHandling):0100010000000000"
-      ],
-      "members": [
-        {"kind":"method","name":".ctor","attributes":6278,"signature":"32:0:0:Void()","custom":["[System.Runtime]System.ObsoleteAttribute:32:0:2:Void(String,Boolean):01005f436f6e7374727563746f7273206f662074797065732077697468207265717569726564206d656d6265727320617265206e6f7420737570706f7274656420696e20746869732076657273696f6e206f6620796f757220636f6d70696c65722e010000","[System.Runtime]System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute:32:0:1:Void(String):01000f52657175697265644d656d626572730000"]},
-        {"kind":"method","name":"<Clone>$","attributes":134,"signature":"32:0:0:NexusPipeline.Extensibility.Protocol.MediaFrame()"},
-        {"kind":"method","name":"Equals","attributes":198,"signature":"32:0:1:Boolean(Object)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"obj"}]},
-        {"kind":"method","name":"Equals","attributes":486,"signature":"32:0:1:Boolean(NexusPipeline.Extensibility.Protocol.MediaFrame)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"other"}]},
-        {"kind":"method","name":"GetHashCode","attributes":198,"signature":"32:0:0:Int32()"},
-        {"kind":"method","name":"ToString","attributes":198,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_Capture","attributes":2182,"signature":"32:0:0:NexusPipeline.Extensibility.Protocol.MediaCapture()"},
-        {"kind":"method","name":"get_CapturedAt","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_Format","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_Height","attributes":2182,"signature":"32:0:0:Int64()"},
-        {"kind":"method","name":"get_MimeType","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_Sha256","attributes":2182,"signature":"32:0:0:String()"},
-        {"kind":"method","name":"get_SizeBytes","attributes":2182,"signature":"32:0:0:Int64()"},
-        {"kind":"method","name":"get_Version","attributes":2182,"signature":"32:0:0:Int64()"},
-        {"kind":"method","name":"get_Width","attributes":2182,"signature":"32:0:0:Int64()"},
-        {"kind":"method","name":"op_Equality","attributes":2198,"signature":"0:0:2:Boolean(NexusPipeline.Extensibility.Protocol.MediaFrame,NexusPipeline.Extensibility.Protocol.MediaFrame)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"left"},{"index":2,"name":"right"}]},
-        {"kind":"method","name":"op_Inequality","attributes":2198,"signature":"0:0:2:Boolean(NexusPipeline.Extensibility.Protocol.MediaFrame,NexusPipeline.Extensibility.Protocol.MediaFrame)","custom":["[System.Runtime]System.Runtime.CompilerServices.NullableContextAttribute:32:0:1:Void(Byte):0100020000"],"parameters":[{"index":1,"name":"left"},{"index":2,"name":"right"}]},
-        {"kind":"method","name":"set_Capture","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(NexusPipeline.Extensibility.Protocol.MediaCapture)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_CapturedAt","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Format","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Height","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_MimeType","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Sha256","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_SizeBytes","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Version","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"method","name":"set_Width","attributes":2182,"signature":"32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","parameters":[{"index":1,"name":"value"}]},
-        {"kind":"property","name":"Capture","attributes":0,"signature":"40:0:0:NexusPipeline.Extensibility.Protocol.MediaCapture()","getter":"get_Capture:32:0:0:NexusPipeline.Extensibility.Protocol.MediaCapture()","setter":"set_Capture:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(NexusPipeline.Extensibility.Protocol.MediaCapture)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):010007636170747572650000"]},
-        {"kind":"property","name":"CapturedAt","attributes":0,"signature":"40:0:0:String()","getter":"get_CapturedAt:32:0:0:String()","setter":"set_CapturedAt:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000a636170747572656441740000"]},
-        {"kind":"property","name":"Format","attributes":0,"signature":"40:0:0:String()","getter":"get_Format:32:0:0:String()","setter":"set_Format:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):010006666f726d61740000"]},
-        {"kind":"property","name":"Height","attributes":0,"signature":"40:0:0:Int64()","getter":"get_Height:32:0:0:Int64()","setter":"set_Height:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):0100066865696768740000"]},
-        {"kind":"property","name":"MimeType","attributes":0,"signature":"40:0:0:String()","getter":"get_MimeType:32:0:0:String()","setter":"set_MimeType:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):0100086d696d65547970650000"]},
-        {"kind":"property","name":"Sha256","attributes":0,"signature":"40:0:0:String()","getter":"get_Sha256:32:0:0:String()","setter":"set_Sha256:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(String)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):0100067368613235360000"]},
-        {"kind":"property","name":"SizeBytes","attributes":0,"signature":"40:0:0:Int64()","getter":"get_SizeBytes:32:0:0:Int64()","setter":"set_SizeBytes:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000973697a6542797465730000"]},
-        {"kind":"property","name":"Version","attributes":0,"signature":"40:0:0:Int64()","getter":"get_Version:32:0:0:Int64()","setter":"set_Version:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000776657273696f6e0000"]},
-        {"kind":"property","name":"Width","attributes":0,"signature":"40:0:0:Int64()","getter":"get_Width:32:0:0:Int64()","setter":"set_Width:32:0:1:modreq([System.Runtime]System.Runtime.CompilerServices.IsExternalInit)Void(Int64)","custom":["[System.Runtime]System.Runtime.CompilerServices.RequiredMemberAttribute:32:0:0:Void():01000000","[System.Text.Json]System.Text.Json.Serialization.JsonPropertyNameAttribute:32:0:1:Void(String):01000577696474680000"]}
       ]
     },
     {

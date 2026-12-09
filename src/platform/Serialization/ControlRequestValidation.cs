@@ -26,8 +26,7 @@ internal static class ControlRequestValidation
     internal static MediaGrantBody Validate(this MediaGrantBody body)
     {
         Envelope(body.Format, body.Version, "media-grant");
-        Require(IsUuid(body.RunId) && IsUuid(body.AttemptId) && ExtensionKey(body.ExtensionId) &&
-            Text(body.ProviderId, 1, 120));
+        Require(IsUuid(body.RunId) && IsUuid(body.AttemptId));
         return body;
     }
 

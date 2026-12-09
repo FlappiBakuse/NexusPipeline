@@ -17,6 +17,26 @@ public sealed class ContractBoundaryTests
     private static readonly ContractReader Reader = new();
 
     [Theory]
+    [InlineData("", true)]
+    [InlineData(",\"extensionId\":\"example-managed\"", false)]
+    [InlineData(",\"providerId\":\"current-task\"", false)]
+    public void MediaGrantBindsOnlyRunAndAttempt(string extra, bool valid)
+    {
+        var run = Guid.NewGuid();
+        var attempt = Guid.NewGuid();
+        var bytes = Encoding.UTF8.GetBytes(
+            $"{{\"format\":\"nexus.control.media-grant\",\"version\":1,\"runId\":\"{run:D}\",\"attemptId\":\"{attempt:D}\"{extra}}}");
+        MediaGrantBody Read() => ControlRequestJson.Read(bytes, ControlRequestJson.Default.MediaGrantBody).Validate();
+        if (!valid) Assert.Throws<JsonException>(Read);
+        else
+        {
+            var grant = Read();
+            Assert.Equal(run.ToString("D"), grant.RunId);
+            Assert.Equal(attempt.ToString("D"), grant.AttemptId);
+        }
+    }
+
+    [Theory]
     [InlineData("\"kind\":\"script\",\"scriptId\":\"1b30ed84-9c99-4a6a-b485-6ab019117381\"", true)]
     [InlineData("\"kind\":\"script\"", false)]
     [InlineData("\"kind\":\"script\",\"scriptId\":null", false)]

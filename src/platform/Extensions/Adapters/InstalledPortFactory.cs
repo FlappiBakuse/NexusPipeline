@@ -11,11 +11,9 @@ using NexusPipeline.Platform.Storage;
 using NexusPipeline.Extensibility.Notifications;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Scheduling;
-using NexusPipeline.Core.Media;
 using NexusPipeline.Core.Desktop;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Extensibility.Secrets;
-using NexusPipeline.Extensibility.Media;
 using NexusPipeline.Extensibility.Scheduling;
 using System.Text.Json;
 using NexusPipeline.Extensibility.Compilation;
@@ -71,10 +69,6 @@ public sealed class InstalledPortFactory
             new LazyNotificationPort(_dependencies.Scheduling, manifest, scope, consumption);
         var secrets = _dependencies.Secrets is null || _dependencies.SecretAuthorization is null ? null :
             new ExtensionSecretPort(manifest, scope, _dependencies.SecretAuthorization, _dependencies.Secrets, _contracts);
-        var previews = _dependencies.MediaPreviews is null ? null :
-            new MediaRegistrationPort(manifest, scope, _dependencies.MediaPreviews, _contracts);
-        var screenshots = _dependencies.RunFrames is null || _dependencies.RunMediaAuthorization is null ? null :
-            new RunScreenshotPort(manifest, scope, _dependencies.RunFrames, _dependencies.RunMediaAuthorization, _contracts);
         var effects = _dependencies.Scheduling is null || secrets is null ? null : new WorkEffectPort(_instance, _database, _resources,
             consumption, _dependencies.Scheduling, secrets, _dependencies.Secrets!, manifest.ExtensionId,
             manifest.Capabilities.Contains("schedule.register", StringComparer.Ordinal));
@@ -82,8 +76,6 @@ public sealed class InstalledPortFactory
             schedules is null ? unavailable : new InstalledSchedulePort(source, consumption, schedules, _dependencies.Scheduling!, scope),
             secrets is null ? unavailable : new InstalledSecretPort(consumption, secrets),
             notifications is null || _lease.IsSimulation ? unavailable : new InstalledNotificationPort(consumption, notifications),
-            previews is null ? unavailable : new InstalledMediaPort(source, consumption, previews),
-            screenshots is null ? unavailable : new InstalledScreenshotPort(consumption, screenshots),
             source.CaptureAssets(scope, consumption),
             new ExtensionOutputDirectories(_instance, source, scope, consumption),
             new InstalledDocumentPort(_database, _resources, consumption, manifest.ExtensionId,
@@ -145,8 +137,8 @@ internal sealed class InstalledNotificationTargets(InstalledExtensionConsumption
 
 // Missing runtime dependencies stay unavailable.
 public sealed record InstalledPortDependencies(PersistentScheduleService? Scheduling,
-    SecretFieldService? Secrets, ISecretAccessPolicy? SecretAuthorization, MediaPreviewRegistry? MediaPreviews,
-    IMediaFrameSource? RunFrames, IRunMediaAuthorization? RunMediaAuthorization, Func<HttpClient>? CreateHttpClient,
+    SecretFieldService? Secrets, ISecretAccessPolicy? SecretAuthorization,
+    Func<HttpClient>? CreateHttpClient,
     DesktopPresence? Desktop, NativeClientSessions? NativeClients, BrowserLoginSessions? BrowserLogins);
 
 [SupportedOSPlatform("windows")]
@@ -189,11 +181,9 @@ internal sealed class InstalledSecretPort(InstalledExtensionConsumption consumpt
 }
 
 internal sealed class UnavailableExtensionPorts : IScheduleRegistrationPort, IExtensionSecretPort,
-    INotificationSubmissionPort, IMediaPreviewRegistrationPort, IRunScreenshotPort
+    INotificationSubmissionPort
 {
     public ValueTask RegisterAsync(string providerId, IScheduledWorkHandler handler, CancellationToken cancellationToken)
-        => throw Unavailable();
-    public ValueTask RegisterAsync(string providerId, IMediaFrameProvider provider, CancellationToken cancellationToken)
         => throw Unavailable();
     public ValueTask<SecretFieldState> GetStateAsync(Guid subjectId, string field, CancellationToken cancellationToken)
         => throw Unavailable();
@@ -205,8 +195,6 @@ internal sealed class UnavailableExtensionPorts : IScheduleRegistrationPort, IEx
         SecretChange change, CancellationToken cancellationToken)
     { change?.Dispose(); throw Unavailable(); }
     public ValueTask<NotificationAcceptance> SubmitAsync(NotificationSubmission submission, CancellationToken cancellationToken)
-        => throw Unavailable();
-    public ValueTask<MediaFrameContent> CaptureAsync(MediaCapture request, CancellationToken cancellationToken)
         => throw Unavailable();
     private static IOException Unavailable() => new("extension_port_dependency_unavailable");
 }

@@ -182,6 +182,7 @@ export const iconPaths: Record<string, string> = {
   user: '<circle cx="12" cy="8" r="3.25"/><path d="M5.5 20c.8-3.7 3-5.5 6.5-5.5s5.7 1.8 6.5 5.5"/>',
   queues: '<path d="M5 6h14M5 12h14M5 18h14"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="3"/>',
   dispatch: '<path d="m8 5 11 7-11 7z"/>',
+  pause: '<path d="M9 5v14m6-14v14"/>',
   history: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2M4.5 5.5 3 4"/>',
   plugins: '<path d="M9 3H4v6h2a2 2 0 1 1 0 4H4v7h6v-2a2 2 0 1 1 4 0v2h6v-7h-2a2 2 0 1 1 0-4h2V3h-7v2a2 2 0 1 1-4 0z"/>',
   checkin: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M4 10h16m-12 5 3 3 5-5"/>',

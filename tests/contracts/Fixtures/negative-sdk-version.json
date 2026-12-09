@@ -9,8 +9,7 @@
   "minHostVersion": "0.18.0",
   "sdkVersion": "2.3",
   "capabilities": [
-    "ui.contribute",
-    "media.capture"
+    "ui.contribute"
   ],
   "permissions": {
     "fileAccess": [

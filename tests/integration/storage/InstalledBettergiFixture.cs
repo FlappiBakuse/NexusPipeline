@@ -29,7 +29,7 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
     {
         var secretPolicy = new SecretAccessPolicy(Source.Instance, Source.Database, Source.Lease, Execution.Resources);
         Installation = new(managedPayloadEdit: Inputs.Populate, catalog: Execution.CreateCatalog(),
-            portDependencies: new(null, null, secretPolicy, null, null, null, null, null, null, null),
+            portDependencies: new(null, null, secretPolicy, null, null, null, null),
             originalManifest: Inputs.Manifest, originalManifestBytes: Inputs.ManifestBytes,
             payloadRoots: new(AppContext.BaseDirectory, Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
         Adapters = new(Source.Instance, Source.Database, Source.Lease, Execution.Resources, new(),

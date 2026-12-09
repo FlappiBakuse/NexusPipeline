@@ -16,8 +16,6 @@ public sealed record RunMediaContext
     }
 }
 
-public sealed record MediaCaptureRequest(RunMediaContext Context, Guid PreviewId, Guid RequestId, long Sequence, string ExtensionId);
-
 public sealed class PreviewImage
 {
     private readonly byte[] _png;
@@ -39,12 +37,9 @@ public sealed class PreviewImage
     }
 }
 
-public interface IMediaFrameSource
-{
-    ValueTask<PreviewImage> CaptureAsync(MediaCaptureRequest request, CancellationToken cancellationToken);
-}
+public enum PreviewAvailability { WaitingForGame, WindowNotReady, EmulatorNotReady, Unavailable }
 
-public interface IRunMediaAuthorization
+public sealed class PreviewUnavailableException(PreviewAvailability state) : Exception("media_preview_not_ready")
 {
-    void AssertAllowed(RunMediaContext context, string extensionId);
+    public PreviewAvailability State { get; } = state;
 }

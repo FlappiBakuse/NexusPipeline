@@ -254,7 +254,7 @@ export interface ExtensionManifest {
   readonly minHostVersion: string;
   readonly sdkVersion: "0.1.0";
   readonly contractFingerprint: string;
-  readonly capabilities: ReadonlyArray<"ui.contribute" | "execution.drive" | "emulator.provide" | "target.android" | "task.adapt" | "configuration.edit" | "schedule.register" | "notification.submit" | "media.capture" | "source.compile">;
+  readonly capabilities: ReadonlyArray<"ui.contribute" | "execution.drive" | "emulator.provide" | "target.android" | "task.adapt" | "configuration.edit" | "schedule.register" | "notification.submit" | "source.compile">;
   readonly permissions: ExtensionManifestPermissions;
   readonly managed?: ExtensionManifestManaged;
   readonly specialized?: ExtensionManifestSpecialized;
@@ -368,29 +368,6 @@ export interface ManualWorkTask {
   readonly timeoutSeconds: number;
   readonly notificationTaskIds: ReadonlyArray<string>;
   readonly scheduledTaskIds: ReadonlyArray<string>;
-}
-
-export interface MediaCapture {
-  readonly format: "nexus.media.capture";
-  readonly version: 1;
-  readonly instanceId: string;
-  readonly runId: string;
-  readonly attemptId: string;
-  readonly previewId: string;
-  readonly requestId: string;
-  readonly sequence: number;
-}
-
-export interface MediaFrame {
-  readonly format: "nexus.media.frame";
-  readonly version: 1;
-  readonly capture: MediaCapture;
-  readonly mimeType: "image/png";
-  readonly width: number;
-  readonly height: number;
-  readonly sizeBytes: number;
-  readonly sha256: string;
-  readonly capturedAt: string;
 }
 
 export interface NotificationSubmission {

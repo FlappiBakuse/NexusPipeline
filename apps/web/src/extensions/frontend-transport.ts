@@ -1,5 +1,5 @@
-import type { FrontendTransport, FrontendImage, FrontendPreview, SurfaceContext } from '@nexuspipeline/extension-sdk';
-import { ControlFailure, ControlClient, objectValue, stringValue } from '../control/client';
+import type { FrontendTransport, FrontendImage, SurfaceContext } from '@nexuspipeline/extension-sdk';
+import { ControlClient, objectValue } from '../control/client';
 import type { MediaPool } from '../control/media-pool';
 
 export class InstalledTransport implements FrontendTransport {
@@ -66,44 +66,6 @@ export class InstalledTransport implements FrontendTransport {
     active.throwIfAborted(); this.notify(); return result;
   }
 
-  async preview(context: SurfaceContext, providerId: string, signal: AbortSignal): Promise<FrontendPreview> {
-    this.require(providerId);
-    const active = AbortSignal.any([this.signal, signal]);
-    active.throwIfAborted();
-    if (!context.runId || !context.attemptId) return { state: 'waiting_run' };
-    // Keep the renderer available to close the server grant after the frame read settles.
-    return this.client.trackExternalWrite(async () => {
-      const grant = await this.client.write('/control/v1/media/previews', {
-        format: 'nexus.control.media-grant', version: 1, runId: context.runId, attemptId: context.attemptId,
-        extensionId: this.extensionId, providerId
-      }, objectValue);
-      const previewId = stringValue(grant.previewId);
-      let image: FrontendImage | undefined;
-      try {
-        active.throwIfAborted();
-        if (grant.runId !== context.runId || grant.attemptId !== context.attemptId)
-          throw new Error('media_preview_identity_invalid');
-        image = await this.media.acquire('/control/v1/media/previews/' + previewId + '/frame', active);
-        active.throwIfAborted();
-        if (!image.capturedAt || !Number.isFinite(Date.parse(image.capturedAt)) || image.height > 360)
-          throw new Error('media_preview_response_invalid');
-        return { state: 'ready', capturedAt: image.capturedAt, image: { ...image,
-          ...(grant.source === 'pc_game' || grant.source === 'emulator' ? { source: grant.source } : {}) } };
-      } catch (error) {
-        image?.release();
-        active.throwIfAborted();
-        if (error instanceof ControlFailure && error.status === 409) {
-          const state = previewStates[error.code];
-          if (state) return { state };
-        }
-        throw error;
-      } finally {
-        try { await this.client.write('/control/v1/media/previews/' + previewId + '/close', null, objectValue); }
-        catch (error) { image?.release(); throw error; }
-      }
-    });
-  }
-
   subscribe(listener: () => void): () => void {
     this.signal.throwIfAborted();
     this.listeners.add(listener);
@@ -119,13 +81,6 @@ export class InstalledTransport implements FrontendTransport {
     if (!/^[a-z][a-z0-9-]{0,79}$/.test(operation)) throw new Error('extension_operation_invalid');
   }
 }
-
-const previewStates: Record<string, Exclude<FrontendPreview['state'], 'ready'> | undefined> = {
-  media_waiting_for_game: 'waiting_for_game',
-  media_window_not_ready: 'window_not_ready',
-  media_emulator_not_ready: 'emulator_not_ready',
-  media_preview_unavailable: 'unavailable'
-};
 
 export interface ProjectDraftBinding {
   userId: string;

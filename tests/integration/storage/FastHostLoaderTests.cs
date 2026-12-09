@@ -59,7 +59,7 @@ public sealed class FastHostLoaderTests
         var secrets = new SecretAccessPolicy(source.Instance, source.Database, source.Lease, fixture.Resources);
         await using var runtime = new ExtensionRuntimeLifecycle(source.Instance, source.Database, source.Lease,
             contracts, roots, fixture.Resources, fixture.Index, providers, null);
-        runtime.ConfigurePorts(new(null, null, secrets, null, null, null, null, null, null, null));
+        runtime.ConfigurePorts(new(null, null, secrets, null, null, null, null));
         SavePreference(source.Settings, "game-checkin", false);
         var adapters = runtime.CreateAdapterService(secrets);
         await runtime.StartAsync(default);

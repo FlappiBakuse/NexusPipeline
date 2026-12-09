@@ -35,6 +35,6 @@ SDK 只向插件传递显式资源所有权，不暴露 DI 容器、Core 内部�
 
 ## 媒体预览与控制面
 
-`IMediaPreviewRegistrationPort` 注册媒体预览提供者，激活成功前不可见；`IRunScreenshotPort` 每次调用实时复核运行授权，`nexus.media.capture` 与 `nexus.media.frame` 绑定 instance、run、attempt、预览与单次请求。单帧 PNG 上限 8 MiB，完整核验摘要、尺寸、像素预算、数据流与格式，关闭预览或撤销权限后立即拒绝迟到帧。执行归档截图（`source` / `root` / `collected`）与实时媒体预览授权彼此独立，互不授予设备控制权。
+实时画面由宿主控制面提供。`nexus.control.media-grant` 将预览授权绑定到实例、运行、尝试与请求主体。每次抓帧复核当前步骤和授权，单帧 PNG 上限 8 MiB，预览高度上限 360 像素。步骤结束或预览关闭时取消在途抓帧。执行归档截图（`source` / `root` / `collected`）使用独立授权。
 
 `/control/v1/capabilities` 公开当前客户端可用能力；桌面会话与原生动作授权见[桌面原生授权](desktop-authorization.md)。Web、CLI、MCP 与媒体入口统一遵循[控制面启动与请求边界](control-http.md)。产品不保留旧格式读取器、旧 `/api` 路由或旧 SDK 别名。

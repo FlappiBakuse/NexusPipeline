@@ -129,7 +129,7 @@ internal static class ControlExceptionBoundary
                 InvalidOperationException { Message: "notification_resource_conflict" } => (409, "resource_conflict"),
                 InvalidOperationException { Message: "notification_host_unavailable" } => (409, "host_unavailable"),
                 InvalidOperationException { Message: "notification_revision_conflict" } => (409, "revision_conflict"),
-                InvalidOperationException { Message: "media_provider_unavailable" or "media_preview_closed" or "media_capture_in_progress" } => (409, "media_unavailable"),
+                InvalidOperationException { Message: "media_capture_in_progress" } => (409, "media_unavailable"),
                 JsonException or ArgumentException or InvalidDataException or AutomationDefinitionException => (400, "request_invalid"),
                 RetiredContentException => (410, "record_content_retired"),
                 ExecutionSelectionException { Message: "execution_catalog_revision_conflict" or "execution_settings_revision_conflict" } => (409, "revision_conflict"),

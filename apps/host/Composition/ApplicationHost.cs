@@ -134,9 +134,8 @@ internal static class ApplicationHost
         using var nativeClients = new NexusPipeline.Core.Desktop.NativeClientSessions(instance.InstanceId);
         await using var browserLogins = new NexusPipeline.Core.Desktop.BrowserLoginSessions(null);
         extensions.ConfigurePorts(simulation
-            ? new(services.Scheduling, secretService, extensionSecrets, null, null, null, DebugOfflineHttp.Create, null, null, null)
-            : new(services.Scheduling, secretService, extensionSecrets, services.LiveMedia.Previews,
-                services.LiveMedia, services.LiveMedia, updateNetwork.CreateClient, desktopPresence, nativeClients, browserLogins));
+            ? new(services.Scheduling, secretService, extensionSecrets, DebugOfflineHttp.Create, null, null, null)
+            : new(services.Scheduling, secretService, extensionSecrets, updateNetwork.CreateClient, desktopPresence, nativeClients, browserLogins));
         var taskAdapters = extensions.CreateAdapterService(extensionSecrets);
         var projectCompilation = new ProjectCompilationService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator,
             new NexusPipeline.Platform.Security.SecretDocumentService(instance, runtime.Database, instanceLease, resources,
@@ -308,7 +307,7 @@ internal static class ApplicationHost
         new NativeConfigurationControl(controlAuthority, editorSources, configurationEdits).Map(app);
         new ConfigurationImportControl(controlAuthority, configurationImports).Map(app);
         await using var mediaControl = new NexusPipeline.Host.Control.Media.MediaUseCases(instance.InstanceId, services.LiveMedia);
-        new MediaControl(controlAuthority, mediaControl, contracts).Map(app);
+        new MediaControl(controlAuthority, mediaControl).Map(app);
         var doctor = new RuntimeDoctor(instance, runtime.Database, runtime.Recovery, null)
             { Configuration = configuration };
         var runtimeUseCases = new NexusPipeline.Host.Control.Runtime.RuntimeUseCases(doctor, execution, services.Notifications,

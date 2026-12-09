@@ -42,7 +42,6 @@ internal sealed class InstallRuntimeFixture : IDisposable
             {
                 if (managedMode is not null && originalManifest is null) manifest["managed"]!["entryType"] =
                     managedMode == "no-context" ? "Controlled.NoContextExtension" : "Controlled.ManagedExtension";
-                if (managedMode is "media-wait" or "media-frame") manifest["capabilities"] = new System.Text.Json.Nodes.JsonArray("media.capture");
                 if (managedMode == "schedule-wait") manifest["capabilities"] = new System.Text.Json.Nodes.JsonArray("schedule.register");
                 if (managedMode is "frontend" or "frontend-ready")
                 {
@@ -113,7 +112,7 @@ internal sealed class InstallRuntimeFixture : IDisposable
             Runtime = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources, owner.Index,
                 providers, release, existingActivator);
             if (existingActivator is null)
-                Runtime.ConfigurePorts(portDependencies ?? new(null, null, null, null, null, null, null, null, null, null));
+                Runtime.ConfigurePorts(portDependencies ?? new(null, null, null, null, null, null, null));
             Installer = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources, Runtime);
             var signed = owner.Store.ReadCached(channel)!;
             Request = new(PayloadAction.Install, extensionId, 0, new HostSettingsStore(owner.Database).Read().Revision,

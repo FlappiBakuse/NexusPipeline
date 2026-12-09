@@ -6,7 +6,7 @@ internal static class WindowCaptureFixture
 
     internal static int Run(string[] args)
     {
-        if (args is not [_] && args is not [_, "static-frame" or "retry-static-frame"]) return 2;
+        if (args is not [_] && args is not [_, "static-frame" or "retry-static-frame" or "wide-frame"]) return 2;
         var report = args is [var path, "retry-static-frame"] ? path + "." + Environment.ProcessId : args[0];
         OwnedFixtureEvidence.RequirePath(report);
         var name = "NexusCaptureFixture-" + Guid.NewGuid().ToString("N");
@@ -15,7 +15,7 @@ internal static class WindowCaptureFixture
             Instance = module, ClassName = name, Background = new IntPtr(6) };
         if (RegisterClassExW(ref registration) == 0) return 3;
         const uint style = 0x00cf0000;
-        var bounds = new Rect { Right = 640, Bottom = 480 };
+        var bounds = new Rect { Right = 640, Bottom = args is [_, "wide-frame"] ? 360 : 480 };
         if (!AdjustWindowRect(ref bounds, style, false, 0)) return 4;
         var window = CreateWindowExW(0, name, "NexusPipeline owned capture fixture", style,
             40, 40, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top,

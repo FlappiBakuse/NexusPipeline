@@ -1,5 +1,4 @@
 using NexusPipeline.Extensibility.Assets;
-using NexusPipeline.Extensibility.Media;
 using NexusPipeline.Extensibility.Notifications;
 using NexusPipeline.Extensibility.Scheduling;
 using NexusPipeline.Extensibility.Secrets;
@@ -19,10 +18,6 @@ public sealed class ExtensionActivationContext
     public IExtensionSecretPort Secrets { get; }
     /// <summary>Acceptance binds saved targets and never asserts external delivery.</summary>
     public INotificationSubmissionPort Notifications { get; }
-    /// <summary>Provider callbacks are drained before activation resources can be released.</summary>
-    public IMediaPreviewRegistrationPort MediaPreviews { get; }
-    /// <summary>Every request remains bound to current run and host media authorization.</summary>
-    public IRunScreenshotPort RunScreenshots { get; }
     /// <summary>Only the original verified package tree is exposed through owned read leases.</summary>
     public IExtensionPackageAssets PackageAssets { get; }
     /// <summary>Writable output paths belong to this activation rather than its package.</summary>
@@ -52,8 +47,7 @@ public sealed class ExtensionActivationContext
 
     /// <summary>The host supplies one immutable binding so an extension cannot select another service owner.</summary>
     public ExtensionActivationContext(IScheduleRegistrationPort schedules, IExtensionSecretPort secrets,
-        INotificationSubmissionPort notifications, IMediaPreviewRegistrationPort mediaPreviews,
-        IRunScreenshotPort runScreenshots, IExtensionPackageAssets packageAssets, IExtensionRuntimeOutputs runtimeOutputs,
+        INotificationSubmissionPort notifications, IExtensionPackageAssets packageAssets, IExtensionRuntimeOutputs runtimeOutputs,
         IExtensionDocuments? documents = null, IExtensionHttp? http = null, IExtensionImages? images = null,
         IExtensionDesktop? desktop = null, IExtensionActivation? activation = null, ISecretDocuments? secretDocuments = null,
         INotificationTargets? notificationTargets = null, IWorkTasks? workTasks = null, IWorkEffects? workEffects = null,
@@ -62,8 +56,6 @@ public sealed class ExtensionActivationContext
         Schedules = schedules ?? throw new ArgumentNullException(nameof(schedules));
         Secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         Notifications = notifications ?? throw new ArgumentNullException(nameof(notifications));
-        MediaPreviews = mediaPreviews ?? throw new ArgumentNullException(nameof(mediaPreviews));
-        RunScreenshots = runScreenshots ?? throw new ArgumentNullException(nameof(runScreenshots));
         PackageAssets = packageAssets ?? throw new ArgumentNullException(nameof(packageAssets));
         RuntimeOutputs = runtimeOutputs ?? throw new ArgumentNullException(nameof(runtimeOutputs));
         Documents = documents; Http = http; Images = images; Desktop = desktop; Activation = activation; SecretDocuments = secretDocuments;

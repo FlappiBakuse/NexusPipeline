@@ -39,25 +39,13 @@ async function until(check, message, timeout = 30000) {
   const deadline = Date.now() + timeout;
   while (!await check()) { if (Date.now() > deadline) throw Error(message); await delay(50); }
 }
-async function enabled(value) {
-  const settings = await json('/control/v1/settings');
-  settings.saved.values.extensions = settings.saved.values.extensions.map(item => ({ ...item,
-    enabled: item.extensionId === 'live-screenshot' ? value : item.enabled }));
-  await json('/control/v1/settings', { format: 'nexus.control.host-settings', version: 1,
-    operationId: crypto.randomUUID(), expectedRevision: settings.saved.revision, values: settings.saved.values });
-  const catalog = await json('/control/v1/extensions');
-  const installed = catalog.items.find(item => item.extensionId === 'live-screenshot');
-  const current = await json('/control/v1/settings');
-  await json('/control/v1/extensions/reconcile', { extensionId: 'live-screenshot',
-    expectedInstalledRevision: installed.installedRevision, expectedSettingsRevision: current.saved.revision });
-}
 async function cancel(run) {
   return json(`/control/v1/execution/${run.operationId}/cancel/${crypto.randomUUID()}`,
     { format: 'nexus.control.execution-cancellation', version: 1, runId: run.runId, attemptId: run.attemptId });
 }
 try {
   browser = await chromium.launch({ executablePath: executable, headless: true });
-  page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(30000); page.on('pageerror', error => errors.push(String(error)));
   page.on('response', async response => {
     if (response.status() >= 400) httpFailures.push({ path: new URL(response.url()).pathname, status: response.status(), at: Date.now() });
@@ -90,7 +78,6 @@ try {
     }
   });
   await page.goto(input.address);
-  await page.waitForFunction(() => document.querySelector('style[data-extension-id="live-screenshot"]'));
   await page.locator('a[href="#/dispatch"]').first().click();
   await waitForRecovery(readControl, waitForReady);
   for (const bindingId of input.context.bindings) {
@@ -137,12 +124,38 @@ try {
   slow = false;
   await page.locator('a[href="#/dispatch"]').first().click();
   await until(() => page.locator('.running-item .screenshot-image:visible').count().then(count => count === 2), 'restored_frames_missing');
-  await enabled(false);
-  await page.waitForFunction(() => !document.querySelector('style[data-extension-id="live-screenshot"]'));
-  await delay(1000); const stopped = requests.length; await delay(5500); assert.equal(requests.length, stopped);
-  await enabled(true);
-  await until(() => page.locator('.running-item .screenshot-image:visible').count().then(count => count === 2), 'reactivated_frames_missing');
-  checks.push('disable stops requests and renewed activation obtains two new current frames');
+  const item = page.locator('.running-item').first();
+  const panel = item.locator('.screenshot-panel');
+  const geometry = () => item.evaluate(element => {
+    const log = element.querySelector('.script-log-live').getBoundingClientRect();
+    const screenshot = element.querySelector('.screenshot-panel').getBoundingClientRect();
+    return { topDifference: screenshot.top - log.top, bottomDifference: screenshot.bottom - log.bottom, height: log.height,
+      horizontalOverflow: document.documentElement.scrollWidth - innerWidth };
+  });
+  const initial = await geometry();
+  assert.equal(initial.topDifference, 0); assert.equal(initial.bottomDifference, 0); assert.equal(initial.horizontalOverflow, 0);
+  const separator = await item.locator('.log-resize').boundingBox();
+  await page.mouse.move(separator.x + separator.width / 2, separator.y + separator.height / 2);
+  await page.mouse.down(); await page.mouse.move(separator.x + separator.width / 2, separator.y + 48); await page.mouse.up();
+  const resized = await geometry();
+  assert.equal(resized.topDifference, 0); assert.equal(resized.bottomDifference, 0);
+  assert.ok(resized.height > initial.height);
+  await page.screenshot({ path: path.join(input.output, '05-running-log-screenshot-aligned.png') });
+  fs.writeFileSync(path.join(input.output, 'running-geometry.json'), JSON.stringify({ initial, resized }, null, 2));
+  checks.push('log and preview borders align before and after a pointer resize');
+  await panel.getByRole('button', { name: '暂停预览' }).click();
+  await panel.getByText('已暂停').last().waitFor();
+  await panel.locator('.screenshot-image').waitFor({ state: 'detached' });
+  const stopped = requests.filter(request => grants.get(request.previewId)?.runId === runs[0].runId).length;
+  await delay(5500);
+  assert.equal(requests.filter(request => grants.get(request.previewId)?.runId === runs[0].runId).length, stopped);
+  await panel.getByRole('button', { name: '继续预览' }).click();
+  await panel.locator('.screenshot-image').waitFor();
+  const beforeRefresh = frames.length;
+  await panel.getByRole('button', { name: '立即刷新' }).click();
+  await until(() => frames.length > beforeRefresh && frames.at(-1).previewId &&
+    grants.get(frames.at(-1).previewId)?.runId === runs[0].runId, 'manual_refresh_missing', 4000);
+  checks.push('manual pause releases the frame and resume and refresh capture immediately');
   for (const injected of ['decode', 'disconnect']) {
     const count = faults.length; fault = injected;
     await until(() => faults.length > count, injected + '_fault_missing');
@@ -189,7 +202,7 @@ try {
   fs.writeFileSync(path.join(input.output, 'result.json'), JSON.stringify({ status, failure, checks, frames,
     requests, grants: [...grants.values()], runs, sources, errors, calls, faults, observerFailures, httpFailures, admissions,
     activeAtFailure, cleanup, cleanupErrors,
-    scope: 'Original plugin ZIP, actual loopback Test Host and production browser with controlled native window/Android sources' }, null, 2));
+    scope: 'Actual loopback Test Host and production browser with controlled native window and Android sources' }, null, 2));
   if (status === 'FAIL') process.exitCode = 1;
 }
 function hashBytes(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }

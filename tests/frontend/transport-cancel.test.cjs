@@ -71,16 +71,15 @@ for (const code of ['media_waiting_for_game', 'media_window_not_ready', 'media_e
   const deadlines = [];
   const session = load('control/frontend-session.ts', {}, deadlines);
   const clientModule = load('control/client.ts', { './frontend-session': session }, deadlines);
-  const { InstalledTransport } = load('extensions/frontend-transport.ts', { '../control/client': clientModule }, deadlines);
+  const { readLiveScreenshot } = load('control/live-screenshot.ts', { './client': clientModule }, deadlines);
   let closed = 0;
   const client = new clientModule.ControlClient('http://fixture', async url => {
     if (String(url).endsWith('/close')) { closed++; return new Response('{}'); }
-    return new Response(JSON.stringify({ previewId: 'preview', runId: 'run', attemptId: 'attempt', source: 'pc_game' }));
+    return new Response(JSON.stringify({ previewId: '70000000-0000-4000-8000-000000000010', runId: 'run', attemptId: 'attempt', source: 'pc_game' }));
   });
   const owner = new AbortController();
-  const transport = new InstalledTransport('local', 'live-screenshot', 'activation', client,
-    { acquire: async () => { throw new clientModule.ControlFailure(code === 'access_denied' ? 403 : 409, code, undefined, undefined, false); } }, owner.signal);
-  const pending = transport.preview({ runId: 'run', attemptId: 'attempt' }, 'current-task', owner.signal);
+  const media = { acquire: async () => { throw new clientModule.ControlFailure(code === 'access_denied' ? 403 : 409, code, undefined, undefined, false); } };
+  const pending = readLiveScreenshot(client, media, { runId: 'run', attemptId: 'attempt' }, owner.signal);
   const states = { media_waiting_for_game: 'waiting_for_game', media_window_not_ready: 'window_not_ready',
     media_emulator_not_ready: 'emulator_not_ready', media_preview_unavailable: 'unavailable' };
   if (states[code]) assert.equal((await pending).state, states[code]);
@@ -92,20 +91,20 @@ test('preview preserves Host capture time and releases a malformed image respons
   const deadlines = [];
   const session = load('control/frontend-session.ts', {}, deadlines);
   const clientModule = load('control/client.ts', { './frontend-session': session }, deadlines);
-  const { InstalledTransport } = load('extensions/frontend-transport.ts', { '../control/client': clientModule }, deadlines);
+  const { readLiveScreenshot } = load('control/live-screenshot.ts', { './client': clientModule }, deadlines);
   for (const malformed of [false, true]) {
     let closed = 0, released = 0;
     const capturedAt = '2026-10-30T01:02:03Z';
     const client = new clientModule.ControlClient('http://fixture', async url => {
       if (String(url).endsWith('/close')) { closed++; return new Response('{}'); }
-      return new Response(JSON.stringify({ previewId: 'preview', runId: 'run', attemptId: 'attempt', source: 'pc_game' }));
+      return new Response(JSON.stringify({ previewId: '70000000-0000-4000-8000-000000000010', runId: 'run', attemptId: 'attempt', source: 'pc_game' }));
     });
     const owner = new AbortController();
-    const transport = new InstalledTransport('local', 'live-screenshot', 'activation', client, {
-      acquire: async () => ({ blob: new Blob(), width: 640, height: 360, capturedAt: malformed ? undefined : capturedAt,
+    const media = {
+      acquire: async () => ({ blob: new Blob([new Uint8Array(33)], { type: 'image/png' }), width: 640, height: 360, capturedAt: malformed ? undefined : capturedAt,
         release() { released++; } })
-    }, owner.signal);
-    const pending = transport.preview({ runId: 'run', attemptId: 'attempt' }, 'current-task', owner.signal);
+    };
+    const pending = readLiveScreenshot(client, media, { runId: 'run', attemptId: 'attempt' }, owner.signal);
     if (malformed) await assert.rejects(pending, /media_preview_response_invalid/);
     else { const result = await pending; assert.equal(result.state, 'ready'); assert.equal(result.capturedAt, capturedAt); result.image.release(); }
     assert.equal(released, 1); assert.equal(closed, 1);
@@ -116,16 +115,15 @@ test('a late preview grant is closed after display cancellation without reading 
   const deadlines = [];
   const session = load('control/frontend-session.ts', {}, deadlines);
   const clientModule = load('control/client.ts', { './frontend-session': session }, deadlines);
-  const { InstalledTransport } = load('extensions/frontend-transport.ts', { '../control/client': clientModule }, deadlines);
+  const { readLiveScreenshot } = load('control/live-screenshot.ts', { './client': clientModule }, deadlines);
   let deliver, closed = 0, frames = 0;
   const client = new clientModule.ControlClient('http://fixture', async url => {
     if (String(url).endsWith('/close')) { closed++; return new Response('{}'); }
-    return new Promise(resolve => { deliver = () => resolve(new Response(JSON.stringify({ previewId: 'late', runId: 'run', attemptId: 'attempt' }))); });
+    return new Promise(resolve => { deliver = () => resolve(new Response(JSON.stringify({ previewId: '70000000-0000-4000-8000-000000000010', runId: 'run', attemptId: 'attempt' }))); });
   });
   const owner = new AbortController();
-  const transport = new InstalledTransport('local', 'live-screenshot', 'activation', client,
-    { acquire: async () => { frames++; throw Error('unexpected_frame'); } }, owner.signal);
-  const pending = transport.preview({ runId: 'run', attemptId: 'attempt' }, 'current-task', owner.signal);
+  const media = { acquire: async () => { frames++; throw Error('unexpected_frame'); } };
+  const pending = readLiveScreenshot(client, media, { runId: 'run', attemptId: 'attempt' }, owner.signal);
   owner.abort(); deliver(); await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(closed, 1); assert.equal(frames, 0);
 });

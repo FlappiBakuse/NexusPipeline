@@ -28,7 +28,7 @@ internal sealed class RetryBettergiFixture : IAsyncDisposable
         var secrets = new SecretAccessPolicy(Source.Instance, Source.Database, Source.Lease, Execution.Resources);
         Installation = new(catalog: Execution.CreateCatalog(), originalManifest: Inputs.Manifest,
             originalManifestBytes: Inputs.ManifestBytes, managedPayloadEdit: Inputs.Populate,
-            portDependencies: new(null, null, secrets, null, null, null, null, null, null, null),
+            portDependencies: new(null, null, secrets, null, null, null, null),
             payloadRoots: new(AppContext.BaseDirectory, Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
         var adapters = new TaskAdapterService(Source.Instance, Source.Database, Source.Lease, Execution.Resources, new(),
             Installation.Roots, Installation.Activator, secrets);

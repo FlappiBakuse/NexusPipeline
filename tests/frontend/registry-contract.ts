@@ -42,7 +42,7 @@ export async function registryContracts(checks: string[]): Promise<void> {
   const good = extension('good-fixture', context => {
     context.registerStyle('body{--good-fixture:1}');
     context.registerRoute({ id: 'tasks', path: '/plugin/good-fixture/tasks', label: 'Tasks', mount: () => {} });
-    context.registerSurface({ id: 'preview', target: 'execution.running.preview', mount: surface => {
+    context.registerSurface({ id: 'preview', target: 'execution.running.badges', mount: surface => {
       assert(!surface.visible && !surface.element.isConnected, 'surface prepares detached with no visible work');
       const child = document.createElement('nexus-card');
       child.textContent = 'Fixture preview';
@@ -56,17 +56,17 @@ export async function registryContracts(checks: string[]): Promise<void> {
   document.body.append(container);
   for (let index = 0; index < 100; index++) {
     const session = await registry.mount(good.extensionId, 'preview', container,
-      { surfaceId: 'execution.running.preview', instanceId: 'fixture-instance', runId: 'fixture-run', attemptId: 'fixture-attempt' });
+      { surfaceId: 'execution.running.badges', instanceId: 'fixture-instance', runId: 'fixture-run', attemptId: 'fixture-attempt' });
     session.setVisible(true);
     if (!session.visible) throw new Error('Connected surface did not become visible');
     await session.scope.dispose();
     if (container.childElementCount) throw new Error('Disposed surface left a connected candidate');
   }
   assert(mountsDisposed === 100, 'one hundred mount disposal cycles clean exactly once');
-  assert(registry.listRoutes().length === 1 && registry.listSurfaces('execution.running.preview').length === 1,
+  assert(registry.listRoutes().length === 1 && registry.listSurfaces('execution.running.badges').length === 1,
     'successful activation commits routes and surfaces together');
   await owner.dispose();
-  assert(registry.listRoutes().length === 0 && registry.listSurfaces('execution.running.preview').length === 0
+  assert(registry.listRoutes().length === 0 && registry.listSurfaces('execution.running.badges').length === 0
     && !document.querySelector('style[data-extension-id=good-fixture]'), 'extension disposal withdraws every registration and style');
   container.remove();
 
