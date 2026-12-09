@@ -22,10 +22,7 @@ internal sealed class PlanInputLease : IDisposable
     internal void Require(ExecutionPlan plan)
     {
         if (plan.CaptureRuntime is { } capture)
-        {
-            ExecutionCaptureInputs.RequireCurrentHost(capture);
-            RequireImage(capture.Broker);
-        }
+            ExecutionCaptureInputs.RequireBrokerFiles(capture, this);
         foreach (var root in plan.RootBindings)
             if (ReadDirectoryIdentity(root.Path) != root.Identity) throw new IOException("execution_directory_changed");
         foreach (var step in plan.Steps)
@@ -59,7 +56,7 @@ internal sealed class PlanInputLease : IDisposable
         catch { inputs.Dispose(); throw; }
     }
 
-    private void RequireImage(ExecutionValuesInterpreterImage image)
+    internal void RequireImage(ExecutionValuesInterpreterImage image)
     {
         RequireFile(image.Path, image.SizeBytes, image.Sha256, image.Identity, image.ParentIdentity, false);
         foreach (var file in image.RuntimeFiles)

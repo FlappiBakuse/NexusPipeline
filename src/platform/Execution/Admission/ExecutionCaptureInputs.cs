@@ -37,7 +37,7 @@ internal static class ExecutionCaptureInputs
         var bundled = runtime.SingleFileCaptureHost;
         var result = new ExecutionPlanCaptureRuntime
         {
-            Broker = ExecutionHookImages.Capture(runtime.BrokerExecutable, runtime: !bundled, inputs),
+            Broker = CaptureBroker(runtime.BrokerExecutable, bundled, inputs),
             BrokerDeployment = bundled ? SingleFileHost : null,
             TimeoutMilliseconds = runtime.CaptureFrameCount == 1 ? TimeoutMilliseconds : BatchTimeoutMilliseconds,
             MaximumPngBytes = MaximumPngBytes, MaximumFramesPerStep = runtime.CaptureFrameCount
@@ -50,6 +50,44 @@ internal static class ExecutionCaptureInputs
         }
         return result;
     }
+
+    internal static ExecutionValuesInterpreterImage CaptureBroker(string executable, bool bundled, PlanInputLease inputs)
+    {
+        try
+        {
+            return ExecutionHookImages.Capture(executable, runtime: !bundled, inputs,
+                bundled ? null : ManagedStem(executable));
+        }
+        catch (Exception error) when (IsInvalidRuntime(error))
+        {
+            throw new IOException(Unbound, error);
+        }
+    }
+
+    internal static void RequireBrokerFiles(ExecutionPlanCaptureRuntime runtime, PlanInputLease inputs)
+    {
+        try
+        {
+            RequireCurrentHost(runtime);
+            var broker = runtime.Broker;
+            inputs.RequireImage(broker);
+            if (runtime.BrokerDeployment is null &&
+                !RuntimeCompanionFiles.Paths(broker.Path, ManagedStem(broker.Path))
+                    .SequenceEqual(broker.RuntimeFiles.Select(file => file.RelativePath), StringComparer.Ordinal)) throw Invalid();
+        }
+        catch (Exception error) when (IsInvalidRuntime(error) && error.Message != Unbound)
+        {
+            throw new IOException(Unbound, error);
+        }
+    }
+
+    private static bool IsInvalidRuntime(Exception error) =>
+        error is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException
+            or InvalidOperationException or KeyNotFoundException;
+
+    private static string ManagedStem(string executable) =>
+        Path.GetFileName(executable).Equals(ApplicationTree.HostEntry, StringComparison.OrdinalIgnoreCase)
+            ? "NexusPipeline.Host" : Path.GetFileNameWithoutExtension(executable);
 
     internal static void Require(ExecutionPlan plan)
     {
@@ -72,7 +110,7 @@ internal static class ExecutionCaptureInputs
                 Path.GetFileName(image.Path) != ApplicationTree.HostEntry) throw Invalid();
             return;
         }
-        var stem = Path.GetFileNameWithoutExtension(image.Path);
+        var stem = ManagedStem(image.Path);
         if (!Path.GetExtension(image.Path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
             new[] { stem + ".deps.json", stem + ".runtimeconfig.json", stem + ".dll" }
                 .Any(required => !image.RuntimeFiles.Any(file => file.RelativePath == required)) ||

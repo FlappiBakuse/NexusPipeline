@@ -8,10 +8,10 @@ internal static class RuntimeCompanionFiles
 {
     internal const int MaximumFiles = 512;
 
-    internal static IReadOnlyList<string> Paths(string executable)
+    internal static IReadOnlyList<string> Paths(string executable, string? managedStem = null)
     {
         var directory = Path.GetDirectoryName(executable)!;
-        var stem = Path.GetFileNameWithoutExtension(executable);
+        var stem = managedStem ?? Path.GetFileNameWithoutExtension(executable);
         var paths = new SortedSet<string>(StringComparer.Ordinal);
         void Add(string relative)
         {
@@ -21,10 +21,10 @@ internal static class RuntimeCompanionFiles
             if (paths.Count > MaximumFiles) throw new IOException("judgement_runtime_asset_limit");
         }
         var deps = Path.Combine(directory, stem + ".deps.json");
-        if (File.Exists(deps))
+        if (managedStem is not null || File.Exists(deps))
         {
             Add(stem + ".deps.json"); Add(stem + ".runtimeconfig.json"); Add(stem + ".dll");
-            using var stream = new FileStream(deps, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = new FileStream(PhysicalPathPolicy.NormalizeWithoutLinks(deps), FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length is < 1 or > StrictJson.MaximumBytes) throw new IOException("judgement_runtime_manifest_invalid");
             var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
             using var document = StrictJson.Parse(bytes);

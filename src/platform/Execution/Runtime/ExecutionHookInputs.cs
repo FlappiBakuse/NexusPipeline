@@ -57,7 +57,8 @@ internal static class ExecutionHookInputs
 
 internal static class ExecutionHookImages
 {
-    internal static ExecutionValuesInterpreterImage Capture(string path, bool runtime, PlanInputLease? inputs)
+    internal static ExecutionValuesInterpreterImage Capture(string path, bool runtime, PlanInputLease? inputs,
+        string? managedStem = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var temporary = inputs is null ? new PlanInputLease() : null;
@@ -65,7 +66,7 @@ internal static class ExecutionHookImages
         path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
         var image = lease.ReadImage(path, runtime ? "judgement_interpreter_size_invalid" : "execution_hook_source_size_invalid");
         if (!runtime) return image;
-        var files = RuntimeFiles(image.Path, lease).ToDictionary(file => file.RelativePath, StringComparer.OrdinalIgnoreCase);
+        var files = RuntimeFiles(image.Path, lease, managedStem).ToDictionary(file => file.RelativePath, StringComparer.OrdinalIgnoreCase);
         if (string.Equals(Path.GetFileName(path), "powershell.exe", StringComparison.OrdinalIgnoreCase))
         {
             var parent = Path.GetDirectoryName(path)!;
@@ -85,10 +86,10 @@ internal static class ExecutionHookImages
         return image with { RuntimeFiles = files.Values.OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToArray() };
     }
 
-    internal static IEnumerable<ExecutionValuesRuntimeFile> RuntimeFiles(string path, PlanInputLease inputs)
+    internal static IEnumerable<ExecutionValuesRuntimeFile> RuntimeFiles(string path, PlanInputLease inputs, string? managedStem = null)
     {
         var parent = Path.GetDirectoryName(path)!;
-        return RuntimeCompanionFiles.Paths(path).Select(relative => RuntimeFile(relative,
+        return RuntimeCompanionFiles.Paths(path, managedStem).Select(relative => RuntimeFile(relative,
             inputs.ReadImage(Path.GetFullPath(Path.Combine(parent, relative)), "judgement_runtime_asset_size_invalid")));
     }
 

@@ -24,7 +24,7 @@
 
 ## 截图运行时、目标控制与实时预览
 
-- **冻结截图运行时与 PC/Android 归档截图**：含截图能力的计划冻结 `captureRuntime`（单文件 Host 使用 `brokerDeployment: singleFileHost` 冻结整个已核验单文件，多文件 Host 核对同名 DLL/deps/runtimeconfig 及引用文件，失败返回 `execution_capture_runtime_unbound`）。默认每步 1 张（≤ 8 MiB、5 秒期限），显式受信 PC 批次支持 2–200 帧（单帧 ≤ 8 MiB、总计 ≤ 64 MiB、30 秒期限，单 attempt 总帧数不超 4,096 图片目录上限），Android 维持单帧。PC 截图助手嵌套在主进程 Job 内，先停助手再封主停止闭包最后发布 `collected`；Generic ADB 仅执行固定 `-s <endpoint> exec-out screencap -p`，严检 PNG CRC/chunk/像素/单一 zlib 成员；MuMu 依次执行前检查、抓图、后检查并受 5 秒期限约束。图片目录由 `ImageCatalogProjection` 按 attempt 独立投影，普通分页不读 PNG，显式读原图时复核完整证据链；恢复只对账原图绝不重拍。
+- **冻结截图运行时与 PC/Android 归档截图**：含截图能力的计划冻结 `captureRuntime`（单文件 Host 使用 `brokerDeployment: singleFileHost` 冻结整个已核验单文件，多文件宿主入口 NexusPipeline.exe 核对 NexusPipeline.Host 的 DLL、deps、runtimeconfig 和依赖闭包的物理身份及 SHA-256，失败返回 `execution_capture_runtime_unbound`）。默认每步 1 张（≤ 8 MiB、5 秒期限），显式受信 PC 批次支持 2–200 帧（单帧 ≤ 8 MiB、总计 ≤ 64 MiB、30 秒期限，单 attempt 总帧数不超 4,096 图片目录上限），Android 维持单帧。PC 截图助手嵌套在主进程 Job 内，先停助手再封主停止闭包最后发布 `collected`；Generic ADB 仅执行固定 `-s <endpoint> exec-out screencap -p`，严检 PNG CRC/chunk/像素/单一 zlib 成员；MuMu 依次执行前检查、抓图、后检查并受 5 秒期限约束。图片目录由 `ImageCatalogProjection` 按 attempt 独立投影，普通分页不读 PNG，显式读原图时复核完整证据链；恢复只对账原图绝不重拍。
 - **PC 与 Android 目标控制**：PC 目标使用独立 Job，预存在游戏不归宿主所有，结束时须核验完整进程族、角色、映像与原 Job 才允许保留交接。`TargetFactsPolicy` 汇总主步骤、目标阶段、清理与有序命令（设备关闭要求最后两条连续命令均确认离线）；Android 命令在独立 Job 内执行并共享输出额度，同步核验与准入持有短租约（不跨 await）。
 - **实时预览域与内存缓冲**：每个 step 首次实时预览建立独立受控 Job domain（关闭即杀、上限 64 进程 / 256 MiB 内存），短助手嵌套于内且不混入主进程历史 PID；父 journal 仅追加一条 `open` 与一条 `closed` 内联记录；step 收集前先撤销全部预览并排空 domain。PC、Android 与 MuMu 的实时 PNG 全程在内存接收与校验（每帧 ≤ 8 MiB，PC 多帧只取首帧），零临时文件或 blob 落盘。
 
