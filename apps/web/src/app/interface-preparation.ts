@@ -21,6 +21,7 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
   const report = (error: unknown) => { failed.value = true; store.report(error); };
   function prepare(afterRestart = false): Promise<void> {
     if (work) return work;
+    current?.abort();
     const owner = new AbortController(); current = owner;
     work = run(owner, afterRestart).finally(() => { if (current === owner) work = undefined; });
     return work;
@@ -39,11 +40,13 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
     } catch (error) {
       if (owner.signal.aborted) return;
       preparing.value = false;
-      if (!presented) { surfacesReady.value = false; coreFailed.value = true; }
+      if (!store.state.capabilities || !presented) { surfacesReady.value = false; coreFailed.value = true; }
       throw error;
     }
     if (owner.signal.aborted || current !== owner) return;
-    const iconsReady = (scriptIcons ??= startScriptIconPreparation(store)).ready;
+    void (scriptIcons ??= startScriptIconPreparation(store)).ready.catch(error => {
+      if (!owner.signal.aborted) report(error);
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settledPages = new Set<string>();
     const foreground = async () => {
@@ -69,9 +72,9 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
       await nextTick();
       await registry.settled(owner.signal);
     };
-    const pending = Promise.all([foreground(), iconsReady]).catch(error => { if (!owner.signal.aborted) report(error); });
+    const pending = foreground().catch(error => { if (!owner.signal.aborted) report(error); });
     try {
-      await Promise.race([pending, new Promise<void>(resolve => { timer = setTimeout(resolve, 5000); })]);
+      await abortable(Promise.race([pending, new Promise<void>(resolve => { timer = setTimeout(resolve, 5000); })]), owner.signal);
       if (owner.signal.aborted || current !== owner) return;
       surfacesReady.value = true;
       await nextTick();
@@ -81,12 +84,15 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
         performance.mark('nexus.interface.presented');
         await desktop?.presented?.();
       }
-      // Background reads and slow contributions retain their owner after presentation.
-      await pending;
-      const { failures, revoked } = await preparePages(store, owner.signal, () => {}, false, settledPages);
-      performance.clearMarks('nexus.pages.preparation-failed');
-      if (failures.length) performance.mark('nexus.pages.preparation-failed', { detail: { failedReads: failures.length } });
-      else if (!revoked) performance.mark('nexus.pages.prepared');
+      void pending.then(async () => {
+        owner.signal.throwIfAborted();
+        const { failures, revoked } = await preparePages(store, owner.signal, () => {}, false, settledPages);
+        performance.clearMarks('nexus.pages.preparation-failed');
+        if (failures.length) performance.mark('nexus.pages.preparation-failed', { detail: { failedReads: failures.length } });
+        else if (!revoked) performance.mark('nexus.pages.prepared');
+      }).catch(error => { if (!owner.signal.aborted) report(error); });
+    } catch (error) {
+      if (!owner.signal.aborted) throw error;
     } finally { clearTimeout(timer); }
   }
   function cancel(): void {

@@ -25,9 +25,9 @@ export function createStore(client: ControlClient) {
   const dirty = reactive(new Set<string>());
   const report = (error: unknown): void => {
     if (error instanceof DOMException && error.name === 'AbortError') return;
-    state.error = error instanceof Error ? error.message : 'request_failed';
-    if (error instanceof ControlFailure && error.uncertain)
-      state.uncertainOperation = error.operationId || '';
+    if (!state.credentialRejected) state.error = error instanceof Error ? error.message : 'request_failed';
+    if (error instanceof ControlFailure && error.uncertain && error.operationId)
+      state.uncertainOperation = error.operationId;
   };
   const interfaces = new InterfaceChanges(client, state);
   const editors = markRaw(new EditorDraftStore(report));

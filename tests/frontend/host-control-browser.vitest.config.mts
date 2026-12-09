@@ -64,7 +64,7 @@ export default defineConfig({
     include: [
       'tests/frontend/script-project-editor.test.ts', 'tests/frontend/control-client-and-script-settings.test.ts',
       'tests/frontend/execution-plan.test.ts', 'tests/frontend/notification-account-history-and-restart.test.ts',
-      'tests/frontend/management-cards.test.ts'
+      'tests/frontend/management-cards.test.ts', 'tests/frontend/remote-session.test.ts'
     ],
     browser: {
       enabled: true,

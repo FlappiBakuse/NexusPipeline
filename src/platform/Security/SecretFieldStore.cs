@@ -124,6 +124,13 @@ public sealed class SecretFieldStore : ISecretFieldStore
         return _files.Read(id, key);
     }
 
+    internal static SecretValue? ReadArchivedControlBearer(RuntimeInstance archive, SqliteConnection connection)
+    {
+        var key = SecretFieldKey.HostControlBearer(archive.InstanceId);
+        var reference = SecretFieldRows.ReadField(connection, null, key);
+        return reference.SecretId is { } id ? new SecretPayloadFiles(archive, new()).Read(id, key) : null;
+    }
+
     internal SecretPayloadLease HoldControlBearer(SecretFieldReference expected)
     {
         var key = SecretFieldKey.HostControlBearer(_instance.InstanceId);

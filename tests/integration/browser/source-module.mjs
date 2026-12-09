@@ -28,7 +28,7 @@ try {
   });
   await page.goto(input.address);
   await page.locator('.authentication input[type=password]').fill(token);
-  await page.locator('.authentication button').click();
+  await page.locator('.authentication button[type=submit]').click();
   await page.locator('.authentication').waitFor({ state: 'detached' });
   await page.getByText('一切准备就绪', { exact: true }).waitFor();
   await page.locator('.navigation-progress').waitFor({ state: 'detached' });

@@ -19,6 +19,7 @@ export class AppSession {
   private updateWork: Promise<void> | undefined;
   private stopFeed: (() => void) | undefined;
   private accessRequiresRefresh = false;
+  private prepareNewStream = false;
   private pendingRoute: AppRoute | undefined;
   private authority: AbortSignal;
 
@@ -30,6 +31,7 @@ export class AppSession {
     private readonly readRoute: () => AppRoute
   ) {
     this.authority = client.authoritySignal;
+    client.onCredentialRejected(() => this.revokeCredential());
     this.feed = new EventFeed(
       client,
       (error) => {
@@ -44,11 +46,12 @@ export class AppSession {
 
   async navigate(page: AppRoute, preserveLocation: boolean, initialAccess?: Capabilities, signal?: AbortSignal,
     initialSnapshot?: EventSnapshot): Promise<void> {
+    this.pendingRoute = page;
+    if (!initialAccess && !this.state.capabilities) return;
     this.navigationOwner?.abort();
     const owner = new AbortController();
     this.navigationOwner = owner;
     const scope = AbortSignal.any([owner.signal, this.client.authoritySignal, ...(signal ? [signal] : [])]);
-    this.pendingRoute = page;
     this.state.busy = true;
     try {
       const { snapshot, access } = await this.readAccess(scope, initialAccess, initialSnapshot);
@@ -62,10 +65,15 @@ export class AppSession {
       if (!preserveLocation && this.readRoute() !== page) history.pushState(null, '', '#/' + page);
       this.pendingRoute = undefined;
       this.state.error = '';
+      this.state.sessionDisconnected = false;
+      this.prepareCurrentStream();
       if (!this.stopFeed && this.state.automation) this.subscribe();
     } catch (error) {
       if (initialAccess) throw error;
-      if (!scope.aborted) this.report(error);
+      if (!scope.aborted) {
+        this.recordConnectionFailure(error);
+        this.report(error);
+      }
     } finally {
       if (this.navigationOwner === owner) this.state.busy = false;
     }
@@ -80,9 +88,10 @@ export class AppSession {
       if (snapshot.instanceId !== access.instanceId) throw new ControlFailure(409, 'control_instance_changed', undefined, undefined, false);
       if (this.state.capabilities && this.state.capabilities.instanceId !== access.instanceId)
         this.navigationOwner?.abort();
-      if (this.accessChanged(access)) this.changeAccess(access);
+      if (this.accessChanged(access)) this.changeAccess(access, snapshot.streamId);
       await this.navigate(this.pendingRoute ?? this.readRoute(), !this.pendingRoute, access, scope, snapshot);
     } catch (error) {
+      if (!scope.aborted) this.recordConnectionFailure(error);
       owner.abort();
       throw error;
     }
@@ -100,30 +109,74 @@ export class AppSession {
   }
 
   dispose(): void {
-    this.stopFeed?.();
-    this.feed.stop();
-    this.navigationOwner?.abort();
-    this.updateOwner?.abort();
+    this.client.onCredentialRejected();
+    this.stop();
     this.client.invalidateDirectories();
     this.snapshots.reset();
     document.removeEventListener('visibilitychange', this.visibility);
+  }
+
+  private stop(): void {
+    this.stopFeed?.();
+    this.stopFeed = undefined;
+    this.feed.reset();
+    this.navigationOwner?.abort();
+    this.updateOwner?.abort();
+    this.updateWork = undefined;
+    this.prepareNewStream = false;
+  }
+
+  private revokeCredential(): void {
+    if (!this.client.hasBearer && !(this.client.isRemote && this.state.capabilities)) return;
+    this.client.revokeCredential();
+    this.stop();
+    this.state.credentialRejected = true;
+    this.state.sessionDisconnected = false;
+    this.state.error = 'access_denied';
+    this.state.capabilities = null;
+    this.state.feedError = '';
+    this.state.notice = '';
+    this.snapshots.reset();
   }
 
   private accessChanged(access: Capabilities): boolean {
     return this.authority !== this.client.authoritySignal || !sameAccess(this.state.capabilities, access);
   }
 
-  private changeAccess(access: Capabilities): void {
+  private recordConnectionFailure(error: unknown): void {
+    if (error instanceof ControlFailure && error.code === 'connection_lost') this.state.sessionDisconnected = true;
+  }
+
+  private changeAccess(access: Capabilities, streamId?: string): void {
+    const changedStream = !!streamId && !!this.snapshots.streamId && streamId !== this.snapshots.streamId;
+    if (changedStream) this.client.resetFrontendSession();
     this.stopFeed?.();
     this.stopFeed = undefined;
     this.feed.reset();
     this.updateOwner?.abort();
     this.updateWork = undefined;
+    this.prepareNewStream = changedStream;
     this.client.clearPrepared();
     this.snapshots.reset();
     this.authority = this.client.authoritySignal;
     this.state.capabilities = access;
     this.accessRequiresRefresh = true;
+  }
+
+  private observe(snapshot: EventSnapshot) {
+    const hadPreviousStream = !!this.snapshots.streamId;
+    const observed = this.snapshots.observe(snapshot);
+    if (observed.newStream && hadPreviousStream) {
+      this.client.resetFrontendSession();
+      this.prepareNewStream = true;
+    }
+    return observed;
+  }
+
+  private prepareCurrentStream(): void {
+    if (!this.prepareNewStream) return;
+    this.prepareNewStream = false;
+    this.state.preparationRevision++;
   }
 
   private async readAccess(signal: AbortSignal, initialAccess?: Capabilities,
@@ -156,7 +209,7 @@ export class AppSession {
     )
       throw new ControlFailure(409, 'control_instance_changed', undefined, undefined, false);
     const accessChanged = this.accessChanged(access);
-    if (accessChanged) this.changeAccess(access);
+    if (accessChanged) this.changeAccess(access, snapshot.streamId);
     const restart =
       !!this.stopFeed && !!this.snapshots.streamId && this.snapshots.streamId !== snapshot.streamId;
     if (restart) {
@@ -165,7 +218,7 @@ export class AppSession {
       this.updateOwner?.abort();
       this.updateWork = undefined;
     }
-    const observed = this.snapshots.observe(snapshot);
+    const observed = this.observe(snapshot);
     if (restart) this.subscribe();
     const current = this.snapshots.revisions(
       observed.accepted ? snapshot : { ...snapshot, state: this.state.events || {} }
@@ -257,7 +310,7 @@ export class AppSession {
         return;
       }
       if (!fresh && this.snapshots.streamId && snapshot.streamId !== this.snapshots.streamId) return;
-      const observed = this.snapshots.observe(snapshot);
+      const observed = this.observe(snapshot);
       if (!observed.accepted) return;
       this.state.feedError = '';
       const previous = this.updateOwner;
@@ -279,7 +332,9 @@ export class AppSession {
           owner.signal,
           current
         )
-        .then(() => {});
+        .then(() => {
+          if (!owner.signal.aborted && this.updateOwner === owner) this.prepareCurrentStream();
+        });
       previous?.abort();
       this.updateWork = work;
       void work

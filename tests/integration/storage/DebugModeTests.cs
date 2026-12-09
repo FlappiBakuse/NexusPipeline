@@ -129,6 +129,102 @@ public sealed class DebugModeTests
         Assert.Equal(original, File.ReadAllBytes(backup));
     }
 
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("cleared")]
+    [InlineData("configured")]
+    public async Task IssuesOnlyTheArchivedBearerAndRestoresTheOriginalCredential(string original)
+    {
+        const string realToken = "real-test-token";
+        const string simulatedToken = "simulation-test-token";
+        var instance = NewInstance();
+        var coordinator = Enable(instance);
+        var key = SecretFieldKey.HostControlBearer(instance.InstanceId);
+        var proxy = SecretFieldKey.HostProxyPassword(instance.InstanceId);
+        SecretFieldStatus saved;
+        using (var lease = InstanceLease.Acquire(instance, new()))
+        {
+            var database = RuntimeStorage.Initialize(instance, lease);
+            var store = new SecretFieldStore(instance, database, null);
+            using var value = new SecretValue(realToken);
+            if (original != "absent")
+                await store.ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, value, default);
+            if (original == "cleared")
+                await store.ApplyAsync(Guid.NewGuid(), key, 1, SecretDisposition.Clear, null, default);
+            saved = await store.GetStateAsync(key, default);
+            await store.ApplyAsync(Guid.NewGuid(), proxy, 0, SecretDisposition.Set, value, default);
+        }
+
+        var off = Start(instance, coordinator);
+        _ = coordinator.Request(off, DebugProfile.Empty, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        var empty = Start(instance, coordinator);
+        await VerifyGeneration(false, SecretDisposition.Set);
+        _ = coordinator.Request(empty, DebugProfile.Light, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        var light = Start(instance, coordinator);
+        await VerifyGeneration(false, SecretDisposition.Clear);
+        _ = coordinator.Request(light, DebugProfile.Off, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        Assert.Equal(DebugProfile.Off, Start(instance, coordinator).ActiveProfile);
+        await VerifyGeneration(true, null);
+
+        async Task VerifyGeneration(bool restored, SecretDisposition? change)
+        {
+            using var lease = InstanceLease.Acquire(instance, new());
+            var database = RuntimeStorage.Initialize(instance, lease);
+            var recovery = new RecoveryIndex();
+            recovery.PublishVerified(0, 1, []);
+            var resources = new ResourceLeaseManager(new(recovery, TimeProvider.System));
+            var service = new SecretFieldService(instance, database, lease, resources, recovery, new());
+            using var verifier = new ControlBearerVerifier(instance, database, lease, recovery, service);
+            var issued = await service.GetStateAsync(key, default);
+            Assert.Equal(saved.IsConfigured, verifier.Verify(realToken) is not null);
+            Assert.Null(verifier.Verify(simulatedToken));
+            Assert.Equal(restored, (await service.GetStateAsync(proxy, default)).IsConfigured);
+            if (restored) Assert.Equal(saved, issued);
+            else
+            {
+                Assert.Equal(saved.IsConfigured ? 1 : 0, issued.Revision);
+                if (saved.IsConfigured) Assert.NotEqual(saved.SecretId, issued.SecretId);
+            }
+            if (change is { } disposition)
+            {
+                using var value = new SecretValue(simulatedToken);
+                await service.ApplyAsync(Guid.NewGuid(), key, issued.Revision, disposition,
+                    disposition == SecretDisposition.Set ? value : null, default);
+                Assert.Null(verifier.Verify(realToken));
+                Assert.Equal(disposition == SecretDisposition.Set, verifier.Verify(simulatedToken) is not null);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task KeepsRemoteServiceSettingsInSimulationWithoutAServiceRestartReason()
+    {
+        var instance = NewInstance();
+        var coordinator = Enable(instance);
+        var settings = HostSettings.Default with { Service = HostSettings.Default.Service with { AllowRemoteAccess = true } };
+        File.WriteAllBytes(Path.Combine(new RuntimeLayout(instance).Config, "settings.json"), HostSettingsDocument.Encode(settings, true));
+        var initial = Start(instance, coordinator);
+        _ = coordinator.Request(initial, DebugProfile.Empty, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+
+        await RuntimeStorageTests.WithHost(instance.RuntimeRoot, async address =>
+        {
+            using var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(5) };
+            using var snapshot = await Json(client, "/control/v1/settings");
+            var response = snapshot.RootElement;
+            var savedService = response.GetProperty("saved").GetProperty("values").GetProperty("service");
+            var effectiveService = response.GetProperty("effective").GetProperty("service");
+            Assert.True(savedService.GetProperty("allowRemoteAccess").GetBoolean());
+            Assert.Equal(savedService.GetRawText(), effectiveService.GetRawText());
+            Assert.Empty(response.GetProperty("restartReasons").EnumerateArray());
+            foreach (var path in new[] { "/emulators", "/plugin/example/settings" })
+            {
+                using var shell = await client.GetAsync(path);
+                shell.EnsureSuccessStatusCode();
+                Assert.Equal("text/html", shell.Content.Headers.ContentType?.MediaType);
+            }
+        });
+    }
+
     private static JsonDocument ParseLogEvent(string? line, string kind)
     {
         Assert.StartsWith("data: ", line);

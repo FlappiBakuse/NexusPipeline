@@ -1,4 +1,4 @@
-import { ControlClient, integerValue, objectValue, stringValue } from './client';
+import { ControlClient, ControlFailure, integerValue, objectValue } from './client';
 
 export interface EventSnapshot {
   instanceId: string;
@@ -52,6 +52,7 @@ export class EventFeed {
       if (owner.signal.aborted) return;
       this.report(error);
       this.owner = undefined;
+      if (error instanceof ControlFailure && error.status === 401 && error.code === 'access_denied') return;
       this.timer = setTimeout(() => this.start(), 2000);
     });
   }

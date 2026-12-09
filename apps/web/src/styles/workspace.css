@@ -153,18 +153,6 @@
 .error-banner {
   color: var(--bad);
 }
-.authentication {
-  display: grid;
-  gap: var(--nx-form-group-gap);
-  max-width: 420px;
-  padding: 24px;
-  background: var(--panel);
-  border-radius: var(--nx-radius-lg);
-}
-.authentication label {
-  display: grid;
-  gap: var(--nx-form-label-gap);
-}
 .history-row {
   width: 100%;
   display: grid;

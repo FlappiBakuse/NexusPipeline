@@ -159,7 +159,7 @@ try {
   assert.equal(await page.evaluate(() => isSecureContext), localOnly);
   if (!localOnly) {
     await page.locator('.authentication input[type=password]').fill(token);
-    await page.locator('.authentication button').click();
+    await page.locator('.authentication button[type=submit]').click();
   }
   await page.locator('a[href$="/plugin/game-checkin/tasks"]').first().click();
   await page.getByRole('button', { name: '添加签到任务', exact: true }).waitFor();

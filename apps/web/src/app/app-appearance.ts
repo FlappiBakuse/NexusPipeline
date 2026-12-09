@@ -8,6 +8,7 @@ export function useAppAppearance(store: AppStore) {
   const theme = ref<'dark' | 'light'>('dark');
   const themeBusy = ref(false);
   const themeNotice = ref('');
+  const preview = ref<'dark' | 'light'>();
   const system = matchMedia('(prefers-color-scheme: light)');
   let timer: ReturnType<typeof setTimeout> | undefined;
   const themeIcon = computed(
@@ -15,7 +16,7 @@ export function useAppAppearance(store: AppStore) {
   );
   function apply(): void {
     const mode = store.state.interface?.values.theme || 'dark';
-    theme.value = mode === 'system' ? (system.matches ? 'light' : 'dark') : mode;
+    theme.value = preview.value ?? (mode === 'system' ? (system.matches ? 'light' : 'dark') : mode);
   }
   watch(
     theme,
@@ -25,6 +26,7 @@ export function useAppAppearance(store: AppStore) {
     { immediate: true }
   );
   watch(() => store.state.interface, apply, { immediate: true });
+  watch(preview, apply);
   watch(() => store.state.interface?.values.theme, value => {
     if (value) void desktop?.setTheme(value).catch(store.report);
   }, { immediate: true });
@@ -63,5 +65,9 @@ export function useAppAppearance(store: AppStore) {
     clearTimeout(timer);
     system.removeEventListener('change', apply);
   });
-  return { theme, themeBusy, themeNotice, themeIcon, toggleTheme };
+  const previewTheme = {
+    toggle: () => { preview.value = theme.value === 'light' ? 'dark' : 'light'; },
+    reset: () => { preview.value = undefined; }
+  };
+  return { theme, themeBusy, themeNotice, themeIcon, toggleTheme, previewTheme };
 }

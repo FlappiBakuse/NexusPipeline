@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Security;
@@ -158,7 +159,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
     private State Publish(State state, InstanceLease lease)
     {
         VerifyInventory(state, Real);
-        VerifyArchive();
+        using var bearer = VerifyArchive();
         ResetWorkspace();
         WindowsSecretDirectory.Initialize(instance);
         _layout.CreateUserDirectories(DesktopProfile);
@@ -170,6 +171,10 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         Copy(keep, Real, instance.RuntimeRoot);
         var database = NexusStateDatabase.CreateDebugGeneration(instance, lease);
         DebugSimulationData.Populate(instance, database, configuration, state.Intent, PathFor(Real, "state/nexus.db"));
+        if (bearer is not null)
+            new SecretFieldStore(instance, database, null).ApplyAsync(Guid.NewGuid(),
+                SecretFieldKey.HostControlBearer(instance.InstanceId), 0, SecretDisposition.Set, bearer, default)
+                .GetAwaiter().GetResult();
         var active = Save(state with { Phase = DebugStoragePhase.Active });
         Cancel(state.Intent);
         return active;
@@ -227,7 +232,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         new ProfileSnapshotService(instance).VerifyCurrentFingerprints(connection, transaction);
     }
 
-    private void VerifyArchive()
+    private SecretValue? VerifyArchive()
     {
         using var connection = OpenDatabase(PathFor(Real, "state/nexus.db"));
         VerifyDatabase(connection);
@@ -236,6 +241,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         if (configuration.Read(true) is not { DebugEnabled: true, Diagnostics.Count: 0 })
             throw new IOException("debug_archive_configuration_invalid");
         SecretFieldStore.VerifyFiles(backup, connection);
+        return SecretFieldStore.ReadArchivedControlBearer(backup, connection);
     }
 
     private void VerifyDatabase(SqliteConnection connection)

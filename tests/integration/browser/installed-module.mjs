@@ -69,7 +69,7 @@ try {
   if (local) await page.locator('.authentication').waitFor({ state: 'detached' });
   else {
     await page.locator('.authentication input[type=password]').fill(token);
-    await page.locator('.authentication button').click();
+    await page.locator('.authentication button[type=submit]').click();
   }
   await page.locator('style[data-extension-id="' + extensionId + '"]').waitFor({ state: 'attached' });
   assert.ok(requests.length >= 2 && requests.every(item => item.authenticated === !local));

@@ -3,7 +3,7 @@ export async function waitForBrowserContent(page, content, token) {
   await content.or(password).first().waitFor();
   if (await password.isVisible()) {
     await password.fill(token);
-    await page.locator('.authentication button').click();
+    await page.locator('.authentication button[type=submit]').click();
   }
   await content.waitFor();
 }

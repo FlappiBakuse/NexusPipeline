@@ -55,7 +55,7 @@ node node_modules/vitest/vitest.mjs run --config tests/frontend/script-project-e
 
 在同一 `web-workspace` 中运行 Host 控制面浏览器套件，覆盖脚本项目编辑、控制客户端、脚本设置、执行计划、通知、账号、历史和重启。复制上述脚本项目编辑测试文件和下列输入时，保留各文件的相对路径。
 
-- `tests/frontend/` 下的 `host-control-browser.vitest.config.mts`、`control-client-and-script-settings.test.ts`、`execution-plan.test.ts`、`notification-account-history-and-restart.test.ts`、`notification-and-restart-browser-fixtures.mts`、`management-cards.test.ts`。管理卡片用例覆盖模拟器登记、跨列排序、安卓脚本字段、头像堆叠和结果趋势。
+- `tests/frontend/` 下的 `host-control-browser.vitest.config.mts`、`control-client-and-script-settings.test.ts`、`execution-plan.test.ts`、`notification-account-history-and-restart.test.ts`、`notification-and-restart-browser-fixtures.mts`、`management-cards.test.ts`、`remote-session.test.ts`。远程会话用例覆盖令牌校验、登录后切页、凭据失效和 Host 换代。
 - `apps/host/Control/Http/MaintenanceControl.cs`。通知与重启夹具从该文件读取生产重启观察 Worker，并在另一回环端口提供受控响应。
 
 ```text

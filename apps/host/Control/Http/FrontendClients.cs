@@ -201,37 +201,29 @@ internal static class WebAssets
         return result;
     }
 
-    private static bool PluginPage(string? path) => path is { Length: > 8 } &&
-        path.StartsWith("/plugin/", StringComparison.Ordinal) &&
-        path[8..].Split('/').All(segment => segment.Length > 0 &&
-            segment.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.')
-            && segment is not ("." or ".."));
 #else
     private static readonly IReadOnlyDictionary<string, string> Assets = Assembly.GetExecutingAssembly().GetManifestResourceNames()
         .Where(name => name.StartsWith("nexus.web/", StringComparison.Ordinal))
         .ToDictionary(name => "/" + name["nexus.web/".Length..].Replace('\\', '/'), name => name, StringComparer.Ordinal);
 #endif
+    private static bool PluginPage(string? path) => path is { Length: > 8 } &&
+        path.StartsWith("/plugin/", StringComparison.Ordinal) &&
+        path[8..].Split('/').All(segment => segment.Length > 0 &&
+            segment.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.')
+            && segment is not ("." or ".."));
+
     private static readonly HashSet<string> Pages = new(StringComparer.Ordinal)
-#if NEXUS_FAST_BUILD
         { "/", "/dashboard", "/dispatch", "/queues", "/scripts", "/users", "/emulators", "/history", "/plugins", "/notifications", "/settings" };
-#else
-        { "/", "/dashboard", "/dispatch", "/queues", "/scripts", "/users", "/history", "/plugins", "/notifications", "/settings" };
-#endif
 
     internal static bool IsPublic(HttpContext context) => context.Request.Method == "GET" &&
         (Pages.Contains(context.Request.Path.Value ?? "") || Assets.ContainsKey(context.Request.Path.Value ?? "") ||
-#if NEXUS_FAST_BUILD
          PluginPage(context.Request.Path.Value) ||
-#endif
          context.Request.Path.Value == "/control/v1/maintenance/restart-observer.js" && !context.Request.QueryString.HasValue);
 
     internal static void Map(WebApplication app)
     {
-#if NEXUS_FAST_BUILD
-        _ = Assets;
         app.MapGet("/plugin/{**route}", (HttpContext context) => PluginPage(context.Request.Path.Value)
             ? Serve(context, "/index.html") : Results.NotFound()).WithMetadata(ControlRequestLimits.ResponseStream);
-#endif
         foreach (var path in Pages)
             app.MapGet(path, (HttpContext context) => Serve(context, "/index.html")).WithMetadata(ControlRequestLimits.ResponseStream);
         foreach (var path in Assets.Keys)

@@ -17,6 +17,7 @@ export class ControlFailure extends Error {
 }
 
 export type Decoder<T> = (value: unknown) => T;
+export const validControlBearer = (value: string): boolean => /^[A-Za-z0-9_-]{4,256}$/.test(value);
 
 export class ControlClient {
   private readonly reads = new ControlReads((path, signal) => this.request(path, undefined, signal, undefined, undefined, false));
@@ -35,29 +36,44 @@ export class ControlClient {
   private writes = 0;
   private exitBlocked = false;
   private restarting = false;
+  private credentialRejected?: () => void;
   private requestTimer?: () => (() => void) | undefined;
   private readonly frontendSession: FrontendSession;
   constructor(
     private readonly origin: string,
     private readonly send: typeof fetch
-  ) { this.frontendSession = new FrontendSession(origin, send, () => this.headers(), typeof window === 'undefined' ? undefined : window.nexusDesktopChannel); }
+  ) {
+    this.frontendSession = new FrontendSession(origin, send, () => this.headers(),
+      typeof window === 'undefined' ? undefined : window.nexusDesktopChannel,
+      response => this.failure(response, undefined, false, this.authoritySignal));
+  }
   get pendingWrites(): number {
     return this.writes;
   }
   get authoritySignal(): AbortSignal { return this.authority.signal; }
   get hasBearer(): boolean { return this.token !== ''; }
+  get isRemote(): boolean {
+    const host = new URL(this.origin).hostname;
+    return host !== 'localhost' && host !== '[::1]' && !/^127(?:\.\d+){3}$/.test(host);
+  }
   setRequestTimer(timer?: () => (() => void) | undefined): void { this.requestTimer = timer; }
-  resetFrontendSession(): void { this.frontendSession.reset(); }
+  resetFrontendSession(): void { this.frontendSession.reset(false); }
+  onCredentialRejected(handler?: () => void): void { this.credentialRejected = handler; }
   setExitBlocked(value: boolean): void { this.exitBlocked = value; }
   private requireWrite(): void {
     if (this.exitBlocked) throw new ControlFailure(409, 'desktop_exit_in_progress', undefined, undefined, false);
     if (this.restarting) throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);
   }
   authenticate(token: string): void {
+    if (!validControlBearer(token)) throw new ControlFailure(400, 'control_token_shape_invalid', undefined, undefined, false);
+    this.replaceCredential(token, true);
+  }
+  revokeCredential(): void { this.replaceCredential('', false); }
+  private replaceCredential(token: string, retire: boolean): void {
     this.authority.abort();
     this.authority = new AbortController();
     this.clearPrepared();
-    this.frontendSession.reset();
+    this.frontendSession.reset(retire && (!this.token || validControlBearer(this.token)));
     this.token = token;
   }
   headers(): Headers {
@@ -123,6 +139,8 @@ export class ControlClient {
     if (!path.startsWith('/control/v1/') || path.includes('..') || path.includes('\\'))
       throw new Error('control_path_invalid');
     const url = new URL(path, this.origin);
+    const authority = this.authoritySignal;
+    signal = signal ? AbortSignal.any([signal, authority]) : authority;
     const headers = this.headers();
     if (knownDigest !== undefined) {
       if (!/^[0-9a-f]{64}$/.test(knownDigest)) throw new TypeError('control_digest_invalid');
@@ -134,7 +152,7 @@ export class ControlClient {
       ...(signal ? { signal } : {})
     }), signal);
     if (response.status === 304 && knownDigest && response.headers.get('ETag') === '"' + knownDigest + '"') return response;
-    if (!response.ok) throw await this.failure(response, undefined, false);
+    if (!response.ok) throw await this.failure(response, undefined, false, authority);
     return response;
   }
   async upload(path: string, file: File, operationId: string, signal: AbortSignal): Promise<unknown> {
@@ -143,6 +161,7 @@ export class ControlClient {
         file.size < 1 || file.size > 8388608 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
       throw new Error('control_upload_invalid');
     signal.throwIfAborted();
+    const authority = this.authoritySignal;
     return this.trackExternalWrite(async () => {
       const headers = path.includes('/frontend/') ? await this.frontendSession.headers(path, signal) : this.headers();
       headers.set('Content-Type', file.type); headers.set('X-Nexus-Operation-Id', operationId);
@@ -150,7 +169,7 @@ export class ControlClient {
       try {
         const response = await this.send(new URL(path, this.origin), { method: 'POST', headers, body: file,
           cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
-        if (!response.ok) throw await this.failure(response, operationId, true);
+        if (!response.ok) throw await this.failure(response, operationId, true, authority);
         return JSON.parse(new TextDecoder().decode(await boundedBytes(response, 1048576)));
       } catch (error) {
         if (error instanceof ControlFailure && error.status !== 0) throw error;
@@ -169,6 +188,9 @@ export class ControlClient {
     if (!path.startsWith('/control/v1/') || path.includes('..') || path.includes('\\'))
       throw new Error('control_path_invalid');
     if (isWrite === undefined) isWrite = body !== undefined;
+    const authority = this.authoritySignal;
+    if (!isWrite) signal = signal ? AbortSignal.any([signal, authority]) : authority;
+    signal?.throwIfAborted();
     const headers = path.includes('/frontend/') ? await this.frontendSession.headers(path, signal) : this.headers();
     const deadline = AbortSignal.timeout(path.includes('/frontend/') && path.includes('/invoke/') ? 360000 : 30000);
     if (body !== undefined) headers.set('Content-Type', 'application/json');
@@ -183,7 +205,7 @@ export class ControlClient {
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline
       };
       const response = await (isWrite ? this.send(url, init) : readTransport(() => this.send(url, init), signal));
-      if (!response.ok) throw await this.failure(response, operationId, isWrite);
+      if (!response.ok) throw await this.failure(response, operationId, isWrite, authority);
       if (status !== undefined && response.status !== status)
         throw new ControlFailure(response.status, 'control_response_invalid', undefined, operationId, isWrite);
       if (response.status === 204) return null;
@@ -206,11 +228,14 @@ export class ControlClient {
       stopTiming?.();
     }
   }
-  private async failure(response: Response, operationId: string | undefined, isWrite: boolean): Promise<ControlFailure> {
+  private async failure(response: Response, operationId: string | undefined, isWrite: boolean,
+    authority: AbortSignal): Promise<ControlFailure> {
     const uncertain = isWrite && response.status >= 500;
     try {
       const value = objectValue(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 65536))));
       const code = stringValue(value.code);
+      if (response.status === 401 && code === 'access_denied' && authority === this.authoritySignal)
+        this.credentialRejected?.();
       const scripts = code === 'emulator_in_use' && Array.isArray(value.referencingScripts)
         ? value.referencingScripts.flatMap(item => item && typeof item.id === 'string' && typeof item.name === 'string'
           ? [{ id: item.id as string, name: item.name as string }] : [])

@@ -17,7 +17,10 @@ internal sealed class MediaUseCases(Guid instanceId, ExecutionLiveMedia media) :
     {
         request.Require(ControlCapability.MediaGrant);
         lock (_gate) RequireCapacity();
-        var preview = media.OpenPreview(request.SubjectId, new(instanceId, runId, attemptId));
+        ExecutionLivePreview preview;
+        try { preview = media.OpenPreview(request.SubjectId, new(instanceId, runId, attemptId)); }
+        catch (UnauthorizedAccessException error) when (error.Message == "run_media_grant_required")
+        { throw new ControlRequestException(409, "media_waiting_run"); }
         try
         {
             request.Require(ControlCapability.MediaGrant);

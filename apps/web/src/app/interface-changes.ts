@@ -13,6 +13,7 @@ type Change = { pending: Pending | null; error: string };
 type State = {
   interface: InterfaceSnapshot | null;
   capabilities: { instanceId: string } | null;
+  eventStreamId: string;
   uncertainOperation: string;
   error: string;
 };
@@ -46,6 +47,8 @@ export class InterfaceChanges {
 
   async save(values: InterfaceValues, revision: number, id: string): Promise<InterfaceSnapshot> {
     const instance = this.state.capabilities?.instanceId,
+      stream = this.state.eventStreamId,
+      authority = this.client.authoritySignal,
       change = this.current();
     if (!instance || change.pending) throw new ControlFailure(409, 'interface_change_pending', undefined, undefined, false);
     const pending: Pending = {
@@ -80,7 +83,8 @@ export class InterfaceChanges {
       );
       pending.proof = saved;
       this.accept(change, id);
-      if (this.state.capabilities?.instanceId === instance) this.observe(saved);
+      if (this.state.capabilities?.instanceId === instance && this.state.eventStreamId === stream && !authority.aborted)
+        this.observe(saved);
       return saved;
     } catch (reason) {
       if (pending.proof) return pending.proof;
@@ -98,13 +102,17 @@ export class InterfaceChanges {
 
   async inspect(): Promise<InterfaceSnapshot> {
     const instance = this.state.capabilities?.instanceId,
+      stream = this.state.eventStreamId,
+      authority = this.client.authoritySignal,
       change = this.current(),
       pending = change.pending;
     if (pending && pending.state !== 'unknown') throw new Error('interface_change_busy');
     if (pending) pending.state = 'querying';
     try {
-      const latest = await this.client.read('/control/v1/settings/interface', interfaceSnapshot);
-      if (this.state.capabilities?.instanceId !== instance) throw new Error('control_instance_changed');
+      const latest = await this.client.read('/control/v1/settings/interface', interfaceSnapshot, authority);
+      authority.throwIfAborted();
+      if (this.state.capabilities?.instanceId !== instance || this.state.eventStreamId !== stream)
+        throw new Error('event_state_changed');
       this.observe(latest);
       if (change.pending) change.error = '尚无法确认原操作；选择与操作编号已保留。';
       return latest;

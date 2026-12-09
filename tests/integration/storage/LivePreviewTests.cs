@@ -133,8 +133,12 @@ public sealed class LivePreviewTests
         {
             using var response = await client.PostAsJsonAsync("/control/v1/media/previews", value, cancellation);
             var bytes = await response.Content.ReadAsByteArrayAsync(cancellation);
-            if ((int)response.StatusCode == 403 && waiting.Elapsed < TimeSpan.FromSeconds(10))
-            { await Task.Delay(20, cancellation); continue; }
+            if (response.StatusCode == HttpStatusCode.Conflict && waiting.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                using var error = JsonDocument.Parse(bytes);
+                if (error.RootElement.GetProperty("code").GetString() == "media_waiting_run")
+                { await Task.Delay(20, cancellation); continue; }
+            }
             Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode}: {System.Text.Encoding.UTF8.GetString(bytes)}");
             return JsonDocument.Parse(bytes);
         }

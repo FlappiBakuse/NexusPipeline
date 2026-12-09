@@ -49,7 +49,8 @@ public sealed class ExecutionLiveMedia
             step.RequireLive();
             lock (_gate)
             {
-                if (step.Closing || _grants.Count >= 128) throw Denied();
+                if (step.Closing) throw Denied();
+                if (_grants.Count >= 128) throw new PreviewUnavailableException(PreviewAvailability.Unavailable);
                 var grant = new Grant(step);
                 _grants.Add(grant.Id, grant);
                 return new(this, grant);

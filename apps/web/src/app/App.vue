@@ -5,6 +5,7 @@ import { createStore, navigation, routePage, type PageId, type AppRoute } from '
 import { desktop } from './desktop';
 import AmbientLayer from './AmbientLayer.vue';
 import AppNavigation from './AppNavigation.vue';
+import RemoteAuthGate from './RemoteAuthGate.vue';
 import { useAppAppearance } from './app-appearance';
 import DesktopTitlebar from './DesktopTitlebar.vue';
 import DashboardPage from '../pages/DashboardPage.vue';
@@ -65,7 +66,7 @@ const localNoticeMessage = computed(() => {
   const titles = { removed: '检测到部分插件已移除', waiting: '检测到部分插件等待移除', installed: '已安装本地官方插件' };
   return t(titles[notice.kind]) + '\n' + notice.names.join(' · ');
 });
-const { theme, themeBusy, themeNotice, themeIcon, toggleTheme } = useAppAppearance(store);
+const { theme, themeBusy, themeNotice, themeIcon, toggleTheme, previewTheme } = useAppAppearance(store);
 const registry = markRaw(
   new FrontendRegistry({
     get locale() {
@@ -80,11 +81,11 @@ const registry = markRaw(
 provide(registryKey, registry);
 const frontend = markRaw(new FrontendLoader(client, store.media, registry, error => preparation.report(error)));
 watch(() => [store.state.capabilities?.instanceId, store.state.capabilities?.capabilities.join(','),
-  store.state.events?.extensionGeneration, !!store.state.feedError], (next, previous) => {
+  store.state.events?.extensionGeneration, !!store.state.feedError, store.state.eventStreamId], (next, previous) => {
   if (!previous || previous[0] === undefined || previous[2] === undefined) return;
   if (next.every((value, index) => value === previous[index])) return;
-  if (!store.state.capabilities) { preparation.cancel(); frontend.disconnect(); clearExtensionIcons(); preparation.preparing.value = false; return; }
-  if (next[3] || restartStage.value) return;
+  if (!store.state.capabilities) return;
+  if (next[3] || restartStage.value || next[4] !== previous[4]) return;
   if (next[0] !== previous[0] || next[1] !== previous[1]) {
     preparation.cancel(); client.clearPrepared(); frontend.disconnect(); clearExtensionIcons();
   }
@@ -102,12 +103,6 @@ const stopRoutes = registry.subscribe(() => {
   routes.value = registry.listRoutes();
 });
 const visited = ref(new Set<AppRoute>());
-watch(
-  () => store.state.capabilities?.instanceId,
-  () => {
-    visited.value = new Set();
-  }
-);
 const preparation = interfacePreparation(store, frontend, registry, async () => {
   await localPlugins.refresh();
   await nextTick();
@@ -126,9 +121,25 @@ watch(() => store.state.preparationRevision, () => {
   clearExtensionIcons();
   void prepareInterface(true).catch(store.report);
 }, { flush: 'sync' });
-const credential = ref('');
 const desktopReady = ref(false);
 const authenticating = ref(false);
+const submittedToken = ref(false);
+const authGate = computed(() => authenticating.value ||
+  store.state.credentialRejected ||
+  (!preparing.value && (!store.state.capabilities || coreFailed.value || store.state.sessionDisconnected)));
+const authError = computed(() => store.state.credentialRejected ? 'access_denied' :
+  store.state.sessionDisconnected ? 'connection_lost' :
+    store.state.error === 'access_denied' && !submittedToken.value ? '' : store.state.error);
+watch(() => store.state.credentialRejected, rejected => {
+  if (!rejected) return;
+  submittedToken.value = false;
+  preparation.cancel();
+  frontend.disconnect();
+  clearExtensionIcons();
+  localPlugins.dispose();
+  preparing.value = false;
+});
+watch(authGate, previewTheme.reset);
 const title = computed(() => navigation.find((item) => item[0] === store.state.page));
 const routeFor = (page: AppRoute) => routes.value.find((route) => route.path === '/' + page);
 const isHost = (page: AppRoute): page is PageId => navigation.some((item) => item[0] === page);
@@ -149,27 +160,32 @@ const context = (target: 'overview.cards' | 'settings.panels' | 'settings.extra'
   instanceId: store.state.capabilities?.instanceId || ''
 });
 watch(
-  () => [store.state.page, surfacesReady.value] as const,
-  ([page, ready]) => {
-    if (ready) visited.value = new Set([...visited.value, page]);
+  () => [store.state.page, surfacesReady.value, store.state.capabilities?.instanceId] as const,
+  ([page, ready, instance], previous) => {
+    const pages = instance === previous?.[2] ? visited.value : [];
+    visited.value = new Set(ready && instance ? [...pages, page] : pages);
   },
   { immediate: true }
 );
-async function authenticate(): Promise<void> {
+async function authenticate(credential = ''): Promise<void> {
+  if (authenticating.value) return;
   authenticating.value = true;
-  preparation.cancel();
-  frontend.disconnect();
-  clearExtensionIcons();
-  if (credential.value) {
-    localPlugins.dispose();
-    client.authenticate(credential.value);
-  }
-  credential.value = '';
+  submittedToken.value = !!credential;
   try {
+    preparation.cancel();
+    frontend.disconnect();
+    clearExtensionIcons();
+    if (credential) {
+      localPlugins.dispose();
+      client.authenticate(credential);
+      store.state.credentialRejected = false;
+      store.state.sessionDisconnected = false;
+    }
     await prepareInterface();
   } catch (error) {
     store.report(error);
   } finally {
+    submittedToken.value = false;
     authenticating.value = false;
   }
 }
@@ -224,18 +240,20 @@ onBeforeUnmount(() => {
     @error="store.report"
   />
   <Transition name="startup">
-    <StartupPreparation v-if="preparing || restartStage" :stage="preparing ? preparationStage : restartStage"
+    <StartupPreparation v-if="(preparing && !authenticating) || restartStage" :stage="preparing ? preparationStage : restartStage"
       :completed="preparing ? preparationCount.done : 0" :total="preparing ? preparationCount.total : 0" />
   </Transition>
   <AmbientLayer :visible="store.state.visible" />
   <ExtensionOutlet
-    v-if="store.state.capabilities && surfacesReady"
+    v-if="!authGate && store.state.capabilities && surfacesReady"
     class="appearance-layer"
     :store="store"
     target="application.appearance"
     :visible="store.state.visible"
   />
-  <AppNavigation
+  <RemoteAuthGate v-if="authGate" :busy="authenticating" :error="authError"
+    :theme-icon="theme === 'light' ? 'sun' : 'moon'" @theme="previewTheme.toggle" @authenticate="authenticate" />
+  <AppNavigation v-else
     :store="store"
     :routes="routes"
     :desktop-mode="!!desktop"
@@ -259,7 +277,6 @@ onBeforeUnmount(() => {
           </div>
           <div class="header-actions"><div id="page-actions"></div>
             <nexus-button v-if="preparationFailed && !coreFailed" :disabled.prop="preparing" @click="prepareInterface().catch(store.report)">{{ t('重试') }}</nexus-button>
-            <nexus-button v-if="store.state.error === 'connection_lost'" @click="authenticate">{{ t('重新连接') }}</nexus-button>
           </div>
         </header>
         <nexus-toast v-if="installingExtensions" :key="store.state.capabilities?.instanceId" class="startup-installation-toast" :persistent.prop="true"
@@ -270,13 +287,6 @@ onBeforeUnmount(() => {
         </nexus-toast>
         <nexus-toast v-if="store.state.feedError && store.state.error !== 'connection_lost' && !store.debug.state.pending" class="connection-toast" tone="warning" :message.prop="t('事件连接中断，正在重连')" />
         <nexus-toast v-if="exitMessage" :tone="exitFailed ? 'warning' : 'info'" :message.prop="t(exitMessage)" />
-        <form v-if="!preparing && (!store.state.capabilities || coreFailed)" novalidate class="authentication" @submit.prevent="authenticate">
-          <label>
-            {{ t('远程访问令牌') }}
-            <input v-model="credential" type="password" autocomplete="off" />
-          </label>
-          <button :disabled="authenticating">{{ t('连接') }}</button>
-        </form>
         <nexus-toast v-if="store.state.notice" :message.prop="t(store.state.notice)" @nexus-close="store.state.notice = ''" />
         <template v-if="store.state.capabilities && surfacesReady">
           <section
@@ -291,10 +301,9 @@ onBeforeUnmount(() => {
             <component
               v-if="isHost(page)"
               :is="pages[page]"
-              :overview-cards="overviewCards"
               :store="store"
               :kind="page"
-              v-bind="page === 'settings' ? { diagnosticsRequest } : {}"
+              v-bind="page === 'settings' ? { diagnosticsRequest } : page === 'dashboard' ? { overviewCards } : {}"
               :visible="store.state.visible && store.state.page === page"
             >
               <template #settings-panels>
@@ -329,7 +338,7 @@ onBeforeUnmount(() => {
     </nexus-scroll-area>
     <AppDebugNotices :store="store" @diagnostics="openDiagnostics" />
   </AppNavigation>
-  <DebugPerfHud v-if="debugState && store.debug.performance.state.enabled" :metrics="store.debug.performance.state" :profile="debugState.activeProfile" />
+  <DebugPerfHud v-if="!authGate && debugState && store.debug.performance.state.enabled" :metrics="store.debug.performance.state" :profile="debugState.activeProfile" />
   <nexus-toast
     v-if="themeNotice"
     class="theme-notice"

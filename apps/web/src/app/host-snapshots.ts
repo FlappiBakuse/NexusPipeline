@@ -108,8 +108,7 @@ export class HostSnapshots {
     this.state.events = snapshot.state;
     if (newStream) {
       this.endGeneration(new SnapshotStreamChanged());
-      this.statusMutation = -1;
-      this.runtimeSettingsRevision = -1;
+      this.resetReadBaselines();
     }
     return { accepted: true, newStream };
   }
@@ -213,18 +212,16 @@ export class HostSnapshots {
 
   reset(): void {
     this.endGeneration();
-    this.reads.automation++;
-    this.reads.settings++;
-    this.reads.status++;
-    this.reads.interface++;
-    this.committed.settings = 0;
-    this.committed.status = 0;
     this.stream = '';
     this.state.eventStreamId = '';
-    this.statusMutation = -1;
-    this.runtimeSettingsRevision = -1;
     this.state.revision = 0;
     this.state.events = null;
+    this.resetReadBaselines();
+  }
+
+  private resetReadBaselines(): void {
+    this.statusMutation = -1;
+    this.runtimeSettingsRevision = -1;
     this.state.automation = null;
     this.state.settings = null;
     this.state.status = null;
@@ -340,6 +337,8 @@ export function createHostState() {
     debug: null as DebugState | null,
     revision: 0,
     preparationRevision: 0,
+    credentialRejected: false,
+    sessionDisconnected: false,
     uncertainOperation: '',
     feedError: '',
     eventStreamId: '',

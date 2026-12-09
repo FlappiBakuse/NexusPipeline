@@ -59,7 +59,7 @@ try {
   await page.goto(input.address);
   if (!localOnly) {
     await page.locator('.authentication input[type=password]').fill(token);
-    await page.locator('.authentication button').click();
+    await page.locator('.authentication button[type=submit]').click();
   }
   await page.waitForFunction(() => document.querySelector('style[data-extension-id="game-activities"]'));
   await page.locator('a[href="#/dashboard"]').first().click();

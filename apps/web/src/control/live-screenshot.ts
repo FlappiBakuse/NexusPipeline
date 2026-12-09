@@ -8,6 +8,7 @@ export type LiveScreenshot =
   | { state: 'ready'; image: ImageLease; capturedAt: string; source: 'pc_game' | 'emulator' | null };
 
 const previewStates: Record<string, ScreenshotState | undefined> = {
+  media_waiting_run: 'waiting_run',
   media_waiting_for_game: 'waiting_for_game',
   media_window_not_ready: 'window_not_ready',
   media_emulator_not_ready: 'emulator_not_ready',
@@ -17,17 +18,21 @@ const previews = '/control/v1/media/previews';
 
 export function readLiveScreenshot(client: ControlClient, media: MediaPool, key: LiveScreenshotKey,
   signal: AbortSignal): Promise<LiveScreenshot> {
-  const active = AbortSignal.any([client.authoritySignal, signal]);
+  const authority = client.authoritySignal;
+  const active = AbortSignal.any([authority, signal]);
   active.throwIfAborted();
   return client.trackExternalWrite(async () => {
     let grant: Record<string, unknown>;
     try {
       grant = await client.write(previews, {
         format: 'nexus.control.media-grant', version: 1, runId: key.runId, attemptId: key.attemptId
-      }, objectValue);
+      }, objectValue, undefined, authority);
     } catch (error) {
       active.throwIfAborted();
-      if (error instanceof ControlFailure && error.code === 'access_denied') return { state: 'waiting_run' };
+      if (error instanceof ControlFailure && error.status === 409) {
+        const state = previewStates[error.code];
+        if (state) return { state };
+      }
       throw error;
     }
     const previewId = stringValue(grant.previewId);
@@ -53,7 +58,7 @@ export function readLiveScreenshot(client: ControlClient, media: MediaPool, key:
       }
       throw error;
     } finally {
-      try { await client.write(path + '/close', null, objectValue); }
+      try { if (!authority.aborted) await client.write(path + '/close', null, objectValue, undefined, authority); }
       catch (error) { image?.release(); throw error; }
     }
   });

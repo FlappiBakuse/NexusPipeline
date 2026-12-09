@@ -82,10 +82,6 @@ internal static class ApplicationHost
         var startupConfig = configuration.Read(true);
         var savedStartup = startupConfig.Settings ?? HostSettings.Default;
         var controlStartup = startupConfig.SettingsInvalid ? HostSettings.Default.Service : savedStartup.Service;
-#if NEXUS_FAST_BUILD
-        if (simulation)
-            controlStartup = controlStartup with { AllowRemoteAccess = false, McpEnabled = false, McpWriteEnabled = false };
-#endif
         var port = requestedPort ?? controlStartup.WebPort;
         int? mcpPort = controlStartup.McpEnabled ? controlStartup.McpPort : null;
         if (port != 0 && port == mcpPort) throw new ArgumentException("control_listener_ports_conflict");
