@@ -12,15 +12,47 @@ from build_product import build_environment, fast_fingerprint, fast_sources, upd
 from source_snapshot import digest, external_directory, tree_files, write_json
 
 
+LOCK_REPAIR = (
+    "核对 apps/web/package.json 的依赖精确版本。确认变更后执行 "
+    "python -B tooling/web_build.py --update-lock --output D:/Projects/Temp/nexus-web-lock，"
+    "由 npm 重新生成 apps/web/package-lock.json。"
+)
+BUILD_VERIFY = "python -B tooling/web_build.py --output D:/Projects/Temp/nexus-web-build"
+
+
+def web_guidance(reason, repair, verify=BUILD_VERIFY):
+    return (
+        f"  原因: {reason}\n"
+        "  禁止绕过: 不得手改 package-lock.json、跳过锁核验或关闭构建门禁。\n"
+        f"  替代方案: {repair}\n"
+        f"  复验命令: {verify}"
+    )
+
+
+def web_error(reason, repair, verify=BUILD_VERIFY):
+    return ValueError(f"{reason}\n{web_guidance(reason, repair, verify)}")
+
+
 def verify_lock(root):
     project = root / "apps/web"
-    package = json.loads((project / "package.json").read_bytes())
-    lock = json.loads((project / "package-lock.json").read_bytes())
-    if lock.get("lockfileVersion") != 3 or lock.get("name") != package["name"] or lock.get("version") != package["version"]:
-        raise ValueError("Web native dependency lock identity differs")
-    for group in ("dependencies", "devDependencies"):
-        if lock["packages"][""][group] != package[group]:
-            raise ValueError("Web dependency pins differ from their native lock")
+    try:
+        package = json.loads((project / "package.json").read_bytes())
+        lock = json.loads((project / "package-lock.json").read_bytes())
+        identity_matches = (lock.get("lockfileVersion"), lock.get("name"), lock.get("version")) == (
+            3, package["name"], package["version"]
+        )
+        drift = [group for group in ("dependencies", "devDependencies")
+                 if lock["packages"][""][group] != package[group]] if identity_matches else []
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+        raise web_error(f"Invalid Web dependency inputs: {error}", LOCK_REPAIR,
+                        "python -B tooling/web_build.py --check-lock") from error
+    if not identity_matches:
+        raise web_error("Web native dependency lock identity differs", LOCK_REPAIR,
+                        "python -B tooling/web_build.py --check-lock")
+    if drift:
+        raise web_error("Web dependency pins differ from their native lock: " + ", ".join(drift),
+                        LOCK_REPAIR, "python -B tooling/web_build.py --check-lock")
+
 
 
 def sync_web(root, work):
@@ -31,7 +63,7 @@ def sync_web(root, work):
     files = {name: entry[0] for name, entry in paths.items()}
     before = read(marker) or []
     if work.exists() and not marker.exists() and any(work.iterdir()):
-        raise ValueError("Web workspace must be new or owned")
+        raise web_error("Web workspace must be new or owned", "指定一个新的仓外 --output 目录或复用本仓拥有的构建槽。")
     sync_files(work, files, before)
     write_json(marker, list(files))
     return paths
@@ -60,7 +92,7 @@ def fast_web(host, work, env, node, previous, *, force):
         command(npm_command(node, "ci", "--ignore-scripts", "--no-audit", "--no-fund"), project, env, work / "npm.log")
     command([node, str(vite), "build"], project, env, work / "vite.log")
     if not (dist / "index.html").is_file():
-        raise ValueError("Fast Web build did not produce its entry")
+        raise web_error("Fast Web build did not produce its entry", "查看构建槽内 vite.log 并修复 Web 入口配置。")
     return dist, dict(signature=signature, dependencies=lock, files=list(files)), "BUILT"
 
 
@@ -77,7 +109,7 @@ def build_web(root, output, update_lock, source, prepare_only):
     env.setdefault("npm_config_cache", str(output.parent / "cache/npm"))
     node = shutil.which("node")
     if not node:
-        raise ValueError("Node is required for Web builds")
+        raise web_error("Node is required for Web builds", "通过项目工具链提供 Node 和 npm 后复验。")
     lock = project / "package-lock.json"
     marker = project / "node_modules/.nexus-lock"
     dependencies = digest(lock.read_bytes())
@@ -103,12 +135,21 @@ def build_web(root, output, update_lock, source, prepare_only):
         print(path.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
         stages[stage] = "FAIL" if code else "PASS"
         if code:
+            repairs = {
+                "preparation": "核对 Node/npm、依赖下载和锁定版本。" + LOCK_REPAIR,
+                "lint": "按 lint 诊断修复源码，主题色引用 theme.css 中的 --nx-* 令牌。",
+                "typecheck": "修复 vue-tsc 报告的类型错误，保持 Web 契约对齐。",
+                "build": "按 Vite 日志修复入口、导入或资源配置。",
+            }
+            flag = " --update-lock" if update_lock else " --prepare-only" if prepare_only else ""
+            print(web_guidance(f"Web {stage} failed ({code}): {path}", repairs[stage], BUILD_VERIFY + flag),
+                  file=sys.stderr)
             break
         if stage == "preparation" and not update_lock:
             marker.write_text(dependencies, encoding="utf-8")
     if not code and update_lock:
         if (root / "apps/web/package.json").read_bytes() != (project / "package.json").read_bytes():
-            raise ValueError("Web dependency pins changed during lock resolution")
+            raise web_error("Web dependency pins changed during lock resolution", LOCK_REPAIR)
         (root / "apps/web/package-lock.json").write_bytes(lock.read_bytes().replace(b"\r\n", b"\n"))
     dist = project / "dist"
     receipt = dict(status="FAIL" if code else "PASS", source=source, responsibilities=stages,
@@ -126,7 +167,7 @@ def artifact_records(directory):
     rows = [dict(path=path.relative_to(directory).as_posix(), sizeBytes=info.st_size, sha256=hash_file(path))
             for path, info in sorted(tree_files(directory, excluded=()))]
     if not rows:
-        raise ValueError("Browser assets are missing")
+        raise web_error("Browser assets are missing", "查看构建日志，修复 Vite 输入或输出目录配置。")
     return rows
 
 

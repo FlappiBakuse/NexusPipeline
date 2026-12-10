@@ -61,6 +61,14 @@ def main():
         return 0
     except (OSError, ValueError) as error:
         print("ERROR: " + str(error), file=sys.stderr)
+        if "复验命令:" not in str(error):
+            print(
+                f"  原因: {error}\n"
+                "  禁止绕过: 不得跳过失败门禁或手改计划和回执。\n"
+                "  替代方案: 按错误修正检出、固定输入或仓外输出目录，重新生成 CI 计划。\n"
+                f"  复验命令: {subprocess.list2cmdline(['python', '-B', *sys.argv])}",
+                file=sys.stderr,
+            )
         return 1
 
 
@@ -111,7 +119,15 @@ def command_runner(output, environment, report, receipt):
                                        seconds=time.monotonic()-started, log=str(log)))
         write_json(output / receipt, report)
         if result.returncode:
-            raise ValueError(f"{label} failed: {log}")
+            replay = subprocess.list2cmdline(command)
+            reason = f"{label} failed: {log}"
+            raise ValueError(
+                f"{reason}\n"
+                f"  原因: 步骤 {label} 退出码为 {result.returncode}，详情见 {log}。\n"
+                "  禁止绕过: 不得跳过失败门禁、修改 CI 计划缩减步骤或伪造回执。\n"
+                "  替代方案: 按日志首个错误修复该域的源码或锁定输入，保留计划要求的验证范围。\n"
+                f"  复验命令: 在 {cwd} 单独运行 {replay}"
+            )
 
     def python(label, repository, script, *arguments):
         run(label, [sys.executable, "-B", str(repository / script), *map(str, arguments)], repository)
