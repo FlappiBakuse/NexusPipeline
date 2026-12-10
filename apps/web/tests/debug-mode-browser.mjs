@@ -80,6 +80,7 @@ function active() {
     dependsOn: index ? ['step-' + index] : [], phase: index === 0 || finishing ? 'collected' : index === 1 ? 'running' : 'pending',
     tasks: [{ taskId: 'test', title: '示例任务', isSelected: true, isEnabled: true, dependencies: [],
       state: index === 0 || finishing ? 'succeeded' : index === 1 ? 'running' : 'pending' }], logRoles: ['main'] }));
+  if (mock.trailingSkip) steps.forEach((step, index) => { step.phase = index === 3 ? 'skipped' : 'restored'; });
   return { revision: mock.executionRevision, items: [{ operationId: instanceId, runId: mock.running.runId, attemptId: instanceId,
     ordinal: mock.running.scene === 'retry' ? 2 : 1, phase: finishing ? 'collecting' : 'running', canCancel: false,
     cancellationRequested: false, steps, display: { targetKind: 'queue', targetId: 'demo', targetName: '前端验收模拟队列',
@@ -568,6 +569,14 @@ try {
       const log = page.locator('.run-log-resizable');
       await log.scrollIntoViewIfNeeded();
       await log.getByText('[debug] retry: synthetic step update 1').waitFor();
+      if (theme === 'light') {
+        mock.trailingSkip = true;
+        mock.executionRevision++;
+        publish();
+        await page.locator('.run-steps [data-phase=skipped]').waitFor();
+        await log.getByText('(暂无日志输出)', { exact: true }).waitFor();
+        assert.equal(mock.methods.some(method => method.endsWith('/logs/step-4/main/events')), false);
+      }
       await page.locator('a[href="#/settings"]').click();
       await page.locator('#settings-debug').waitFor();
       await capture(page, number + '-settings-debug-light-mock-' + theme + '.png', theme === 'light' ? 100 : 385);

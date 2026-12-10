@@ -14,6 +14,10 @@ import { runPhase, runAttempt, runPhaseTone, runProgress, runScriptName, runTitl
 const props = defineProps<{ store: AppStore; run: ActiveRun; visible: boolean; cancelling: boolean; cancelBlocked: boolean }>();
 const emit = defineEmits<{ cancel: [run: ActiveRun] }>();
 const current = computed(() => currentStep(props.run));
+const liveStep = computed(() => {
+  const step = current.value;
+  return step && !['pending', 'restored', 'skipped', 'notExecuted'].includes(step.phase) ? step : undefined;
+});
 const bundle = computed(() => props.store.state.automation?.bundle);
 const queue = computed(() => props.run.display?.targetKind === 'queue');
 const progress = computed(() => runProgress(props.run));
@@ -24,8 +28,8 @@ function stepLabel(scriptId: string, userId: string | null): string {
   return user ? script + ' · ' + user : script;
 }
 const identity = computed(() =>
-  current.value
-    ? { runId: props.run.runId, attemptId: props.run.attemptId, stepId: current.value.stepId }
+  liveStep.value
+    ? { runId: props.run.runId, attemptId: props.run.attemptId, stepId: liveStep.value.stepId }
     : undefined
 );
 const subscribeLog: LiveLogs['subscribe'] = (key, listener) => props.store.logs.subscribe(key, listener);
@@ -96,10 +100,10 @@ registerMessages({
     <div v-if="run.phase !== 'reconciliationRequired'" class="running-content">
       <LiveLogPanel :key="(current?.stepId || '') + '/' + (current?.invocationOrdinal || 0)"
         :subscribe="subscribeLog" v-bind="identity ? { identity } : {}"
-        :roles="current?.logRoles || []" :visible="visible" />
+        :roles="liveStep?.logRoles || []" :visible="visible" />
       <LiveScreenshotPanel
-        v-if="!stopping && store.can('media.preview.grant') && ['preparing', 'running'].includes(run.phase)"
-        :key="run.attemptId + '/' + (current?.stepId || '')"
+        v-if="liveStep && !stopping && store.can('media.preview.grant') && ['preparing', 'running'].includes(run.phase)"
+        :key="run.attemptId + '/' + liveStep.stepId"
         :read="readScreenshot"
         :visible="visible"
       />

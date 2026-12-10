@@ -95,10 +95,11 @@ export class LiveLogs {
     void this.read(owner, controller.signal)
       .catch(async (error) => {
         if (controller.signal.aborted) return;
-        const ended = error instanceof LogResume && error.message === 'log_stream_ended';
+        const closed = error instanceof LogResume && error.message === 'log_stream_closed';
+        const ended = closed || error instanceof LogResume && error.message === 'log_stream_ended';
         const resync = error instanceof LogResume && !ended;
         let reconnect = transientReadFailure(error) || unavailableLog(error) || ended || resync && ++owner.resyncs <= 3;
-        if (unavailableLog(error) || error instanceof LogResume) {
+        if (unavailableLog(error) || error instanceof LogResume && !closed) {
           try {
             if (await this.durableTail(owner, controller.signal)) { owner.completed = true; return; }
           } catch (tailError) {
@@ -165,7 +166,7 @@ export class LiveLogs {
         const chunk = await readTransport(() => reader.read(), signal);
         if (chunk.done) {
           if (pending || utf8.decode()) throw new Error('log_event_invalid');
-          throw new LogResume('log_stream_ended');
+          throw new LogResume(started ? 'log_stream_closed' : 'log_stream_ended');
         }
         signal.throwIfAborted();
         pending += utf8.decode(chunk.value, { stream: true });
