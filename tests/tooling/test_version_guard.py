@@ -1,8 +1,11 @@
 """Exercise declared version changes through the same CLI used by Git and CI."""
 from hashlib import sha256
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -11,6 +14,73 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tooling/version_guard.py"
 POLICY = "tooling/version-policy.json"
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_each_code_has_specific_guidance(self):
+        tool = runpy.run_path(str(TOOL))
+        policy = dict(repository="fixture", cycle="unreleased", versions=dict(package="0.5.0", sdk="0.1.0"))
+        anchor = dict(json=["frontend", "sdkVersion"])
+        cases = (
+            ("VERSION_CHANGE_REQUIRES_APPROVAL", "原地维护", "恢复为原值", dict(name="sdk", old="0.1.0", anchor=anchor)),
+            ("VERSION_POLICY_CHANGED", "外部审批票据", "撤回", {}),
+            ("VERSION_DECLARATION_MISSING", "版本声明缺失", "补齐唯一的 frontend.sdkVersion",
+             dict(name="sdk", old="0.1.0", anchor=anchor)),
+            ("VERSION_OWNER_UNKNOWN", "归属无法唯一识别", "合并", dict(name="sdk", old="0.1.0", anchor=anchor)),
+            ("VERSION_BASE_UNAVAILABLE", "可信版本基线不可用", "重复键", {}),
+        )
+        for code, instruction, alternative, context in cases:
+            with self.subTest(code=code):
+                result = tool["diagnostic"](policy, code, POLICY, **context)
+                self.assertIn(instruction, result["instruction"])
+                self.assertTrue(result["forbiddenBypass"])
+                self.assertIn(alternative, result["alternatives"][0])
+                self.assertIn(len(result["alternatives"]), (1, 2))
+                self.assertEqual("python -B tooling/version_guard.py --mode working-tree", result["verifyCommand"])
+
+    def test_declaration_and_owner_guidance_identifies_the_actual_declaration(self):
+        diagnostic = runpy.run_path(str(TOOL))["diagnostic"]
+        policy = dict(repository="fixture", cycle="unreleased", versions=dict(package="0.5.0", sdk="0.1.0"))
+        path = "plugins/managed/fixture"
+        missing, unknown = "VERSION_DECLARATION_MISSING", "VERSION_OWNER_UNKNOWN"
+        cases = (
+            (missing, path + "/extension.json", "extension-manifest", None,
+             ("extensionId", "kind", "artifactName", "packageVersion", "minHostVersion", "frontend.sdkVersion")),
+            (missing, path, "managed-entry-project", None,
+             ("<Version>0.5.0</Version>", '<PackageReference Include="NexusPipeline.Extensibility" Version="[0.1.0]" />')),
+            (unknown, path, "managed-entry-project", None, ("一个入口 .csproj",)),
+            (unknown, path + "/extension.json", "kind", "managed-code", ("managed-code", "data-specialized")),
+            (unknown, path + "/extension.json", "artifactName", None, ("忽略大小写仍唯一",)),
+        )
+        for code, source, name, old, expected in cases:
+            with self.subTest(code=code, name=name):
+                alternative = diagnostic(policy, code, source, name=name, old=old)["alternatives"][0]
+                for text in expected:
+                    self.assertIn(text, alternative)
+
+    def test_emit_preserves_json_and_annotation_protocol(self):
+        tool = runpy.run_path(str(TOOL))
+        result = tool["diagnostic"](dict(repository="fixture", cycle="unreleased"), "VERSION_BASE_UNAVAILABLE",
+                                    "tooling/bad%,:\r\n.json")
+        result["instruction"] += " 100%\r\nretry"
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(1, tool["emit"]([result], as_json=True))
+        self.assertEqual([result], json.loads(stdout.getvalue()))
+        self.assertIn(f"{result['path']}:1: VERSION_BASE_UNAVAILABLE", stderr.getvalue())
+        for label in ("禁止绕过", "替代方案", "复验命令"):
+            self.assertIn(label, stderr.getvalue())
+        annotations = [line for line in stderr.getvalue().splitlines() if line.startswith("::error")]
+        self.assertEqual(1, len(annotations))
+        self.assertTrue(annotations[0].startswith("::error file=tooling/bad%25%2C%3A%0D%0A.json,line=1::"))
+        self.assertTrue(annotations[0].endswith("100%25%0D%0Aretry"))
+        for as_json, expected in ((True, "[]\n"), (False, "version guard: PASS\n")):
+            with self.subTest(as_json=as_json):
+                stdout, stderr = StringIO(), StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    self.assertEqual(0, tool["emit"]([], as_json=as_json))
+                self.assertEqual(expected, stdout.getvalue())
+                self.assertEqual("", stderr.getvalue())
 
 
 class VersionGuardTests(unittest.TestCase):
@@ -105,6 +175,8 @@ class VersionGuardTests(unittest.TestCase):
         changed = original + b"\n"
         self.write(POLICY, changed)
         self.git("add", POLICY)
+        finding, = self.guard("staged", success=False)
+        self.assertIn("Use a maintainer-approved external ticket for the policy bytes", finding["instruction"])
         with tempfile.TemporaryDirectory(dir=self.root.parent) as directory:
             ticket = Path(directory) / "approval.json"
             ticket.write_text(json.dumps(dict(repository=self.policy["repository"], baseCommit=self.base,
