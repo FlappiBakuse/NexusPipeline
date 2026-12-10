@@ -23,6 +23,115 @@ class SourceLintTests(unittest.TestCase):
         return "\n".join(lint.scan(path or self.path, source.encode(), policy or self.policy,
                                    generated, lint.Counter()))
 
+    def test_meta_lint_guide_completeness(self):
+        self.assertEqual(24, len(lint.GUIDES), "META_LINT_GUIDE_COMPLETENESS")
+        for rule, guide in lint.GUIDES.items():
+            with self.subTest(rule=rule):
+                self.assertEqual(4, len(guide), "META_LINT_GUIDE_COMPLETENESS")
+                self.assertTrue(all(isinstance(value, str) and value.strip() for value in guide))
+                output = lint.diagnostic("example", 7, rule, "hit")
+                self.assertTrue(output.startswith(f"example:7: [{rule}] 原因: {guide[0]} (hit)\n"))
+                for label, value in zip(("禁止绕过", "替代方案", "复验命令"), guide[1:], strict=True):
+                    self.assertIn(f"  {label}: {value}", output)
+
+    def test_explicit_gc_and_production_only(self):
+        for source in ("GC.Collect();\n", "System.GC /* comment */ .\nWaitForPendingFinalizers ();\n"):
+            with self.subTest(source=source):
+                self.assertIn(f"[{lint.GC}]", self.scan(source))
+                self.assertEqual("", self.scan(source, "tests/Example.cs"))
+        self.assertEqual("", self.scan('// GC.Collect();\nvar help = @"GC.WaitForPendingFinalizers();";\n'))
+        self.assertEqual("", self.scan('var help = $"Example: {Format("GC.Collect();")}";\n'))
+
+    def test_unfinished_stub_uses_executable_tokens(self):
+        source = "int Read() => throw /* detail */ new global::System.NotImplementedException();\n"
+        self.assertIn(f"[{lint.STUB}]", self.scan(source))
+        self.assertEqual("", self.scan(source, "tests/Example.cs"))
+        self.assertEqual("", self.scan('/* TODO: throw new NotImplementedException(); */\n'
+                                       'var text = """throw new NotImplementedException();""";\n'
+                                       'var type = typeof(NotImplementedException);\n'))
+
+    def test_browser_secret_storage_matches_exact_keys(self):
+        path = "apps/web/src/storage.ts"
+        for source in (
+            "localStorage.setItem('TOKEN', value);\n",
+            "window.sessionStorage.getItem(\"password\");\n",
+            "globalThis.localStorage['refreshToken'];\n",
+            "document.cookie = 'Credential=' + value;\n",
+            "document.cookie.includes('secret=');\n",
+        ):
+            with self.subTest(source=source):
+                self.assertIn(f"[{lint.BROWSER_SECRET}]", self.scan(source, path))
+        self.assertEqual("", self.scan(
+            "localStorage.setItem('theme', 'dark');\n"
+            "localStorage.setItem('tokenDisplayMode', 'short');\n"
+            "localStorage.getItem('token' + 'DisplayMode');\n"
+            "sessionStorage.getItem(~key);\n"
+            "document.cookie = 'cookieConsent=yes';\n"
+            "service.localStorage.getItem('password');\n"
+            "// sessionStorage.getItem('token');\n"
+            "const help = \"localStorage.getItem('token')\";\n", path))
+
+    def test_plugins_sdk_only_is_opt_in_and_resolves_paths(self):
+        policy = {**self.policy, "enforcePluginsSdkOnly": True}
+        frontend = "plugins/managed/sample/frontend/src/index.ts"
+        project = "plugins/managed/sample/worker/Sample.csproj"
+
+        def reference(include):
+            return f'<Project><ItemGroup><ProjectReference Include="{include}" /></ItemGroup></Project>\n'
+
+        for path, source in (
+            (self.path, "global using Owner = global::NexusPipeline /* comment */ . Core.Models;\n"),
+            (self.path, "using static NexusPipeline.Platform.Owner;\n"),
+            (self.path, "using NexusPipeline.Host.Control;\n"),
+            (project, reference(r"..\..\..\..\..\NexusPipeline\src\platform\Platform.csproj")),
+            (project, reference("$(MSBuildProjectDirectory)/../../../../apps/host/Host.csproj")),
+            (frontend, "import x from '../../../../../apps/web/src/host.js';\n"),
+            (frontend, "export { x } from '../../../../../../NexusPipeline/apps/web/src/host.js';\n"),
+            (frontend, "const host = import('../../../../../../NexusPipeline/apps/web/src/host.js');\n"),
+        ):
+            with self.subTest(path=path, source=source):
+                self.assertIn(f"[{lint.SDK_ONLY}]", self.scan(source, path, policy=policy))
+                self.assertEqual("", self.scan(source, path))
+        for path, source in (
+            (self.path, "using NexusPipeline.Extensibility.Secrets;\n// using NexusPipeline.Host.Control;\n"),
+            (project, reference("../Sample.csproj")),
+            (project, reference("../../../../adapter-runtime/Adapter.csproj")),
+            (project, reference("../../../../../NexusPipeline/sdk/dotnet/NexusPipeline.Extensibility.csproj")),
+            (frontend, "import { Panel } from '../../../frontend-ui/src/elements.js';\n"),
+            (frontend, "import '../../../../../adapter-runtime/frontend.js';\n"),
+            (frontend, "import { connect } from '@nexuspipeline/extension-sdk';\n"),
+            (frontend, "const x = from ?? ~value;\n"),
+            (frontend, "// import fake from '../../../../../apps/web/src/host.js';\n"),
+        ):
+            with self.subTest(path=path, source=source):
+                self.assertEqual("", self.scan(source, path, policy=policy))
+
+    def test_sync_over_async_targets_tasks_and_preserves_gate_result(self):
+        for source in (
+            "pending /* comment */ . GetAwaiter().GetResult();\n",
+            "Task.WaitAll(first, second);\n",
+            "Task.WaitAny(first, second);\n",
+            "Task<int> operation = FetchAsync();\noperation.Wait();\n",
+            "var operation = Task.Run(Work);\noperation.Wait();\n",
+            "Task.Run(() => Work()).Wait();\n",
+        ):
+            with self.subTest(source=source):
+                self.assertIn(f"[{lint.SYNC}]", self.scan(source))
+        self.assertEqual("", self.scan("var result = gate.Result;\nmanualEvent.Wait();\n"
+                                       "// Task.WaitAll(tasks);\nawait operation;\n"))
+        self.assertEqual("", self.scan("operation.GetAwaiter().GetResult();\n",
+                                       "src/platform/Emulation/EmulatorTargetService.cs"))
+
+    def test_zero_memory_allows_secret_owners_and_exact_policy_paths(self):
+        source = "CryptographicOperations.ZeroMemory(bytes);\n"
+        self.assertIn(f"[{lint.ZERO}]", self.scan(source))
+        for path in ("src/platform/Security/Owner.cs", "src/core/Secrets/Owner.cs",
+                     "apps/host/Control/Cli/ControlCli.cs"):
+            with self.subTest(path=path):
+                self.assertEqual("", self.scan(source, path))
+        self.assertIn(f"[{lint.ZERO}]", self.scan(source, "apps/host/Control/Cli/Another.cs"))
+        self.assertEqual("", self.scan(f'// {source}var help = "CryptographicOperations.ZeroMemory(bytes);";\n'))
+
     def test_tier_zero(self):
         schema = self.policy["sqliteSchemaPath"]
         allowed_table = "CREATE TABLE existing (id INTEGER);\n"
@@ -138,18 +247,42 @@ class SourceLintTests(unittest.TestCase):
             policy["maxLintAllowsByRule"][lint.SLEEP] = 0
             write(lint.POLICY, json.dumps(policy) + "\n")
             self.assertEqual(0, index()[0])
-            git("add", lint.POLICY)
+            second = "src/Other.cs"
+            write(second, "\n" + allow)
+            git("add", lint.POLICY, second)
             status, output = index()
             self.assertEqual(1, status)
-            self.assertIn(f"{lint.SLEEP}: 1 > 0", output)
-            self.assertIn("total: 1 > 0", output)
-            (root / path).unlink()
-            git("add", "-u", path)
+            self.assertIn(f"{lint.SLEEP}: 2 > 0", output)
+            self.assertIn("total: 2 > 0", output)
+            self.assertIn(f"已占用:\n    {path}:1\n    {second}:2", output)
+            for name in (path, second):
+                (root / name).unlink()
+            git("add", "-u", path, second)
             self.assertEqual(0, index()[0])
             write(path, "// ordinary source\n")
             git("add", path)
             git("mv", path, "src/ObsoleteReadLease.cs")
             self.assertIn(f"[{lint.ARCHETYPES}]", index()[1])
+
+    def test_index_runs_staged_script_from_stdin_without_worktree_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = {key: value for key, value in os.environ.items() if key != "GIT_INDEX_FILE"}
+            env["PYTHONIOENCODING"] = "utf-8"
+            script = "tooling/source_lint.py"
+            (root / "tooling").mkdir()
+            (root / script).write_bytes((ROOT / script).read_bytes())
+            (root / lint.POLICY).write_bytes((ROOT / lint.POLICY).read_bytes())
+            (root / "Example.cs").write_bytes(b"NotATask.Wait();\n")
+            subprocess.run(["git", "init", "--quiet"], cwd=root, env=env, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, env=env, check=True)
+            staged = subprocess.check_output(["git", "show", f":{script}"], cwd=root, env=env)
+            for path in (script, lint.POLICY, "Example.cs"):
+                (root / path).unlink()
+            result = subprocess.run([sys.executable, "-B", "-", "--index"], cwd=root, env=env,
+                                    input=staged, capture_output=True)
+            self.assertEqual(0, result.returncode, result.stderr.decode() + result.stdout.decode())
+            self.assertIn(b"3 files, 0 errors", result.stdout)
 
 
 if __name__ == "__main__":

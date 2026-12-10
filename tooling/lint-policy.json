@@ -11,6 +11,7 @@
     "src/platform/Storage/Files/PhysicalIdentity.cs"
   ],
   "banPhysicalIdentity": false,
+  "enforcePluginsSdkOnly": false,
   "maxLintAllows": 31,
   "maxLintAllowsByRule": {
     "LLM_NO_SILENT_CATCH": 8,
@@ -35,6 +36,59 @@
     ],
     "PERF_NO_SQLITE_UNSAFE_PRAGMA": [
       "src/platform/Storage/Sqlite/DatabaseConnections.cs"
+    ],
+    "PERF_NO_SYNC_OVER_ASYNC": [
+      "apps/host/Composition/ExecutionRuntimeServices.cs",
+      "apps/host/Desktop/OwnedDesktop.cs",
+      "apps/host/Desktop/StartupProgress.cs",
+      "apps/host/Lifecycle/UpdateWindowHost.cs",
+      "apps/maintenance/UpdateDialog.cs",
+      "src/platform/Configuration/ConfigurationWriterProcess.cs",
+      "src/platform/Configuration/NativeConfigEditorSession.Preparation.cs",
+      "src/platform/Emulation/BlueStacksAdbServer.cs",
+      "src/platform/Emulation/EmulatorTargetService.cs",
+      "src/platform/Execution/ExecutionQueueService.cs",
+      "src/platform/Execution/Judgement/JudgementRunner.cs",
+      "src/platform/Execution/Targets/ProviderControlSession.cs",
+      "src/platform/Extensions/Adapters/AdapterObserver.cs",
+      "src/platform/Extensions/Adapters/TaskAdapterService.cs",
+      "src/platform/Extensions/Compilation/ProjectCompilationService.cs",
+      "src/platform/Extensions/Compilation/ScriptSourceService.cs",
+      "src/platform/Installation/InstallerRegistration.cs",
+      "src/platform/Installation/InstallerUninstallation.cs",
+      "src/platform/Media/MuMuChunkStream.cs",
+      "src/platform/Media/MuMuCommandRunner.cs",
+      "src/platform/Media/WindowCaptureWorker.cs",
+      "src/platform/Security/SecretDocumentService.cs",
+      "src/platform/Security/SecretFieldService.cs",
+      "src/platform/Security/SecretFieldStore.cs",
+      "src/platform/Settings/DebugRuntimeCoordinator.cs",
+      "src/platform/Storage/Files/ExecutionPublicationQueue.cs"
+    ],
+    "PERF_NO_NONSECRET_ZEROMEMORY": [
+      "apps/host/Control/Cli/ControlCli.cs",
+      "apps/host/Control/EncodedControlJson.cs",
+      "apps/host/Control/Http/ControlRequestBody.cs",
+      "apps/host/Control/Http/ExtensionFrontendControl.cs",
+      "apps/host/Control/Http/HostSecretsControl.cs",
+      "apps/host/Control/Http/SecretRequestBody.cs",
+      "apps/host/Control/Http/SecretsControl.cs",
+      "apps/host/Control/Notifications/NotificationControlCommand.cs",
+      "sdk/dotnet/Execution/ExecutionProjectReader.cs",
+      "src/core/Desktop/BrowserLoginPolicy.cs",
+      "src/platform/Configuration/ConfigurationContentValidation.cs",
+      "src/platform/Configuration/ConfigurationDocument.cs",
+      "src/platform/Configuration/ConfigurationTaskTransformation.cs",
+      "src/platform/Configuration/NativeConfigEditorSession.Binding.cs",
+      "src/platform/Configuration/NativeConfigEditorSession.Preparation.cs",
+      "src/platform/Configuration/ValueService.cs",
+      "src/platform/Execution/Admission/ExecutionPlanDraft.cs",
+      "src/platform/Execution/Targets/ProviderProjectServer.cs",
+      "src/platform/Extensions/Adapters/AdapterPreparation.cs",
+      "src/platform/Extensions/Adapters/InstalledDataPorts.cs",
+      "src/platform/Extensions/Adapters/InstalledHttpPort.cs",
+      "src/platform/Installation/InstallationIdentityCodec.cs",
+      "src/platform/Notifications/NotificationWebhookTransport.cs"
     ]
   }
 }
