@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Http;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -12,44 +13,49 @@ namespace NexusPipeline.Host.Lifecycle;
 [SupportedOSPlatform("windows")]
 internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, DebugSessionState session,
     InstanceLease lease, RuntimeConfigStore configuration, NexusStateDatabase database, HostLifecycle lifecycle,
-    ResourceLeaseManager resources, IHostApplicationLifetime application, HostServiceRestart restart, int port)
+    ResourceLeaseManager resources, IHostApplicationLifetime application, HostServiceRestart restart, int port,
+    DebugRunningProjection running, DebugExecutionSimulator? execution)
 {
-    private readonly object _gate = new();
+    private int _switching;
 
-    internal DebugRuntimeCoordinator.Intent Accept(HttpResponse response, DebugProfile target, int historyScale, DebugSeedMode mode,
+    internal async Task<DebugRuntimeCoordinator.Intent> AcceptAsync(HttpResponse response, DebugProfile target, int historyScale, DebugSeedMode mode,
         bool regenerate)
     {
-        lock (_gate)
+        if (Interlocked.Exchange(ref _switching, 1) != 0) throw new ControlRequestException(409, "debug_switch_busy");
+        HostCompletionDrain? drain = null;
+        ResourceOperationLease? claim = null;
+        DebugRuntimeCoordinator.Intent? intent = null;
+        try
         {
             if (target == session.ActiveProfile && (!session.IsSimulation ||
                 !regenerate && mode == session.SeedMode && (target != DebugProfile.Heavy || historyScale == session.HistoryScale)))
                 throw new ControlRequestException(409, "debug_profile_unchanged");
             var operation = Guid.NewGuid();
-            var drain = lease.PublishExecution(() => lifecycle.BeginCompletionDrain(operation, onlyWhenIdle: true, drainReferences: true))
+            drain = lease.PublishExecution(() => lifecycle.BeginCompletionDrain(operation, onlyWhenIdle: true, drainReferences: true))
                 ?? throw new ControlRequestException(409, "debug_switch_busy");
-            ResourceOperationLease? claim = null;
-            DebugRuntimeCoordinator.Intent? intent = null;
-            try
+            if (!drain.TryReserve() || !drain.TryEnterEffect()) throw new ControlRequestException(409, "debug_switch_busy");
+            var reserved = resources.TryCompletePayload(drain).Lease ?? throw new ControlRequestException(409, "debug_switch_busy");
+            claim = reserved;
+            if (execution is not null) await execution.DrainAsync();
+            running.Retire();
+            VerifyQuiescent();
+            var accepted = coordinator.Request(session, target, historyScale, mode, operation);
+            intent = accepted;
+            response.OnCompleted(async () =>
             {
-                if (!drain.TryReserve() || !drain.TryEnterEffect()) throw new ControlRequestException(409, "debug_switch_busy");
-                var reserved = resources.TryCompletePayload(drain).Lease ?? throw new ControlRequestException(409, "debug_switch_busy");
-                claim = reserved;
-                VerifyQuiescent();
-                var accepted = coordinator.Request(session, target, historyScale, mode, operation);
-                intent = accepted;
-                response.OnCompleted(async () =>
-                {
-                    using (reserved) await restart.StopAsync(application, "debug");
-                });
-                restart.NextDebug = new(operation, port);
-                return accepted;
-            }
-            catch
-            {
-                if (intent is not null) coordinator.Cancel(intent);
-                Release(drain, claim);
-                throw;
-            }
+                using (reserved) await restart.StopAsync(application, "debug");
+            });
+            restart.NextDebug = new(operation, port);
+            return accepted;
+        }
+        catch
+        {
+            if (intent is not null) coordinator.Cancel(intent);
+            if (drain is not null) Release(drain, claim);
+            execution?.Resume();
+            running.Resume();
+            Volatile.Write(ref _switching, 0);
+            throw;
         }
     }
 

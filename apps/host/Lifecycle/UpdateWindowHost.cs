@@ -365,7 +365,7 @@ internal sealed class StorageAdmission(RuntimeConfigStore config, NexusStateData
     }
 
     private bool AllowsAutomation(RuntimeConfigSnapshot snapshot) =>
-        !simulation && !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending &&
+        !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending &&
         snapshot.Diagnostics.All(issue => issue.FileName is "interface.json" or "notifications.json");
 
     private bool AllowsNotifications(RuntimeConfigSnapshot snapshot) =>

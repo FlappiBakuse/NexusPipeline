@@ -29,9 +29,16 @@ internal sealed class MediaUseCases(Guid instanceId, ExecutionLiveMedia media) :
                 RequireCapacity();
                 _handles.Add(preview.PreviewId, new(request.SubjectId, preview));
             }
+            _ = ForgetClosedAsync(preview);
             return new { preview.PreviewId, runId, attemptId, preview.Source };
         }
         catch { await preview.DisposeAsync(); throw; }
+    }
+
+    private async Task ForgetClosedAsync(ExecutionLivePreview preview)
+    {
+        await preview.Closed;
+        lock (_gate) _handles.Remove(preview.PreviewId);
     }
 
     private void RequireCapacity()

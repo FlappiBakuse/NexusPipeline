@@ -24,7 +24,13 @@ public sealed record OperationAcceptance(Guid OperationId, bool IsNew, string St
 
 public sealed class OperationConflictException() : Exception("operation_conflict");
 
-public sealed record OperationSnapshot(Guid OperationId, string Kind, string Status, Guid? InitialJournalId);
+public sealed record OperationSnapshot(Guid OperationId, string Kind, string Status, Guid? InitialJournalId)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? RunId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? AttemptId { get; init; }
+}
 
 public interface IOperationQueries
 {

@@ -1,6 +1,8 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -85,6 +87,9 @@ public sealed class OperationQueryService : IOperationQueries
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = OperationRows.ReadOwned(connection, transaction, operationId, subject);
+        if (_lease.IsSimulation && result?.Kind is "execution.start" or "execution.cancel" or ExecutionRetryCancellation.Kind &&
+            DebugExecutionOperations.Read(connection, transaction, operationId) is { } execution)
+            result = result with { RunId = execution.RunId, AttemptId = execution.AttemptId };
         transaction.Commit(); return result;
     }
 }

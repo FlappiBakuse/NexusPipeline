@@ -281,7 +281,7 @@ public sealed partial class DebugModeTests
     }
 
     private static async Task Switch(HttpClient client, RuntimeInstance instance, int processId, string profile,
-        int historyScale = 600, string seedMode = "fixed", bool regenerate = false)
+        int historyScale = 600, string seedMode = "fixed", bool regenerate = false, bool allowBusy = true)
     {
         using var admission = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var request = new { profile, historyScale, seedMode, regenerate };
@@ -299,7 +299,7 @@ public sealed partial class DebugModeTests
                 Assert.Equal(profile, reply.RootElement.GetProperty("targetProfile").GetString());
                 break;
             }
-            Assert.True(response.StatusCode == HttpStatusCode.Conflict &&
+            Assert.True(allowBusy && response.StatusCode == HttpStatusCode.Conflict &&
                 reply.RootElement.GetProperty("code").GetString() == "debug_switch_busy", $"{response.StatusCode}: {body}");
             await Task.Delay(TimeSpan.FromMilliseconds(250), admission.Token);
         }

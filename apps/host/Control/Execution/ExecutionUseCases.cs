@@ -8,7 +8,7 @@ namespace NexusPipeline.Host.Control.Execution;
 
 [SupportedOSPlatform("windows")]
 internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, ExecutionControlService control,
-    LocalCompletionAuthorization localAuthorization)
+    LocalCompletionAuthorization localAuthorization, DebugExecutionSimulator? simulation = null)
 {
     internal object Preview(AuthenticatedControlRequest request, ExecutionSelectionRequest selection)
     {
@@ -33,7 +33,8 @@ internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, Exe
                 item.Source.SuccessfulRunsToday, item.Source.Binding.MaximumSuccessfulRunsPerDay,
                 sourceRevisions = item.Source.SourceRevisions
             }).ToArray(),
-            resources = plan?.PhysicalClaims.Select(item => new { item.ResourceKey, item.Mode }).ToArray()
+            resources = plan?.PhysicalClaims.Select(item => new { item.ResourceKey, item.Mode }).ToArray() ??
+                (draft.PlanDigest is null ? null : [])
         };
     }
 
@@ -41,6 +42,7 @@ internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, Exe
         ExecutionSelectionRequest selection)
     {
         request.Require(ControlCapability.ExecutionStart);
+        if (simulation is not null) return simulation.Start(operationId, request.SubjectId, selection, DateTimeOffset.UtcNow);
         admission.RequireReal();
         if (request.Origin != ControlOrigin.Local) return control.Start(operationId, request.SubjectId, selection, DateTimeOffset.UtcNow);
         var accepted = localAuthorization.StartLocal(admission, operationId, request.SubjectId, selection, DateTimeOffset.UtcNow);
@@ -51,6 +53,7 @@ internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, Exe
         Guid runId, Guid attemptId)
     {
         request.Require(ControlCapability.ExecutionCancel);
+        if (simulation is not null) return simulation.Cancel(operationId, request.SubjectId, startOperationId, runId, attemptId, DateTimeOffset.UtcNow);
         return control.Cancel(operationId, request.SubjectId, startOperationId, runId, attemptId, DateTimeOffset.UtcNow);
     }
 }

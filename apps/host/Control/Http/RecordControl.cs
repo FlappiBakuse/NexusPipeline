@@ -186,10 +186,10 @@ internal sealed class ExecutionReportControl(ControlAuthentication authority, Ex
     {
         app.MapGet("/control/v1/records/{runId}/attempts/{attemptId}/report", (HttpContext context, string runId, string attemptId) =>
         {
-            _ = authority.Require(context, ControlCapability.RecordsRead);
+            var request = authority.Require(context, ControlCapability.RecordsRead);
             new ControlQueryValues(context.Request.Query).Validate(256);
             var run = ControlQueryValues.Id(runId); var attempt = ControlQueryValues.Id(attemptId);
-            return Results.Json(running?.Find(run, attempt) ?? reader.ReadArchivedReport(run, attempt), NotificationUseCases.Json);
+            return Results.Json(running?.Find(run, attempt, request.SubjectId) ?? reader.ReadArchivedReport(run, attempt), NotificationUseCases.Json);
         });
     }
 }

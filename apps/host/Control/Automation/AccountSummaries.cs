@@ -31,7 +31,7 @@ internal sealed class AccountSummaries(AutomationDefinitionService definitions, 
             .Where(binding => binding.IsEnabled && scripts.Contains(binding.ScriptId)).ToArray();
         var latest = records.ReadBindings(bindings).ToDictionary(item => item.BindingId);
         var next = NextRuns(catalog, now);
-        var progress = running?.Read();
+        var progress = running?.Read(request.SubjectId);
         var runs = progress?.Items ?? execution.ReadActive(request.SubjectId);
         var active = runs.SelectMany(run => run.Steps.Where(step => step.HasTaskReport && step.UserId is not null &&
                 step.BindingId is not null && step.Phase is "preparing" or "running" or "collecting" or "restoring")

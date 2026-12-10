@@ -296,7 +296,7 @@ internal static class RunSummaryArchive
         insert.Parameters.AddWithValue("$run", run);
         var script = insert.Parameters.Add("$script", SqliteType.Text);
         var business = insert.Parameters.Add("$business", SqliteType.Integer);
-        foreach (var group in selected.Where(step => step.Phase == "collected").GroupBy(step => Guid.ParseExact(step.ScriptId, "D")))
+        foreach (var group in selected.Where(BindingRecordProjection.IsCollected).GroupBy(step => Guid.ParseExact(step.ScriptId, "D")))
         {
             script.Value = group.Key.ToString("D");
             business.Value = (int)AccountRecordProjection.Facts(facts, group).Business;

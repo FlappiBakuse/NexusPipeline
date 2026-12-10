@@ -150,11 +150,15 @@ internal static class ApplicationHost
         var configurationImports = new NexusPipeline.Host.Control.Configuration.ImportUseCases(importService, contracts,
             new BindingSourceImport(runtime.Database, new ScriptSourceService(instance, runtime.Database, instanceLease, resources,
                 contracts, payloadRoots, extensions.Activator), importService));
+        await using var simulatedExecution = simulation ? new DebugExecutionSimulator(instance, runtime.Database, instanceLease,
+            services.Admission, services.LiveMedia, debugSession.Seed,
+            error => Console.Error.WriteLine(Platform.Maintenance.UpdateWindowPipe.Reason(error))) : null;
+        if (simulation) services.Admission.ConfigureSimulationExtensions(extensions.ReadStates);
         var executionControlUseCases = new NexusPipeline.Host.Control.Execution.ExecutionUseCases(services.Admission,
             new ExecutionControlService(instance, runtime.Database, contracts, instanceLease, services.Admission, services.Retry, execution),
-            services.Authorization);
+            services.Authorization, simulatedExecution);
         var definitions = new AutomationDefinitionService(instance, contracts, runtime.Database, instanceLease, resources, payloadRoots);
-        var running = new DebugRunningProjection(definitions.Read);
+        var running = new DebugRunningProjection(definitions.Read, simulatedExecution);
         builder.Services.AddSingleton(definitions);
         var automationControl = new NexusPipeline.Host.Control.Automation.AutomationUseCases(definitions, new AutomationBundleCodec(contracts));
         var automationImports = new AutomationImportService(instance, contracts, runtime.Database, instanceLease, resources, payloadRoots);
@@ -312,7 +316,7 @@ internal static class ApplicationHost
         new RuntimeStorageControl(controlAuthority, configuration, runtime.Database, instance).Map(app);
         new DebugControl(controlAuthority, configuration, debugSession, instanceLease, serviceRestart,
             new(debugStorage, debugSession, instanceLease, configuration, runtime.Database, lifecycle, resources,
-                app.Lifetime, serviceRestart, port), running).Map(app);
+                app.Lifetime, serviceRestart, port, running, simulatedExecution), running, simulatedExecution).Map(app);
         var recordUseCases = new NexusPipeline.Host.Control.Records.RecordUseCases(
             new NexusPipeline.Platform.Records.RunRecordStore(runtime.Database),
             new NexusPipeline.Platform.Execution.AttemptHistoryReader(runtime.Database, instance),
@@ -355,7 +359,9 @@ internal static class ApplicationHost
         using var eventStopping = CancellationTokenSource.CreateLinkedTokenSource(app.Lifetime.ApplicationStopping);
         var eventProjection = eventFeed.RunAsync(eventStopping.Token);
         new ControlEvents(controlAuthority, eventFeed).Map(app);
-        new ExecutionReadControl(controlAuthority, execution, new LiveLogReader(instance, instanceLease), simulation ? running : null).Map(app);
+        var executionLogs = new ExecutionLogReader(instance, runtime.Database, contracts);
+        new ExecutionReadControl(controlAuthority, execution, new LiveLogReader(instance, instanceLease), simulation ? running : null,
+            simulation ? executionLogs : null).Map(app);
         WebAssets.Map(app);
         new RuntimeQueries(controlAuthority, runtimeUseCases).Map(app);
         new MaintenanceControl(controlAuthority, maintenance, serviceRestart).Map(app);
@@ -381,7 +387,7 @@ internal static class ApplicationHost
         new RecordControl(controlAuthority, recordUseCases, contracts).Map(app);
         new RecordSummaryControl(controlAuthority, new NexusPipeline.Platform.Records.RecordSummaryReader(runtime.Database, instance),
             new NexusPipeline.Platform.Records.RecordDisplayReader(instance, runtime.Database, contracts)).Map(app);
-        new ExecutionReportControl(controlAuthority, new ExecutionLogReader(instance, runtime.Database, contracts), simulation ? running : null).Map(app);
+        new ExecutionReportControl(controlAuthority, executionLogs, simulation ? running : null).Map(app);
         new NexusPipeline.Host.Control.Mcp.McpControl(controlAuthority,
             new NexusPipeline.Host.Control.Mcp.McpControlTools(
                 new NexusPipeline.Host.Control.Mcp.McpNotificationTools(notificationUseCases),
@@ -415,7 +421,7 @@ internal static class ApplicationHost
                 await extensions.StartAsync(CancellationToken.None);
             if (!showBeforeInitialExtensions) await StartControlAsync();
 
-            services.Start(app.Lifetime);
+            services.Start(app.Lifetime, simulatedExecution);
             initialStartup.Complete();
             if (!simulation)
                 _ = packages.ScanLocalIntakeAsync().ContinueWith(fault =>

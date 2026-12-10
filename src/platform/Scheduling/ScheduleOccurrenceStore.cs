@@ -120,7 +120,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
                     throw ScheduleMinuteCodec.Invalid();
             }, false);
         });
-        lease.PublishExecution(() => ScheduleQueuedActivities.RegisterWaiting(instance, database, lease, resources, root));
+        if (!lease.IsSimulation) lease.PublishExecution(() => ScheduleQueuedActivities.RegisterWaiting(instance, database, lease, resources, root));
         return committed;
     }
 

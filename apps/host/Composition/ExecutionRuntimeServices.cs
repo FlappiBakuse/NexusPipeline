@@ -88,10 +88,14 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         }
     }
 
-    internal void Start(IHostApplicationLifetime lifetime)
+    internal void Start(IHostApplicationLifetime lifetime, DebugExecutionSimulator? simulatedExecution = null)
     {
         Exit.Bind(lifetime);
-        if (_simulation) return;
+        if (_simulation)
+        {
+            if (simulatedExecution is not null) Scheduling.Start(simulatedExecution);
+            return;
+        }
         _shutdown = lifetime.ApplicationStopping.Register(_retryStopping.Cancel);
         Notifications.Start();
         _ = Completion.RunAsync();

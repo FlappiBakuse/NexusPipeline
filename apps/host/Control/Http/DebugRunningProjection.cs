@@ -23,14 +23,24 @@ internal sealed record DebugRunningLog((string Message, string Source)[] Lines, 
     }
 }
 
-internal sealed class DebugRunningProjection(Func<AutomationCatalog> catalog)
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+internal sealed class DebugRunningProjection
 {
+    private readonly Func<AutomationCatalog> _catalog;
+    private readonly DebugExecutionSimulator? _simulation;
     private readonly object _gate = new();
     private Generation? _active;
+    private bool _retiring;
     private long _revision;
     internal event Action? Changed;
-    internal long Revision => Interlocked.Read(ref _revision);
+    internal long Revision => Interlocked.Read(ref _revision) + (_simulation?.Revision ?? 0);
     internal DebugRunningState State { get { lock (_gate) return ReadState(); } }
+
+    internal DebugRunningProjection(Func<AutomationCatalog> catalog, DebugExecutionSimulator? simulation)
+    {
+        _catalog = catalog; _simulation = simulation;
+        if (simulation is not null) simulation.Changed += () => Changed?.Invoke();
+    }
 
     private sealed record Generation(DebugRunningScene Scene, ExecutionRunView Run, TaskCompletionSource Retired);
 
@@ -38,23 +48,42 @@ internal sealed class DebugRunningProjection(Func<AutomationCatalog> catalog)
     {
         lock (_gate)
         {
-            if (!enabled && _active is null || enabled && _active?.Scene == scene) return (ReadState(), Revision);
-            var next = enabled ? new Generation(scene, Create(scene), new(TaskCreationOptions.RunContinuationsAsynchronously)) : null;
-            _active?.Retired.TrySetResult();
-            _active = next;
-            Interlocked.Increment(ref _revision);
-            Changed?.Invoke();
+            if (_retiring) throw new ControlRequestException(409, "debug_switch_busy");
+            SetScene(enabled, scene);
             return (ReadState(), Revision);
         }
     }
 
-    internal (long Revision, IReadOnlyList<ExecutionRunView> Items) Read()
+    internal void Retire()
     {
-        lock (_gate) return (Revision, _active is { } active ? [active.Run] : []);
+        lock (_gate)
+        {
+            _retiring = true;
+            SetScene(false, DebugRunningScene.Mid);
+        }
     }
 
-    internal ExecutionRunView? Find(Guid runId, Guid attemptId)
+    internal void Resume() { lock (_gate) _retiring = false; }
+
+    private void SetScene(bool enabled, DebugRunningScene scene)
     {
+        if (!enabled && _active is null || enabled && _active?.Scene == scene) return;
+        var next = enabled ? new Generation(scene, Create(scene), new(TaskCreationOptions.RunContinuationsAsynchronously)) : null;
+        _active?.Retired.TrySetResult();
+        _active = next;
+        Interlocked.Increment(ref _revision);
+        Changed?.Invoke();
+    }
+
+    internal (long Revision, IReadOnlyList<ExecutionRunView> Items) Read(string? subject = null)
+    {
+        var items = _simulation?.Read(subject) ?? [];
+        lock (_gate) return (Revision, _active is { } active ? [.. items, active.Run] : items);
+    }
+
+    internal ExecutionRunView? Find(Guid runId, Guid attemptId, string subject)
+    {
+        if (_simulation?.Find(runId, attemptId, subject) is { } simulated) return simulated;
         lock (_gate) return _active?.Run is { } run && run.RunId == runId && run.AttemptId == attemptId ? run : null;
     }
 
@@ -93,7 +122,7 @@ internal sealed class DebugRunningProjection(Func<AutomationCatalog> catalog)
 
     private ExecutionRunView Create(DebugRunningScene scene)
     {
-        var saved = catalog();
+        var saved = _catalog();
         var ordered = saved.Scripts.OrderBy(script => script.Order).Take(4).ToImmutableArray();
         var scripts = Enumerable.Range(0, 4).Select(index => index < ordered.Length ? ordered[index] : null).ToImmutableArray();
         var steps = scripts.Select((script, index) => Step(scene, script, index, saved)).ToArray();

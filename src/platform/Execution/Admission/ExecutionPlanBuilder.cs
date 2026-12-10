@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Extensions;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Automation;
@@ -37,6 +39,7 @@ public sealed class ExecutionPlanBuilder
     private readonly ExecutionJudgementRuntime? _judgementRuntime;
     private readonly ExecutionProviderRegistry? _providers;
     private TaskAdapterService? _adapters;
+    internal Func<IReadOnlyList<ExtensionRuntimeState>>? SimulationExtensions { get; set; }
     private NexusPipeline.Platform.Emulation.EmulatorTargetService? _emulators;
     internal NexusPipeline.Platform.Emulation.EmulatorTargetService? Emulators => _emulators;
 
@@ -110,6 +113,7 @@ public sealed class ExecutionPlanBuilder
         var catalog = new AutomationDefinitionStore(_database).Read();
         var settings = new HostSettingsStore(_database).Read();
         var selection = ExecutionSelectionPolicy.Select(catalog, settings, request, ExecutionBindingSuccesses.Today(_database, createdAt));
+        if (_instanceLease.IsSimulation) return BuildSimulationDraft(selection);
         var initialize = request.Target is ProjectInitializationTarget;
         var readiness = ImmutableArray.CreateBuilder<ExecutionItemReadiness>();
         var inputs = new Dictionary<int, ExecutionStepInput>();
@@ -216,6 +220,55 @@ public sealed class ExecutionPlanBuilder
         }
         var frozen = new ExecutionPlanCodec(_instance, _contracts, new(_instance, _contracts)).Inspect(plan, definitions, extensionInputs, lease);
         return new(_owner, explanation, frozen, definitions, extensionInputs);
+    }
+
+    private ExecutionPlanDraft BuildSimulationDraft(ExecutionSelection selection)
+    {
+        var extensions = (SimulationExtensions?.Invoke() ?? []).ToDictionary(state => state.ExtensionId, StringComparer.Ordinal);
+        var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
+        var initialization = selection.Request.Target is ProjectInitializationTarget;
+        var readiness = selection.Items.Where(item => item.Disposition == ExecutionSelectionDisposition.Candidate)
+            .Select(item =>
+            {
+                var reason = SimulationReadiness(item, initialization, extensions, revisions);
+                return new ExecutionItemReadiness(item, reason == ExecutionSelectionPolicy.InputsVerified, reason);
+            }).ToImmutableArray();
+        var explanation = ExecutionSelectionPolicy.Explain(selection, readiness, blockAll: false);
+        if (explanation.HasRunnable && (explanation.Items.Length > 4096 || explanation.Items
+            .Where(item => item.Disposition == ExecutionExplanationDisposition.Runnable)
+            .Sum(item => 1 + (item.Source.Binding.PreHook is null ? 0 : 1) + (item.Source.Binding.PostHook is null ? 0 : 1)) > 4096))
+        {
+            var blocked = readiness.Select(item => item.IsReady ? item with { IsReady = false, ReasonCode = JournalCapacityPolicy.Reason } : item);
+            explanation = ExecutionSelectionPolicy.Explain(selection, blocked.ToImmutableArray(), blockAll: true);
+        }
+        var digest = explanation.HasRunnable && !explanation.HasBlockedItems
+            ? Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new
+            {
+                request = ExecutionStartIdentity.Encode(selection.Request), selection.SourceRevisions,
+                items = explanation.Items.Select(item => new { item.Source.Ordinal, item.Disposition, item.ReasonCode })
+            }, null))) : null;
+        return new(_owner, explanation, null, null, null, digest);
+    }
+
+    private static string SimulationReadiness(ExecutionSelectionItem item, bool initialization,
+        IReadOnlyDictionary<string, ExtensionRuntimeState> extensions, ProfileSnapshotService.Revisions revisions)
+    {
+        if (item.Script.ExtensionId is { } id)
+        {
+            if (!extensions.TryGetValue(id, out var extension) || !extension.IsInstalled || extension.UnavailableReason is not null)
+                return "execution_extension_provider_unavailable";
+            if (!extension.DesiredEnabled) return "execution_extension_disabled";
+        }
+        if (item.Script.ConfigurationPaths.Length > RunRequestPolicy.MaximumResources) return "execution_configuration_resource_limit";
+        if (initialization) return item.Script.AdapterResources.IsEmpty ? "execution_initialization_unavailable" : ExecutionSelectionPolicy.InputsVerified;
+        if (item.Script.Kind != AutomationKind.Generic) return ExecutionSelectionPolicy.InputsVerified;
+        try
+        {
+            foreach (var path in item.Script.ConfigurationPaths)
+                _ = GenericConfigurationPolicy.RequireSaved(item.Binding, item.Script, path, revisions);
+            return ExecutionSelectionPolicy.InputsVerified;
+        }
+        catch (ConfigurationException error) { return error.Message; }
     }
 
     [SupportedOSPlatform("windows")]

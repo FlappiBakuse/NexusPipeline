@@ -60,6 +60,12 @@ public sealed class AttemptReceiptStore(NexusStateDatabase database) : IAttemptR
             CompleteOperation(connection, transaction, receipt, pendingHistory: false);
             return;
         }
+        InsertInside(connection, transaction, receipt);
+        CompleteOperation(connection, transaction, receipt, pendingHistory: true);
+    }
+
+    internal static void InsertInside(SqliteConnection connection, SqliteTransaction transaction, AttemptReceipt receipt)
+    {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = "INSERT INTO main.attempt_receipts VALUES($attempt,$run,$ordinal,$journal,$operation,$plan,$source,$engine,$business,$lifecycle,$recovery,$reason);";
@@ -76,10 +82,9 @@ public sealed class AttemptReceiptStore(NexusStateDatabase database) : IAttemptR
         command.Parameters.AddWithValue("$recovery", (int)receipt.Facts.Recovery);
         command.Parameters.AddWithValue("$reason", receipt.Facts.ReasonCode);
         command.ExecuteNonQuery();
-        CompleteOperation(connection, transaction, receipt, pendingHistory: true);
     }
 
-    private static void CompleteOperation(SqliteConnection connection, SqliteTransaction transaction, AttemptReceipt receipt, bool pendingHistory)
+    internal static void CompleteOperation(SqliteConnection connection, SqliteTransaction transaction, AttemptReceipt receipt, bool pendingHistory)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = """

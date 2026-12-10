@@ -4,13 +4,15 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Settings;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
 internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfigStore configuration,
-    DebugSessionState session, InstanceLease lease, HostServiceRestart serviceRestart, DebugColdRestart restart, DebugRunningProjection running)
+    DebugSessionState session, InstanceLease lease, HostServiceRestart serviceRestart, DebugColdRestart restart,
+    DebugRunningProjection running, DebugExecutionSimulator? execution)
 {
     private const string Route = "/control/v1/debug";
 
@@ -21,10 +23,12 @@ internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfi
             RequireLocal(context, ControlCapability.SettingsRead);
             if (!configuration.Read(true).DebugEnabled) return Results.Json(new { debugEnabled = false });
             var generation = !serviceRestart.IsRestart || serviceRestart.IsReady ? lease.StartupGeneration : (Guid?)null;
+            var settings = execution?.Settings;
             return Results.Json(new { debugEnabled = true, lease.Instance.InstanceId, generation,
                 operationId = serviceRestart.PreviousDebug?.OperationId, session.ActiveProfile, session.HistoryScale, session.SeedMode,
                 session.Seed, hasRealBackup = session.BackupSummary is not null, session.BackupSummary,
-                runningSimulation = running.State }, NotificationUseCases.Json);
+                runningSimulation = running.State, executionSpeed = settings?.ExecutionSpeed,
+                executionOutcome = settings?.ExecutionOutcome }, NotificationUseCases.Json);
         });
         app.MapPost(Route + "/profile", (Delegate)ProfileAsync);
         app.MapPost(Route + "/running", (Delegate)RunningAsync);
@@ -47,7 +51,7 @@ internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfi
         if (!body.Root.TryGetProperty("historyScale", out var scale) || scale.ValueKind != JsonValueKind.Number ||
             !scale.TryGetInt32(out var historyScale) || historyScale is not (600 or 2000)) throw Invalid();
         var regenerate = body.Root.TryGetProperty("regenerate", out _) && Boolean(body.Root, "regenerate");
-        var accepted = restart.Accept(context.Response, profile, historyScale, seedMode, regenerate);
+        var accepted = await restart.AcceptAsync(context.Response, profile, historyScale, seedMode, regenerate);
         return Results.Json(new { accepted.OperationId, accepted.InstanceId, accepted.TargetProfile }, NotificationUseCases.Json,
             statusCode: StatusCodes.Status202Accepted);
     }
@@ -55,17 +59,33 @@ internal sealed class DebugControl(ControlAuthentication authority, RuntimeConfi
     private async Task<IResult> RunningAsync(HttpContext context)
     {
         RequireWrite(context);
-        if (!session.IsSimulation) throw new ControlRequestException(409, "debug_simulation_required");
+        if (execution is null) throw new ControlRequestException(409, "debug_simulation_required");
         using var body = await ControlRequestBody.ReadAsync(context, 2048);
-        ControlRequestBody.RequireMembers(body.Root, "enabled", "scene");
-        var enabled = Boolean(body.Root, "enabled");
-        var scene = Text(body.Root, "scene") switch
+        ControlRequestBody.RequireMembers(body.Root, "enabled", "scene", "executionSpeed", "executionOutcome");
+        var hasScene = body.Root.TryGetProperty("scene", out _);
+        var hasEnabled = body.Root.TryGetProperty("enabled", out _);
+        if (hasScene != hasEnabled) throw Invalid();
+        var enabled = hasScene && Boolean(body.Root, "enabled");
+        var scene = !hasScene ? DebugRunningScene.Mid : Text(body.Root, "scene") switch
         {
             "mid" => DebugRunningScene.Mid, "retry" => DebugRunningScene.Retry,
             "finish" => DebugRunningScene.Finish, _ => throw Invalid()
         };
-        var snapshot = running.Set(enabled, scene);
-        return Results.Json(new { runningSimulation = snapshot.State, executionRevision = snapshot.Revision }, NotificationUseCases.Json);
+        var speed = !body.Root.TryGetProperty("executionSpeed", out _) ? (DebugExecutionSpeed?)null : Text(body.Root, "executionSpeed") switch
+        {
+            "instant" => DebugExecutionSpeed.Instant, "fast" => DebugExecutionSpeed.Fast,
+            "realistic" => DebugExecutionSpeed.Realistic, _ => throw Invalid()
+        };
+        var outcome = !body.Root.TryGetProperty("executionOutcome", out _) ? (DebugExecutionOutcome?)null : Text(body.Root, "executionOutcome") switch
+        {
+            "seeded" => DebugExecutionOutcome.Seeded, "succeed" => DebugExecutionOutcome.Succeed,
+            "retry" => DebugExecutionOutcome.Retry, "fail" => DebugExecutionOutcome.Fail, _ => throw Invalid()
+        };
+        if (!hasScene && speed is null && outcome is null) throw Invalid();
+        var settings = execution.Configure(speed, outcome);
+        var snapshot = hasScene ? running.Set(enabled, scene) : (running.State, running.Revision);
+        return Results.Json(new { runningSimulation = snapshot.Item1, executionRevision = snapshot.Item2,
+            settings.ExecutionSpeed, settings.ExecutionOutcome }, NotificationUseCases.Json);
     }
 
     private void RequireWrite(HttpContext context)

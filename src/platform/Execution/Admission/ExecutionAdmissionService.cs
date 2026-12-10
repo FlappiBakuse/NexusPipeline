@@ -47,6 +47,8 @@ public sealed class ExecutionAdmissionService
 
     internal void ConfigureEmulators(NexusPipeline.Platform.Emulation.EmulatorTargetService emulators) => _builder.ConfigureEmulators(emulators);
 
+    internal void ConfigureSimulationExtensions(Func<IReadOnlyList<ExtensionRuntimeState>> read) => _builder.SimulationExtensions = read;
+
     public ExecutionPlanDraft DryRun(ExecutionSelectionRequest request, DateTimeOffset createdAt) => _builder.Prepare(request, createdAt);
 
     public AttemptAcceptanceResult Start(Guid operationId, string subject, ExecutionSelectionRequest request, DateTimeOffset createdAt)

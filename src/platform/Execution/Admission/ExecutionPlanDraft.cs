@@ -19,11 +19,12 @@ public sealed class ExecutionPlanDraft : IDisposable
     public ExecutionPlanExplanation Explanation { get; }
     public string? PlanDigest { get; }
 
-    internal ExecutionPlanDraft(object builder, ExecutionPlanExplanation explanation, FrozenExecutionPlan? plan, byte[]? definitions, IReadOnlyDictionary<string, byte[]>? providerManifests)
+    internal ExecutionPlanDraft(object builder, ExecutionPlanExplanation explanation, FrozenExecutionPlan? plan, byte[]? definitions,
+        IReadOnlyDictionary<string, byte[]>? providerManifests, string? simulationDigest = null)
     {
         _providerManifests = providerManifests?.ToDictionary(item => item.Key, item => item.Value.ToArray()) ?? [];
         _builder = builder; Explanation = explanation; _plan = plan; _definitions = definitions?.ToArray();
-        PlanDigest = plan is null ? null : Convert.ToHexStringLower(SHA256.HashData(plan.Export()));
+        PlanDigest = plan is null ? simulationDigest : Convert.ToHexStringLower(SHA256.HashData(plan.Export()));
     }
 
     public FrozenExecutionPlan? ReadPlan()

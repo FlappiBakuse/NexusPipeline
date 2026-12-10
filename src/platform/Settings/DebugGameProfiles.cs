@@ -75,7 +75,8 @@ internal static class DebugGameProfiles
 
     internal static string Name(int script, string? extensionId)
     {
-        if (extensionId is null || For(script).ExtensionId == extensionId) return Names[script];
+        if (extensionId is null || extensionId.StartsWith("debug-plugin-", StringComparison.Ordinal) || For(script).ExtensionId == extensionId)
+            return Names[script];
         var game = For(script, extensionId);
         return $"{game.Client} · {game.Tasks[3]}与{game.Tasks[4]} · {script + 1:D2}";
     }
@@ -165,7 +166,8 @@ internal static class DebugGameProfiles
     private static Game For(int script, string? extensionId)
     {
         var original = For(script);
-        if (extensionId is null || original.ExtensionId == extensionId) return original;
+        if (extensionId is null || extensionId.StartsWith("debug-plugin-", StringComparison.Ordinal) || original.ExtensionId == extensionId)
+            return original;
         var index = Priority(extensionId);
         return index != int.MaxValue ? Games[index] :
             new(extensionId, extensionId, ["启动并连接", "检查环境", "读取任务配置", "执行专项任务", "核对任务结果", "归档运行报告"],

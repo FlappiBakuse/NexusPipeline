@@ -237,6 +237,15 @@ internal sealed class PreparedExecutionOrigin : IDisposable
             !total.SourceRevisions.Any(item => item.EntityKind == "queue" && item.EntityId == total.QueueId && item.Revision == queueRevision)) throw Invalid();
     }
 
+    internal void RequireSimulationInside(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        RequireRequest(Request);
+        if (!_lease.IsSimulation || !_revalidated || _saved is null || _saved.Phase != ScheduleOccurrencePhase.WaitingForAdmission ||
+            ScheduleMinuteRows.ReadOccurrence(connection, transaction, OccurrenceId, _instance.InstanceId) != _saved)
+            throw Invalid();
+        _ = RequireCurrentSource(connection, transaction);
+    }
+
     private AutomationQueue RequireCurrentSource(SqliteConnection connection, SqliteTransaction transaction)
     {
         var catalog = _database.AutomationConfig.Read(connection, transaction).Catalog;
@@ -273,13 +282,14 @@ internal sealed class PreparedExecutionOrigin : IDisposable
 
 [SupportedOSPlatform("windows")]
 internal sealed class ScheduledExecutionAdmission(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
-    ExecutionAdmissionService execution, TimeProvider clock) : IScheduledExecutionAdmission
+    ExecutionAdmissionService execution, TimeProvider clock, DebugExecutionSimulator? simulation = null) : IScheduledExecutionAdmission
 {
     public ValueTask<IExecutionAdmissionReceipt> StartAsync(ScheduledOccurrence occurrence, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         using var origin = PreparedExecutionOrigin.Capture(instance, database, lease, occurrence.Frozen.OccurrenceId, revalidate: true, allowBlocked: false);
         origin.RequireOccurrence(occurrence);
-        return ValueTask.FromResult<IExecutionAdmissionReceipt>(execution.StartScheduled(origin, clock.GetUtcNow()));
+        return ValueTask.FromResult(simulation is null ? execution.StartScheduled(origin, clock.GetUtcNow()) :
+            simulation.StartScheduled(origin, clock.GetUtcNow()));
     }
 }

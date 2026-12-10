@@ -9,7 +9,7 @@ namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
 internal sealed class ExecutionReadControl(ControlAuthentication authority, ExecutionQueueService execution, LiveLogReader logs,
-    DebugRunningProjection? running)
+    DebugRunningProjection? running, ExecutionLogReader? archivedLogs = null)
 {
     internal void Map(WebApplication app)
     {
@@ -19,7 +19,7 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
             new ControlQueryValues(context.Request.Query).Validate(256);
             if (running is not null)
             {
-                var view = running.Read();
+                var view = running.Read(request.SubjectId);
                 return Results.Json(new { view.Revision, view.Items }, NotificationUseCases.Json);
             }
             return Results.Json(new { revision = execution.ProgressRevision, items = execution.ReadActive(request.SubjectId) }, NotificationUseCases.Json);
@@ -40,7 +40,14 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
             await StreamSimulationAsync(context, request, key, synthetic.Log, synthetic.Retired);
             return;
         }
-        using var subscription = logs.Subscribe(key);
+        LiveLogSubscription subscription;
+        try { subscription = logs.Subscribe(key); }
+        catch (IOException error) when (error.Message == "run_log_not_active" && archivedLogs is not null)
+        {
+            await StreamArchivedAsync(context, request, key, archivedLogs);
+            return;
+        }
+        using var active = subscription;
         context.Response.ContentType = "text/event-stream";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
@@ -78,6 +85,19 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
             await context.Response.WriteAsync("data: " + message + "\n\n", deadline.Token);
             await context.Response.Body.FlushAsync(deadline.Token);
         }
+    }
+
+    private static async Task StreamArchivedAsync(HttpContext context, AuthenticatedControlRequest request, RunLogKey key,
+        ExecutionLogReader reader)
+    {
+        var log = reader.ReadTail(key, 65536);
+        var frames = log.Slices.Select((slice, index) => new LiveLogFrame(index + 1, slice.ObservedOffset, slice.Source,
+            slice.FileSourceId, slice.FileOffset, slice.Bytes, false)).ToArray();
+        var tail = new LiveLogTail(key, frames.Length, log.Description.ObservedBytes, log.Description.IsComplete, log.PrefixOmitted, frames);
+        request.Require(ControlCapability.LogsRead);
+        context.Response.ContentType = "text/event-stream";
+        var message = JsonSerializer.Serialize(new { kind = "tail", key, data = tail }, NotificationUseCases.Json);
+        await context.Response.WriteAsync("data: " + message + "\n\n", context.RequestAborted);
     }
 
     private static async Task StreamSimulationAsync(HttpContext context, AuthenticatedControlRequest request, RunLogKey key,

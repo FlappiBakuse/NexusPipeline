@@ -22,7 +22,7 @@ internal sealed partial class DebugSimulationData
     private static readonly Lazy<Capture> Victory = new(() => DrawCapture(false));
     private static readonly Lazy<Capture> Interruption = new(() => DrawCapture(true));
     private sealed record Capture(byte[] Bytes, string Digest);
-    private sealed record HistorySlot(int Script, int Day, DebugRunResult Result, DateTimeOffset Ended);
+    private sealed record HistorySlot(int Script, int Day, DebugRunResult Result, DateTimeOffset Ended, bool DailyLimitSample = false);
     private sealed record HistoryJob(int Index, HistorySlot Slot, AutomationScript Script, AutomationBinding? Binding,
         AutomationUser? User, int Duration, int RetryDuration, bool Rich, string PlanDigest);
     private sealed record HistoryRun(Guid Id, AutomationScript Script, AutomationBinding? Binding, AutomationUser? User,
@@ -30,7 +30,10 @@ internal sealed partial class DebugSimulationData
 
     private void WriteHistory(NexusStateDatabase database, AutomationCatalog catalog)
     {
-        var slots = CreateSchedule().OrderByDescending(slot => slot.Ended).ToArray();
+        var schedule = CreateSchedule();
+        var cap = schedule.FindIndex(slot => slot.Script == 1);
+        schedule[cap] = new(1, 0, DebugRunResult.Succeeded, DateTimeOffset.UtcNow, DailyLimitSample: true);
+        var slots = schedule.OrderByDescending(slot => slot.Ended).ToArray();
         var bindings = catalog.Bindings.Where(binding => binding.IsEnabled).ToLookup(binding => binding.ScriptId);
         var users = catalog.Users.ToDictionary(user => user.Id);
         var plans = database.Write((_, _) => catalog.Scripts.ToDictionary(script => script.Id, script =>
@@ -49,8 +52,10 @@ internal sealed partial class DebugSimulationData
                 var script = catalog.Scripts[slot.Script];
                 var owners = bindings[script.Id];
                 var ownerCount = owners.Count();
-                var binding = ownerCount == 0 ? null : owners.ElementAt(accountRotations[slot.Script]++ % ownerCount);
+                var binding = slot.DailyLimitSample ? catalog.Bindings.Single(binding => binding.Id == Id(4, DailyLimitBinding)) :
+                    ownerCount == 0 ? null : owners.ElementAt(accountRotations[slot.Script]++ % ownerCount);
                 var duration = script.Limits.StallTimeoutSeconds == 0 ? _random.Next(480000, 1680000) : _random.Next(145000, 420000);
+                if (slot.DailyLimitSample) duration = Math.Min(duration, (int)slot.Ended.LocalDateTime.TimeOfDay.TotalMilliseconds);
                 var retryDuration = slot.Result == DebugRunResult.Recovered ? _random.Next(45000, 95000) : 0;
                 return new HistoryJob(item.Index, slot, script, binding, binding is null ? null : users[binding.UserId],
                     duration, retryDuration, richSlots.Contains(slot), plans[script.Id].Sha256);
@@ -216,7 +221,7 @@ internal sealed partial class DebugSimulationData
         var facts = new AttemptFacts(run.Id, Id(12, index), ordinal, engine, business, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, reason);
         var receipt = new AttemptReceipt(Id(14, index), Id(13, index), run.PlanDigest,
             Convert.ToHexStringLower(SHA256.HashData(RuntimeDocumentFile.Encode(facts))), facts);
-        var step = new ExecutionStepView(StepId, script.Id.ToString("D"), run.User?.Id.ToString("D"), run.Binding?.Id.ToString("D"), [], "collected",
+        var step = new ExecutionStepView(StepId, script.Id.ToString("D"), run.User?.Id.ToString("D"), run.Binding?.Id.ToString("D"), [], "restored",
             specialized ? DebugGameProfiles.Tasks(script.Order, result, running: false, script.ExtensionId) : [])
         {
             Engine = engine.ToString(), Business = business.ToString(), ReasonCode = reason, InvocationOrdinal = 1,

@@ -171,7 +171,9 @@ public sealed class PersistentScheduleService
         }
     }
 
-    public void Start()
+    public void Start() => Start(null);
+
+    internal void Start(DebugExecutionSimulator? simulation)
     {
         lock (_gate)
         {
@@ -181,10 +183,11 @@ public sealed class PersistentScheduleService
             if (FailureCode is not null) throw new IOException(FailureCode);
             var store = new ScheduleOccurrenceStore(_instance, _database, _lease, _resources, _clock);
             _store = store;
-            var admission = new ScheduledExecutionAdmission(_instance, _database, _lease, _execution, _clock);
-            var startup = new StartupQueueDispatch(_instance, _database, _lease, _startup, _execution, _clock);
-            var runtime = new ScheduleRuntimeService(store, admission, _clock, startup, _lifecycle, _providers,
-                new RunDaysMaintenance(_instance, _database, _lease, _resources, _clock), _automaticAllowed,
+            var admission = new ScheduledExecutionAdmission(_instance, _database, _lease, _execution, _clock, simulation);
+            var startup = simulation is null ? new StartupQueueDispatch(_instance, _database, _lease, _startup, _execution, _clock) : null;
+            var runDays = simulation is null ? new RunDaysMaintenance(_instance, _database, _lease, _resources, _clock) : null;
+            var runtime = new ScheduleRuntimeService(store, admission, _clock, startup, _lifecycle, simulation is null ? _providers : null,
+                runDays, _automaticAllowed,
                 _database, _recovery, Configuration);
             _runtime = runtime;
             // Publish initial metadata before readiness; otherwise first writes race the startup resource leases.

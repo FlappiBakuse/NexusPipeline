@@ -121,7 +121,7 @@ internal static class AccountRecordProjection
     internal static AttemptFacts Facts(AttemptFacts run, IEnumerable<ExecutionStepView> steps)
     {
         var selected = steps.OrderBy(step => Rank(step.Business)).ThenBy(step => step.StepId, StringComparer.Ordinal).First();
-        var collected = selected.Phase == "collected";
+        var collected = BindingRecordProjection.IsCollected(selected);
         var engine = collected && Enum.TryParse<EngineOutcome>(selected.Engine, out var rawEngine) ? rawEngine : EngineOutcome.NotStarted;
         var business = collected && Enum.TryParse<BusinessOutcome>(selected.Business, out var rawBusiness) ? rawBusiness : BusinessOutcome.Unverified;
         var lifecycle = business == BusinessOutcome.Cancelled || business == BusinessOutcome.Unverified && run.Lifecycle == LifecycleOutcome.Cancelled
@@ -137,6 +137,8 @@ internal static class AccountRecordProjection
 
 internal static class BindingRecordProjection
 {
+    internal static bool IsCollected(ExecutionStepView step) => step.Phase is "collected" or "restored";
+
     internal static IReadOnlyList<ExecutionStepView> Capture(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid runId, Guid attemptId)
     {
@@ -162,14 +164,14 @@ internal static class BindingRecordProjection
     {
         var selected = final.Where(step => includeUnbound || step.BindingId is not null)
             .ToDictionary(step => step.StepId, StringComparer.Ordinal);
-        if (selected.Values.All(step => step.Phase == "collected")) return selected.Values.ToArray();
+        if (selected.Values.All(IsCollected)) return selected.Values.ToArray();
         foreach (var steps in earlier)
         {
-            foreach (var step in steps.Where(step => (includeUnbound || step.BindingId is not null) && step.Phase == "collected"))
-                if (selected.TryGetValue(step.StepId, out var current) && current.Phase != "collected" &&
+            foreach (var step in steps.Where(step => (includeUnbound || step.BindingId is not null) && IsCollected(step)))
+                if (selected.TryGetValue(step.StepId, out var current) && !IsCollected(current) &&
                     step.UserId == current.UserId && step.ScriptId == current.ScriptId &&
                     (!includeUnbound || step.BindingId == current.BindingId)) selected[step.StepId] = step;
-            if (selected.Values.All(step => step.Phase == "collected")) break;
+            if (selected.Values.All(IsCollected)) break;
         }
         return selected.Values.ToArray();
     }
@@ -178,7 +180,7 @@ internal static class BindingRecordProjection
         steps.Where(step => step.BindingId is not null).GroupBy(step => step.BindingId)
             .Select(group => group.OrderBy(item => Rank(Tone(item))).ThenBy(item => item.StepId, StringComparer.Ordinal).First());
 
-    internal static string Reason(ExecutionStepView step) => step.Phase == "collected" && step.Tasks.Count > 0 ? "latest" : "no_task_report";
+    internal static string Reason(ExecutionStepView step) => IsCollected(step) && step.Tasks.Count > 0 ? "latest" : "no_task_report";
 
     internal static string Tone(ExecutionStepView step) => step.Business switch
     {

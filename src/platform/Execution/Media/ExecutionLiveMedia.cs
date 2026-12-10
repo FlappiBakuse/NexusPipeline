@@ -199,6 +199,7 @@ public sealed class ExecutionLivePreview : IAsyncDisposable
     public Guid PreviewId => _grant.Id;
     public string? Source => _grant.Step.Source;
     public bool IsClosed => _owner.IsClosed(_grant);
+    internal Task Closed => _grant.Canceled.Task;
     public ValueTask<PreviewImage> CaptureAsync(CancellationToken cancellationToken) => _owner.CaptureAsync(_grant, cancellationToken);
     public ValueTask DisposeAsync() => _owner.CloseAsync(_grant);
 }

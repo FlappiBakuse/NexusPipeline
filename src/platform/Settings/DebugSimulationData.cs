@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
+using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Automation;
@@ -69,19 +70,35 @@ internal sealed partial class DebugSimulationData
         var specialist = 0;
         var scripts = Enumerable.Range(0, Heavy ? 30 : 7).Select(index =>
         {
-            var specialized = available.Length > 0 && (index < 4 || index >= 7 && index % 4 != 1);
-            var extensionId = specialized ? available[specialist++ % available.Length] : null;
+            var extensionId = index switch
+            {
+                0 or 1 => "debug-plugin-current",
+                2 => "debug-plugin-community",
+                3 => "debug-plugin-update",
+                4 => "debug-plugin-disabled",
+                7 => "debug-plugin-damaged",
+                8 => "debug-plugin-incompatible",
+                10 => "debug-plugin-unavailable",
+                >= 7 when index % 4 != 1 => available.Length != 0 && index % 3 == 0
+                    ? available[specialist++ % available.Length] : "debug-plugin-current",
+                _ => null
+            };
             return CreateScript(index, root, android.Id, extensionId);
         }).ToImmutableArray();
         var users = Enumerable.Range(0, Heavy ? 36 : 5).Select(index => new AutomationUser(Id(3, index), 1,
             index < AccountNames.Length ? AccountNames[index] : $"{AccountNames[index % AccountNames.Length]} · {index / AccountNames.Length + 1} 号", index)
             { Notes = index == 1 ? LongNote : index % 3 == 0 ? "" : "工作日晚间清体，周末补领活动奖励。" }).ToImmutableArray();
-        int[][] lightAssignments = [[], [0], [1, 2], [1, 3, 5, 6], [4]];
+        int[][] lightAssignments = [[], [0], [1, 2], [1, 3, 5, 6], [4, 6]];
         var bindings = users.SelectMany((user, index) =>
         {
             var assignments = Heavy ? Enumerable.Range(index, index < 2 ? 4 : 3) : lightAssignments[index];
             return assignments.Select((script, number) => new AutomationBinding(Id(4, index * 10 + number), 1, user.Id,
-                scripts[script % scripts.Length].Id, number != 3, number));
+                scripts[script % scripts.Length].Id, number != 3, number)
+            {
+                MaximumSuccessfulRunsPerDay = index * 10 + number == DailyLimitBinding ? 1 : -1,
+                PreHook = script == 0 ? new(new(root.Id, "sample.cmd"), []) : null,
+                PostHook = script == 0 ? new(new(root.Id, "sample.cmd"), []) : null
+            });
         }).ToImmutableArray();
         var queues = CreateQueues(scripts);
         var schedules = Enumerable.Range(0, Heavy ? 20 : 3).Select(index => new AutomationSchedule(Id(6, index), 1,
@@ -108,6 +125,8 @@ internal sealed partial class DebugSimulationData
         void Write<T>(string name, T value) => File.WriteAllBytes(Path.Combine(_layout.Config, name),
             [.. JsonSerializer.SerializeToUtf8Bytes(value, AutomationRoutingDocument.DefinitionsJson), (byte)'\n']);
     }
+
+    private int DailyLimitBinding => Heavy ? 10 : 30;
 
     private ImmutableArray<AutomationQueue> CreateQueues(ImmutableArray<AutomationScript> scripts)
     {
@@ -141,9 +160,14 @@ internal sealed partial class DebugSimulationData
         var judgement = index == 5 || index > 6 && index % 5 == 0
             ? new AutomationJudgement(AutomationJudgementLanguage.JavaScript, [], [], "true;\n")
             : new AutomationJudgement(AutomationJudgementLanguage.Keywords, ["exitCode=0"], ["exitCode=1", "exitCode=124"], null);
+        var paths = index is 0 or 6 ? ImmutableArray.Create(new AutomationPath(root.Id, "sample.json")) : [];
         return new(Id(2, index), 1, DebugGameProfiles.Name(index, extensionId),
             extensionId is null ? AutomationKind.Generic : AutomationKind.Specialized, root.Id, extensionId,
-            executable, [], [], [], index == 5 ? new(3, 0, 3600) : new(3, 120, 900), judgement) { Order = index, Target = target };
+            executable, [], paths, [], index == 5 ? new(3, 0, 3600) : new(3, 120, 900), judgement)
+        {
+            Order = index, Target = target,
+            AdapterResources = index == 0 ? [new("project", 0, "sample.json", 1, ConfigurationSyntax.Json, new([], [], []))] : []
+        };
     }
 
     private (ImmutableArray<EmulatorGroup>, ImmutableArray<ManagedEmulatorInstance>) CreateEmulators(string root)
