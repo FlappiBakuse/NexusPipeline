@@ -74,8 +74,7 @@ internal sealed class ProjectUseCases
             if (action == "context")
             {
                 var context = compilation.ReadContext(Id(body, "bindingId"), Current, null, true, null);
-                if (context.ProtectedInputs.Count > 0) request.Require(ControlCapability.SecretStatus);
-                return context;
+                return VisibleContext(request, context);
             }
             var binding = Id(body, "bindingId"); var revision = body.GetProperty("expectedBindingRevision").GetInt64();
             var extension = body.GetProperty("extensionId").GetString()!;
@@ -142,11 +141,19 @@ internal sealed class ProjectUseCases
         try
         {
             var result = compilation.ReadContext(bindingId, current, requiredProvider, readSelection, draft);
-            if (result.ProtectedInputs.Count > 0) request.Require(ControlCapability.SecretStatus);
-            return result;
+            return VisibleContext(request, result);
         }
         catch (IOException error) when (error.Message.StartsWith("project_", StringComparison.Ordinal))
         { throw new ControlRequestException(409, error.Message); }
+    }
+
+    private ProjectEditorContext VisibleContext(AuthenticatedControlRequest request, ProjectEditorContext context)
+    {
+        if (context.ProtectedInputs.Count == 0) return context;
+        if (compilation.IsSimulation && request.Origin != ControlOrigin.Local && context.ExtensionId == "maa-framework")
+            return context with { ProtectedInputs = [] };
+        request.Require(ControlCapability.SecretStatus);
+        return context;
     }
 }
 

@@ -2,12 +2,15 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { ControlFailure, arrayValue, objectValue, stringValue } from '../control/client';
-import { errorMessage, t } from '../app/locale';
+import { errorMessage, registerMessages, t } from '../app/locale';
+
+registerMessages({ '当前已是最新版本。': 'NexusPipeline is up to date.', 发布说明: 'Release notes' });
 
 const props = defineProps<{ store: AppStore; visible: boolean; channel: 'stable' | 'prerelease' }>();
 const feedFailures = new Set(['update_feed_unavailable', 'resource_unavailable', 'host_unavailable', 'request_failed', 'control_failed']);
 const busy = ref(false);
 const message = ref('尚未检查更新。');
+const releaseNotes = ref('');
 const error = ref('');
 let owner: AbortController | undefined;
 watch(
@@ -20,15 +23,23 @@ watch(
 );
 onBeforeUnmount(() => owner?.abort());
 function show(value: unknown): void {
+  releaseNotes.value = '';
   if (value === null) {
     message.value = '尚未检查更新。';
     return;
   }
   const feed = objectValue(value);
-  const releases = arrayValue(feed.releases, (item) => stringValue(objectValue(item).hostVersion));
-  message.value = releases.length ? t('最新版本：') + releases[0] : '当前没有可用更新。';
+  const releases = arrayValue(feed.releases, (item) => {
+    const row = objectValue(item);
+    return { version: stringValue(row.hostVersion), notes: row.releaseNotes == null ? '' : stringValue(row.releaseNotes) };
+  });
+  const latest = releases[0];
+  message.value = !latest ? '当前没有可用更新。' : latest.version === props.store.state.capabilities?.hostVersion
+    ? '当前已是最新版本。' : t('最新版本：') + latest.version;
+  releaseNotes.value = latest?.notes ?? '';
 }
 async function read(): Promise<void> {
+  error.value = releaseNotes.value = '';
   const current = new AbortController();
   owner = current;
   try {
@@ -82,6 +93,7 @@ async function check(): Promise<void> {
       </div>
     </dl>
     <p role="status">{{ t(message) }}</p>
+    <p v-if="releaseNotes"><strong>{{ t('发布说明') }}</strong> {{ releaseNotes }}</p>
     <nexus-toast v-if="visible && error" tone="danger" :message.prop="t(error)" />
     <div class="actions">
       <button type="button" :disabled="busy || !store.can('maintenance.write')" @click="check">

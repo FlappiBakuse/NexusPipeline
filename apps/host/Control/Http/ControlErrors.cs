@@ -25,7 +25,9 @@ internal static class ControlErrors
         IReadOnlyList<EmulatorScriptReference>? referencingScripts = null, int? totalCount = null) => Results.Json(new
     {
         format = "nexus.control.error", version = 1, code,
-        message = "The control request could not be completed.", correlationId, operationId, referencingScripts, totalCount
+        message = code == NexusPipeline.Platform.Maintenance.HostUpdateService.SimulationInstallUnavailable
+            ? "Exit simulation to install a released update." : "The control request could not be completed.",
+        correlationId, operationId, referencingScripts, totalCount
     }, Options, statusCode: status);
 
     internal static IResult EmulatorInUse(EmulatorInUseException error, bool mayRead) =>
@@ -154,6 +156,8 @@ internal static class ControlExceptionBoundary
                 IOException { Message: "upstream_program_already_running" or "upstream_program_stop_unconfirmed" } => (409, error.Message),
                 IOException { Message: "task_script_timeout" } => (409, error.Message),
                 IOException { Message: NexusPipeline.Platform.Settings.DebugSessionState.Blocked or "debug_switch_pending" } => (409, error.Message),
+                IOException { Message: NexusPipeline.Platform.Maintenance.HostUpdateService.SimulationInstallUnavailable } => (409, error.Message),
+                IOException { Message: NexusPipeline.Platform.Maintenance.HostUpdateService.ProductUpdatesUnavailable } => (503, error.Message),
                 IOException { Message: ConfigurationRecoveryCodes.Pending or ConfigurationRecoveryCodes.Lost } => (409, error.Message),
                 IOException { Message: "wallpaper_revision_conflict" or "extension_revision_conflict" } => (409, "revision_conflict"),
                 IOException { Message: "extension_apply_selection_changed" } => (409, error.Message),

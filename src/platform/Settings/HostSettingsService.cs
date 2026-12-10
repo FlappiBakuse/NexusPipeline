@@ -36,7 +36,7 @@ public sealed class HostSettingsService
     public SettingsRuntimeSnapshot Read()
     {
         ObserveSaved();
-        if (_startup is null) return _runtime.Read();
+        if (_startup is null || _instanceLease.IsSimulation) return _runtime.Read();
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         _runtime.PublishStartupRegistration(_startup.ReadRegisteredEnabled());
         return _runtime.Read() with { StartupEffect = _startup.ReadPendingStatus() };
@@ -44,7 +44,7 @@ public sealed class HostSettingsService
 
     internal SettingsRuntimeSnapshot RefreshStartupRegistration()
     {
-        if (_startup is not null)
+        if (_startup is not null && !_instanceLease.IsSimulation)
         {
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             lock (_observations) _startup.RefreshRegistration();
@@ -56,7 +56,12 @@ public sealed class HostSettingsService
 
     private void ObserveSaved()
     {
-        lock (_observations) _runtime.ObserveSaved(_store.Read());
+        lock (_observations)
+        {
+            var saved = _store.Read();
+            _runtime.ObserveSaved(saved);
+            if (_instanceLease.IsSimulation) _runtime.PublishStartupRegistration(saved.Values.AutoStart);
+        }
     }
 
     public void PublishDesktopMode(DesktopMode mode)
@@ -120,7 +125,7 @@ public sealed class HostSettingsService
         if (replay is not null) return replay;
         var before = _store.Read();
         if (before.Revision != change.ExpectedRevision) throw new HostSettingsException("settings_revision_conflict");
-        var draft = before.Values.AutoStart != change.Values.AutoStart && _startup is not null
+        var draft = before.Values.AutoStart != change.Values.AutoStart && _startup is not null && !_instanceLease.IsSimulation
             ? PrepareStartup(operation, before, change) : null;
         var result = _store.Commit(operation, change, acceptedAt, draft);
         ObserveSaved();
@@ -131,14 +136,13 @@ public sealed class HostSettingsService
     private IReadOnlyList<ResourceClaim> SaveClaims(HostSettingsChange change)
     {
         var source = _store.ReadRevision(change.ExpectedRevision);
-        if (source.Values.AutoStart != change.Values.AutoStart) _instanceLease.RequireReal();
         HostSettingsPolicy.Validate(change.Values);
         var preferencesOnly = source.Values == (change.Values with { Extensions = source.Values.Extensions });
         var claims = new List<ResourceClaim>
             { new("settings:host", preferencesOnly ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation) };
         if (!preferencesOnly)
         {
-            if (_startup is not null) claims.Add(new("system:startup", ResourceClaimMode.Mutation));
+            if (_startup is not null && !_instanceLease.IsSimulation) claims.Add(new("system:startup", ResourceClaimMode.Mutation));
             return claims;
         }
         claims.Add(new("settings:extension-preferences", ResourceClaimMode.Mutation));

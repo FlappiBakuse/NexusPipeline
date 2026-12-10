@@ -1,4 +1,5 @@
 const messages: Readonly<Record<string, readonly [string, string]>> = {
+  debug_update_install_unavailable: ["模拟模式下可查看更新说明。退出模拟模式后可安装正式更新。", "Update details are available in simulation. Exit simulation to install a released update."],
   startup_elevation_required: ["更改开机启动设置需要管理员权限。请以管理员身份打开宿主后重试。", "Changing startup registration requires administrator privileges. Open the Host as an administrator and try again."],
   record_content_retired: ["该运行的原始内容已按保留策略移除。请在历史记录中查看仍可用的运行摘要。", "The raw content for this run was removed under the retention policy. Open History to view the remaining run summary."],
   resource_unavailable: ["宿主无法访问本次操作所需的资源。请检查相关文件是否存在、可访问且未被占用，然后重试。","The Host could not access a required resource. Check that the relevant files exist, are accessible and are not in use, then try again."],

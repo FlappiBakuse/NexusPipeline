@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Extensions;
 
 internal static class DebugExtensionFixtures
 {
-    internal static bool MayActivate(string id) => id is "game-checkin" or "game-activities" or "custom-wallpaper";
+    internal static bool MayActivate(string id) => id is "game-checkin" or "game-activities" or "custom-wallpaper" or "maa-framework";
 
     private sealed record Fixture(string Format, int Version, string ExtensionId, Document[] Documents, Image[] Images);
     private sealed record Document(string Name, JsonElement Content);

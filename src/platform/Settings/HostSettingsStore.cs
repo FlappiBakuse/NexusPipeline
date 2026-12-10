@@ -1,4 +1,5 @@
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Composition;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
@@ -49,7 +50,7 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
             var head = HostSettingsRows.ReadHead(connection, transaction, null);
             var before = head.Settings;
             var next = HostSettingsPolicy.Next(before, change.ExpectedRevision, change.Values);
-            if (before.Values.AutoStart != next.Values.AutoStart && startup is null)
+            if (before.Values.AutoStart != next.Values.AutoStart && startup is null && database.RuntimeLease?.IsSimulation != true)
                 throw new HostSettingsException("settings_startup_effect_required");
             if (StartupRegistrationCoordinator.HasPending(connection, transaction))
                 throw new HostSettingsException("settings_startup_recovery_required");

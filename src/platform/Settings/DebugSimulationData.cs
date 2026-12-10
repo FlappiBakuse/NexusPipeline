@@ -21,6 +21,8 @@ namespace NexusPipeline.Platform.Settings;
 
 internal sealed partial class DebugSimulationData
 {
+    private const string MaaExtensionId = "maa-framework";
+    private const string MaaConfigurationPath = "config/mxu.json";
     internal const string PngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwzrvzHwAE0gJ9K3LHpAAAAABJRU5ErkJggg==";
     private static readonly string[] AccountNames = ["白榆", "星野未央", "青柠汽水", "深海灯塔", "九月长风", "月见", "霜叶", "晚照", "小满"];
     private static readonly string[] QueueNames = ["待编排清单", "方舟早班", "晚间双端清体", "跨端日常巡检", "夜间全量收尾 · 多账号切换、活动清单补领与客户端关闭"];
@@ -66,6 +68,8 @@ internal sealed partial class DebugSimulationData
     {
         var rootPath = ScriptRoot(_instance);
         Directory.CreateDirectory(rootPath);
+        var maa = available.Contains(MaaExtensionId, StringComparer.Ordinal);
+        if (maa) WriteMaaProject(rootPath);
         var root = new AutomationRoot(Id(1, 0), 1, "游戏日常模拟脚本", AutomationRootKind.Script, rootPath);
         File.WriteAllText(Path.Combine(rootPath, "sample.cmd"), "@echo off\nexit /b 0\n");
         var (groups, emulators) = CreateEmulators(rootPath);
@@ -75,6 +79,7 @@ internal sealed partial class DebugSimulationData
         {
             var extensionId = index switch
             {
+                1 when maa => MaaExtensionId,
                 0 or 1 => "debug-plugin-current",
                 2 => "debug-plugin-community",
                 3 => "debug-plugin-update",
@@ -129,6 +134,27 @@ internal sealed partial class DebugSimulationData
             [.. JsonSerializer.SerializeToUtf8Bytes(value, AutomationRoutingDocument.DefinitionsJson), (byte)'\n']);
     }
 
+    private static void WriteMaaProject(string root)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "config"));
+        Directory.CreateDirectory(Path.Combine(root, "resource", "pipeline"));
+        File.WriteAllText(Path.Combine(root, "interface.json"), """
+            {"interface_version":2,"name":"Offline Maa sample","version":"1.0",
+             "controller":[{"name":"Android","type":"Adb"}],"resource":[{"name":"Sample","path":["resource"]}],
+             "task":[{"name":"Daily","entry":"DailyEntry","default_check":true}],
+             "global_option":["Login"],"option":{"Login":{"label":"Sample credentials","type":"input",
+             "inputs":[{"name":"password","label":"Password","password":true}],
+             "pipeline_override":{"DailyEntry":{"text":"{password}"}}}}}
+            """);
+        File.WriteAllText(Path.Combine(root, MaaConfigurationPath), """
+            {"version":"1.0","instances":[{"id":"offline","controllerName":"Android","resourceName":"Sample",
+             "tasks":[{"id":"daily","taskName":"Daily","enabled":true,"optionValues":{}}]}]}
+            """);
+        File.WriteAllText(Path.Combine(root, "resource", "pipeline", "daily.json"), """
+            {"DailyEntry":{"recognition":"DirectHit","action":"DoNothing"}}
+            """);
+    }
+
     private int DailyLimitBinding => Heavy ? 10 : 30;
 
     private ImmutableArray<AutomationQueue> CreateQueues(ImmutableArray<AutomationScript> scripts)
@@ -163,10 +189,11 @@ internal sealed partial class DebugSimulationData
         var judgement = index == 5 || index > 6 && index % 5 == 0
             ? new AutomationJudgement(AutomationJudgementLanguage.JavaScript, [], [], "true;\n")
             : new AutomationJudgement(AutomationJudgementLanguage.Keywords, ["exitCode=0"], ["exitCode=1", "exitCode=124"], null);
-        var paths = index switch
+        var paths = (index, extensionId) switch
         {
-            0 => ImmutableArray.Create(new AutomationPath(root.Id, "project")),
-            6 => ImmutableArray.Create(new AutomationPath(root.Id, "sample.json")),
+            (0, _) => ImmutableArray.Create(new AutomationPath(root.Id, "project")),
+            (6, _) => ImmutableArray.Create(new AutomationPath(root.Id, "sample.json")),
+            (_, MaaExtensionId) => ImmutableArray.Create(new AutomationPath(root.Id, MaaConfigurationPath)),
             _ => []
         };
         return new(Id(2, index), 1, DebugGameProfiles.Name(index, extensionId),
@@ -174,22 +201,37 @@ internal sealed partial class DebugSimulationData
             executable, [], paths, [], index == 5 ? new(3, 0, 3600) : new(3, 120, 900), judgement)
         {
             Order = index, Target = target,
-            AdapterResources = index == 0 ? [new(DebugAdapterConfiguration.ResourceId, 0, DebugAdapterConfiguration.RelativePath, 1,
-                ConfigurationSyntax.Json, new([new(DebugAdapterConfiguration.Selector, false)], [new(DebugAdapterConfiguration.Selector, false)], []))] : []
+            AdapterResources = (index, extensionId) switch
+            {
+                (0, _) => [new(DebugAdapterConfiguration.ResourceId, 0, DebugAdapterConfiguration.RelativePath, 1, ConfigurationSyntax.Json,
+                    new([new(DebugAdapterConfiguration.Selector, false)], [new(DebugAdapterConfiguration.Selector, false)], []))],
+                (_, MaaExtensionId) => [new("mxu", 0, "", 1, ConfigurationSyntax.Json, new([], [], []))],
+                _ => []
+            }
         };
     }
 
     private void WriteAdapterProfiles(NexusStateDatabase database, AutomationCatalog catalog)
     {
-        var script = catalog.Scripts[0];
-        var resource = script.AdapterResources.Single();
         var contracts = new ContractReader();
         var revisions = new ProfileSnapshotService.Revisions(_instance, database, contracts);
-        var tree = DebugAdapterConfiguration.CreateTree(new(_instance, contracts), resource.RelativePath, extraTask: false);
-        var contract = AdapterConfigurationPolicy.Contract(script, resource);
-        foreach (var binding in catalog.Bindings.Where(binding => binding.ScriptId == script.Id))
+        var blobs = new RuntimePayloadStore(_instance, contracts);
+        var trees = new Dictionary<string, FileTreeSnapshot>(StringComparer.Ordinal)
         {
-            var change = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision, contract, tree, ConfigurationUpdateKind.Manual);
+            [DebugAdapterConfiguration.ExtensionId] = DebugAdapterConfiguration.CreateTree(blobs, DebugAdapterConfiguration.RelativePath, extraTask: false)
+        };
+        if (catalog.Scripts.Any(script => script.ExtensionId == MaaExtensionId))
+        {
+            var content = blobs.PersistContent(File.ReadAllBytes(Path.Combine(ScriptRoot(_instance), MaaConfigurationPath)), default);
+            trees.Add(MaaExtensionId, new(FileObjectKind.File, [new("", FileObjectKind.File, content.SizeBytes, content.Sha256)]));
+        }
+        var definitions = catalog.Scripts.Where(script => !script.AdapterResources.IsEmpty).ToDictionary(script => script.Id);
+        foreach (var binding in catalog.Bindings.Where(binding => definitions.ContainsKey(binding.ScriptId)))
+        {
+            var script = definitions[binding.ScriptId];
+            var resource = script.AdapterResources.Single();
+            var change = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
+                AdapterConfigurationPolicy.Contract(script, resource), trees[script.ExtensionId!], ConfigurationUpdateKind.Manual);
             var batch = new ConfigurationRevisionBatch([change]);
             using var prepared = revisions.Prepare(batch);
             revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "debug:fixture", batch), prepared, _intent.RequestedAt);

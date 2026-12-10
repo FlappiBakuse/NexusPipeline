@@ -68,7 +68,11 @@ public sealed record HostUpdateArtifact(string Url, long SizeBytes, string Sha25
 public sealed record UpdateStoreBinding(ExtensionStoreChannel Channel, Guid GenerationId, long Sequence,
     string CatalogUrl, string CatalogSha256, string SignatureUrl);
 public sealed record HostUpdateRelease(string HostVersion, string MinReaderVersion, HostUpdateArtifact Artifact,
-    string PayloadManifestSha256, DateTimeOffset PublishedAt, UpdateStoreBinding StoreBinding, long ReleaseId, long AssetId);
+    string PayloadManifestSha256, DateTimeOffset PublishedAt, UpdateStoreBinding StoreBinding, long ReleaseId, long AssetId)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReleaseNotes { get; init; }
+}
 public sealed record HostUpdateFeed(UpdateFeedIdentity Identity, ImmutableArray<HostUpdateRelease> Releases);
 
 public static class UpdateFeedPolicy

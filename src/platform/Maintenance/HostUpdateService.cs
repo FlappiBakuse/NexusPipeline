@@ -1,5 +1,9 @@
 using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Recovery;
@@ -17,6 +21,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
     internal static bool ProductUpdatesAvailable => true;
 #endif
     internal const string ProductUpdatesUnavailable = "fast_product_updates_unavailable";
+    internal const string SimulationInstallUnavailable = "debug_update_install_unavailable";
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
@@ -29,7 +34,9 @@ internal sealed class HostUpdateService : IAsyncDisposable
     private readonly Func<string?> _readSourceRoot;
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
+    private readonly ConcurrentDictionary<HostUpdateChannel, HostUpdateFeed>? _simulationFeeds;
     internal bool HasReleaseTrust => _feeds is not null;
+    internal bool IsSimulation => _simulationFeeds is not null;
 
     internal HostUpdateService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots,
@@ -40,6 +47,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
             throw new IOException("maintenance_service_unbound");
         _readSourceRoot = readSourceRoot ?? (() => null);
         _instance = instance; _database = database; _lease = lease; _resources = resources; _contracts = contracts; _roots = roots;
+        if (lease.IsSimulation) _simulationFeeds = new();
         if (ProductUpdatesAvailable && trust is not null)
         {
             _verifier = new(trust.Policy);
@@ -52,14 +60,21 @@ internal sealed class HostUpdateService : IAsyncDisposable
     }
 
     internal HostUpdateFeed? ReadCached(HostUpdateChannel channel)
-    { RequireAvailable(); return _feeds!.ReadCached(channel)?.Feed; }
+    {
+        if (_simulationFeeds is { } feeds) { RequireRunning(); return feeds.GetValueOrDefault(channel); }
+        RequireAvailable(); return _feeds!.ReadCached(channel)?.Feed;
+    }
 
     internal async Task<HostUpdateFeed> RefreshAsync(string subject, HostUpdateChannel channel, CancellationToken cancellation)
     {
-        _lease.RequireReal();
-        RequireAvailable();
         if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) || !Enum.IsDefined(channel))
             throw new ArgumentException("maintenance_feed_request_invalid");
+        if (_simulationFeeds is { } feeds)
+        {
+            RequireRunning(); cancellation.ThrowIfCancellationRequested();
+            return feeds.GetOrAdd(channel, CreateSimulationFeed);
+        }
+        RequireAvailable();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _stopping.Token);
         await _serial.WaitAsync(linked.Token);
         try
@@ -75,7 +90,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
     internal async Task<HostUpdateOperation> PrepareAsync(HostUpdateRequest request, CancellationToken cancellation,
         Action<long, long>? received)
     {
-        _lease.RequireReal();
+        if (IsSimulation) throw new IOException(SimulationInstallUnavailable);
         RequireAvailable();
         var identity = UpdateOperations.Identity(request);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _stopping.Token);
@@ -113,9 +128,33 @@ internal sealed class HostUpdateService : IAsyncDisposable
     private void RequireAvailable()
     {
         if (!ProductUpdatesAvailable) throw new IOException(ProductUpdatesUnavailable);
+        RequireRunning();
+        if (_feeds is null) throw new IOException("maintenance_release_trust_unavailable");
+    }
+
+    private void RequireRunning()
+    {
         _lease.VerifyHeld(_instance);
         if (_stopping.IsCancellationRequested) throw new IOException("maintenance_service_stopping");
-        if (_feeds is null) throw new IOException("maintenance_release_trust_unavailable");
+    }
+
+    private HostUpdateFeed CreateSimulationFeed(HostUpdateChannel channel)
+    {
+        var current = UpdateReleaseTrust.CurrentVersion;
+        var version = Version.Parse(current.Split('-')[0]);
+        var preview = channel == HostUpdateChannel.Prerelease;
+        var latest = preview ? FormattableString.Invariant($"{version.Major}.{version.Minor}.{version.Build + 1}-beta.1") : current;
+        var generation = _lease.StartupGeneration;
+        string Digest(string subject) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{generation:D}/{channel}/{subject}")));
+        const string origin = "https://updates.example.invalid/";
+        var artifact = new HostUpdateArtifact(origin + "host-preview.zip", 1024, Digest("artifact"));
+        var store = new UpdateStoreBinding(preview ? ExtensionStoreChannel.Develop : ExtensionStoreChannel.Stable,
+            generation, 1, origin + "catalog.json", Digest("catalog"), origin + "catalog.sig");
+        var release = new HostUpdateRelease(latest, current, artifact, Digest("payload"), DateTimeOffset.UtcNow, store, 1, 1)
+        {
+            ReleaseNotes = preview ? "Offline preview. This release demonstrates the update details and release notes for the next Host version." : null
+        };
+        return new(new(channel, 1, Digest("feed")), [release]);
     }
 
     public async ValueTask DisposeAsync()

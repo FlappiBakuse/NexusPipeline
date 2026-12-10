@@ -22,6 +22,7 @@ namespace NexusPipeline.Platform.Extensions;
 [SupportedOSPlatform("windows")]
 internal sealed class ProjectCompilationService
 {
+    internal bool IsSimulation => _lease.IsSimulation;
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
