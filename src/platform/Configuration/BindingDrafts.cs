@@ -99,16 +99,20 @@ public sealed class BindingDrafts : IDisposable
     internal ConfigurationRevisionBatch ReadNative(Guid id, string subject, Guid bindingId, DraftBindingIdentity owner) =>
         Read(id, subject, bindingId, owner, managed: false).Batch.Batch;
 
-    private Candidate Read(Guid id, string subject, Guid bindingId, DraftBindingIdentity owner, bool managed)
+    internal ConfigurationRevisionBatch PeekNative(Guid id, string subject, Guid bindingId, DraftBindingIdentity owner) =>
+        Read(id, subject, bindingId, owner, managed: false, touch: false).Batch.Batch;
+
+    private Candidate Read(Guid id, string subject, Guid bindingId, DraftBindingIdentity owner, bool managed, bool touch = true)
     {
         lock (_gate)
         {
-            Expire();
+            if (touch) Expire();
             if (!_candidates.TryGetValue(id, out var value) || value.Subject != subject || value.Owner != owner ||
+                _clock.GetElapsedTime(value.LastTouched) >= IdleLimit ||
                 (value.Session == Guid.Empty) != managed ||
                 value.Batch.Batch.Changes[0].Address.BindingId != bindingId)
                 throw new ConfigurationException("configuration_draft_missing");
-            value.LastTouched = _clock.GetTimestamp();
+            if (touch) value.LastTouched = _clock.GetTimestamp();
             return value;
         }
     }

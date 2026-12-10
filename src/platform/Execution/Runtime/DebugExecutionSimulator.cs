@@ -91,7 +91,7 @@ internal sealed class DebugExecutionSimulator : IAsyncDisposable
             if (active is not null) throw new ExecutionSelectionException("execution_resource_conflict") { AdmissionAvailable = active.Work };
             var attempt = new DebugExecutionOperations.Attempt(operationId, origin?.RunId ?? Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1);
             var run = new DebugExecutionRun(_instance, _lease, _media, attempt, subject, draft.Explanation, now,
-                origin is not null, Publish);
+                origin is not null, Publish, draft.DebugAdapterPlans!);
             (OperationAcceptance Acceptance, string PlanDigest) accepted;
             try { accepted = _operations.Start(identity, request, attempt, now, previousOperation: null, automatic: origin is not null, origin); }
             catch { run.Dispose(); throw; }

@@ -16,6 +16,7 @@ internal sealed partial class DebugExecutionRun : IDisposable
     private readonly ExecutionLiveMedia _media;
     private readonly Action _changed;
     private readonly ExecutionItemExplanation[] _items;
+    private readonly IReadOnlyDictionary<Guid, DebugAdapterPlan> _adapters;
     private readonly HashSet<Guid> _bindings;
     private readonly RunFileLocation _location;
     private readonly DateTimeOffset _started;
@@ -35,10 +36,10 @@ internal sealed partial class DebugExecutionRun : IDisposable
 
     internal DebugExecutionRun(RuntimeInstance instance, InstanceLease lease, ExecutionLiveMedia media,
         DebugExecutionOperations.Attempt identity, string subject, ExecutionPlanExplanation explanation,
-        DateTimeOffset now, bool automatic, Action changed)
+        DateTimeOffset now, bool automatic, Action changed, IReadOnlyDictionary<Guid, DebugAdapterPlan> adapters)
     {
         _instance = instance; _lease = lease; _media = media; Identity = identity; Subject = subject;
-        Selection = explanation.Selection; _changed = changed;
+        Selection = explanation.Selection; _changed = changed; _adapters = adapters;
         _items = explanation.Items.ToArray(); _started = now.ToLocalTime(); _attemptStarted = now;
         _bindings = _items.Where(item => item.Disposition == ExecutionExplanationDisposition.Runnable)
             .Select(item => item.Source.Binding.Id).ToHashSet();
@@ -118,7 +119,7 @@ internal sealed partial class DebugExecutionRun : IDisposable
         var source = _items[index].Source;
         var stepLogs = await OpenLogsAsync(step).ConfigureAwait(false);
         step = step with { Phase = "running", InvocationOrdinal = 1, Engine = nameof(EngineOutcome.Running),
-            Tasks = Tasks(source.Script, null, running: true) };
+            Tasks = Tasks(source, null, running: true) };
         SetStep(index, step);
         try
         {
@@ -169,7 +170,7 @@ internal sealed partial class DebugExecutionRun : IDisposable
             Phase = "restored", Engine = engine.ToString(), Business = business.ToString(), ReasonCode = reason,
             Invocations = [new(1, engine.ToString(), business.ToString(), reason)
                 { StartedAt = started, EndedAt = ended, DurationMilliseconds = (long)(ended - started).TotalMilliseconds }],
-            Tasks = Tasks(source.Script, result, running: false)
+            Tasks = Tasks(source, result, running: false)
         });
     }
 
@@ -187,15 +188,16 @@ internal sealed partial class DebugExecutionRun : IDisposable
         if (source.Binding.PostHook is not null) roles.Add("postHook");
         var runnable = item.Disposition == ExecutionExplanationDisposition.Runnable;
         return new(StepId(source.Ordinal), source.Script.Id.ToString("D"), source.User.Id.ToString("D"),
-            source.Binding.Id.ToString("D"), dependsOn, runnable ? "pending" : "skipped", Tasks(source.Script, null, running: false))
+            source.Binding.Id.ToString("D"), dependsOn, runnable ? "pending" : "skipped", Tasks(source, null, running: false))
         {
             HasTaskReport = source.Script.Kind != AutomationKind.Generic, LogRoles = roles.ToArray(),
             ReasonCode = runnable ? "execution_not_started" : item.ReasonCode
         };
     }
 
-    private static IReadOnlyList<ExecutionTaskView> Tasks(AutomationScript script, DebugRunResult? result, bool running) =>
-        script.Kind == AutomationKind.Generic ? [] : DebugGameProfiles.Tasks(script.Order, result, running, script.ExtensionId);
+    private IReadOnlyList<ExecutionTaskView> Tasks(ExecutionSelectionItem source, DebugRunResult? result, bool running) =>
+        source.Script.Kind == AutomationKind.Generic ? [] : DebugGameProfiles.Tasks(source.Script.Order, result, running,
+            source.Script.ExtensionId, _adapters.GetValueOrDefault(source.Binding.Id)?.ExtraTask == true);
 
     private static string StepId(int ordinal) => FormattableString.Invariant($"step-{ordinal + 1}");
 

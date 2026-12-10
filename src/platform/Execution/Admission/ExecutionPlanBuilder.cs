@@ -227,10 +227,11 @@ public sealed class ExecutionPlanBuilder
         var extensions = (SimulationExtensions?.Invoke() ?? []).ToDictionary(state => state.ExtensionId, StringComparer.Ordinal);
         var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
         var initialization = selection.Request.Target is ProjectInitializationTarget;
+        var adapters = new Dictionary<Guid, DebugAdapterPlan>();
         var readiness = selection.Items.Where(item => item.Disposition == ExecutionSelectionDisposition.Candidate)
             .Select(item =>
             {
-                var reason = SimulationReadiness(item, initialization, extensions, revisions);
+                var reason = SimulationReadiness(item, initialization, extensions, revisions, adapters);
                 return new ExecutionItemReadiness(item, reason == ExecutionSelectionPolicy.InputsVerified, reason);
             }).ToImmutableArray();
         var explanation = ExecutionSelectionPolicy.Explain(selection, readiness, blockAll: false);
@@ -245,13 +246,15 @@ public sealed class ExecutionPlanBuilder
             ? Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new
             {
                 request = ExecutionStartIdentity.Encode(selection.Request), selection.SourceRevisions,
-                items = explanation.Items.Select(item => new { item.Source.Ordinal, item.Disposition, item.ReasonCode })
+                items = explanation.Items.Select(item => new { item.Source.Ordinal, item.Disposition, item.ReasonCode,
+                    adapter = adapters.GetValueOrDefault(item.Source.Binding.Id) })
             }, null))) : null;
-        return new(_owner, explanation, null, null, null, digest);
+        return new(_owner, explanation, null, null, null, digest) { DebugAdapterPlans = adapters };
     }
 
     private static string SimulationReadiness(ExecutionSelectionItem item, bool initialization,
-        IReadOnlyDictionary<string, ExtensionRuntimeState> extensions, ProfileSnapshotService.Revisions revisions)
+        IReadOnlyDictionary<string, ExtensionRuntimeState> extensions, ProfileSnapshotService.Revisions revisions,
+        Dictionary<Guid, DebugAdapterPlan> adapters)
     {
         if (item.Script.ExtensionId is { } id)
         {
@@ -261,11 +264,20 @@ public sealed class ExecutionPlanBuilder
         }
         if (item.Script.ConfigurationPaths.Length > RunRequestPolicy.MaximumResources) return "execution_configuration_resource_limit";
         if (initialization) return item.Script.AdapterResources.IsEmpty ? "execution_initialization_unavailable" : ExecutionSelectionPolicy.InputsVerified;
-        if (item.Script.Kind != AutomationKind.Generic) return ExecutionSelectionPolicy.InputsVerified;
         try
         {
-            foreach (var path in item.Script.ConfigurationPaths)
-                _ = GenericConfigurationPolicy.RequireSaved(item.Binding, item.Script, path, revisions);
+            if (item.Script.Kind == AutomationKind.Generic)
+            {
+                foreach (var path in item.Script.ConfigurationPaths)
+                    _ = GenericConfigurationPolicy.RequireSaved(item.Binding, item.Script, path, revisions);
+            }
+            else if (DebugAdapterConfiguration.IsSample(item.Script) && !adapters.ContainsKey(item.Binding.Id))
+            {
+                var resource = item.Script.AdapterResources.Single();
+                var saved = AdapterConfigurationPolicy.RequireSaved(item.Binding, item.Script, resource, revisions);
+                var extraTask = DebugAdapterConfiguration.ReadFlag(revisions, saved, resource.RelativePath);
+                adapters.Add(item.Binding.Id, new(saved.Revision, extraTask, DebugAdapterConfiguration.Tasks(item.Script, extraTask)));
+            }
             return ExecutionSelectionPolicy.InputsVerified;
         }
         catch (ConfigurationException error) { return error.Message; }

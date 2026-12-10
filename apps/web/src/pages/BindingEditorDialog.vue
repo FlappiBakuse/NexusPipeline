@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue';
+import { computed, reactive, useId, watch } from 'vue';
 import { arrayValue, booleanValue, ControlFailure, enumValue, integerValue, objectValue, stringValue } from '../control/client';
 import { automationOutcomeUnknown } from '../control/automation';
 import { observationLabel, usePendingObservation } from './pending-observation';
@@ -10,6 +10,7 @@ import { configurationDrafts } from '../app/editor-drafts';
 import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
 
 registerMessages({
+  '启用额外模拟任务': 'Enable the extra simulated task',
   打开编辑器: 'Open editor',
   '请选择要绑定的配置。': 'Choose the configuration to bind.',
   '正在打开脚本程序…': 'Opening the script program…',
@@ -45,6 +46,7 @@ const props = defineProps<{ store: AutomationStore; bindingId: string; bindingRe
   draftBinding?: { userId: string; scriptId: string; scriptRevision: number; candidateId?: string } }>();
 const emit = defineEmits<{ close: []; changed: []; draftCandidate: [id: string] }>();
 const base = '/control/v1/configuration/editor/';
+const simulationTaskId = useId();
 type Session = ReturnType<typeof readSession>;
 type Option = { id: string; title: string };
 type Pending = Readonly<{
@@ -87,7 +89,8 @@ function readSession(value: unknown) {
   const row = objectValue(value);
   return { id: stringValue(row.sessionId), revision: integerValue(row.revision),
     phase: enumValue(stringValue(row.phase).toLowerCase(), ['prepared', 'editing', 'saved', 'cancelled']),
-    completionOperationId: row.completionOperationId == null ? undefined : stringValue(row.completionOperationId) };
+    completionOperationId: row.completionOperationId == null ? undefined : stringValue(row.completionOperationId),
+    simulationExtraTask: row.simulationExtraTask == null ? undefined : booleanValue(row.simulationExtraTask) };
 }
 
 function readOptions(value: unknown) {
@@ -229,7 +232,9 @@ function finish(action: Exclude<Pending['action'], 'open'>, candidate?: string):
   if (!session) return;
   const id = createIdentity(), endpoint = base + session.id + '/';
   const revision = { expectedSessionRevision: session.revision };
-  if (action === 'save') submit(action, id, endpoint + 'save-binding', { ...revision, operationId: id, candidateId: candidate });
+  if (action === 'save') submit(action, id, endpoint + 'save-binding', {
+    ...revision, operationId: id, candidateId: candidate, simulationExtraTask: session.simulationExtraTask
+  });
   else if (action === 'resume') submit(action, id, endpoint + 'resume-binding', { ...revision, nextSessionId: id });
   else submit(action, id, endpoint + 'cancel',
     { ...revision, format: 'nexus.control.native-editor-finish', version: 1, operationId: id });
@@ -258,10 +263,17 @@ watch(() => [props.visible, managed.value] as const, ([visible]) => {
         </div>
       </fieldset>
       <template v-if="state.session">
-        <p v-if="state.issue === 'configuration_editor_confirm_replacement'">{{ message(state.issue) }}</p>
-        <p v-else-if="state.canResume">{{ t('点击「继续编辑」重新打开脚本程序，或取消本次修改。') }}</p>
-        <p v-else>{{ t(draftBinding ? '在脚本程序中修改配置，再回到这里保留到草稿。保存账号后配置才会生效。' :
-          '主程序已启动。请在脚本程序中完成修改，回到这里保存为快照。取消将恢复原配置。') }}</p>
+        <div v-if="state.session.simulationExtraTask !== undefined">
+          <input :id="simulationTaskId" v-model="state.session.simulationExtraTask" type="checkbox" name="simulationExtraTask"
+            :disabled="!!state.pending" />
+          <label :for="simulationTaskId">{{ t('启用额外模拟任务') }}</label>
+        </div>
+        <template v-else>
+          <p v-if="state.issue === 'configuration_editor_confirm_replacement'">{{ message(state.issue) }}</p>
+          <p v-else-if="state.canResume">{{ t('点击「继续编辑」重新打开脚本程序，或取消本次修改。') }}</p>
+          <p v-else>{{ t(draftBinding ? '在脚本程序中修改配置，再回到这里保留到草稿。保存账号后配置才会生效。' :
+            '主程序已启动。请在脚本程序中完成修改，回到这里保存为快照。取消将恢复原配置。') }}</p>
+        </template>
         <ul v-if="state.options.length"><li v-for="option in state.options" :key="option.id">{{ option.title }}</li></ul>
       </template>
     </template>

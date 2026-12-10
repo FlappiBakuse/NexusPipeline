@@ -19,6 +19,8 @@ public sealed record ConfigurationEditStatus(Guid SessionId, long Revision, Conf
     ImmutableArray<ConfigurationEditResource> Resources, Guid? CompletionOperationId, bool IsNew)
 {
     public bool IsDraft { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SimulationExtraTask { get; init; }
 }
 public sealed record ConfigurationEditCompletion(Guid SessionId, long ExpectedSessionRevision, ConfigurationRevisionBatch Batch);
 public sealed record ConfigurationEditCancel(Guid SessionId, long ExpectedSessionRevision);

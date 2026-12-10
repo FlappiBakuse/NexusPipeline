@@ -3,6 +3,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -69,6 +70,11 @@ public sealed partial class NativeConfigEditorSession
             throw new ConfigurationException("configuration_binding_revision_conflict");
         var prior = selection.DraftCandidateId is { } id ? Drafts.ReadNative(id, subject, binding.Id,
             selection.Draft ?? throw new ConfigurationException("configuration_draft_missing")) : null;
+        if (_instanceLease.IsSimulation)
+        {
+            current(); cancellation.ThrowIfCancellationRequested();
+            return new(await BeginSimulationAsync(subject, selection.SessionId, digest, binding, script, selection.Draft, prior), [], null, false);
+        }
         var root = catalog.Roots.Single(item => item.Id == script.RootId);
         if (script.Kind == AutomationKind.Generic)
             return new(await BeginBindingAsync(subject, selection, catalog, binding, script, digest, prior), [], null, false);

@@ -86,13 +86,13 @@ internal static class DebugGameProfiles
     internal static IReadOnlyList<ExecutionTaskView> Tasks(int script, DebugRunResult? result, bool running) =>
         Tasks(script, result, running, null);
 
-    internal static IReadOnlyList<ExecutionTaskView> Tasks(int script, DebugRunResult? result, bool running, string? extensionId)
+    internal static IReadOnlyList<ExecutionTaskView> Tasks(int script, DebugRunResult? result, bool running, string? extensionId, bool extraTask = false)
     {
         var game = For(script, extensionId);
         return game.Tasks.Select((title, index) =>
         {
-            var (state, completion, reason) = TaskOutcome(index, result, running);
-            return new ExecutionTaskView($"task-{index + 1}", title, index != 5, true, index == 0 ? [] : ["task-1"], state, reason)
+            var (state, completion, reason) = TaskOutcome(index == 5 && extraTask ? 2 : index, result, running);
+            return new ExecutionTaskView($"task-{index + 1}", title, index != 5 || extraTask, true, index == 0 ? [] : ["task-1"], state, reason)
             {
                 WorkflowRole = index == 0 ? "technical" : "business",
                 CompletionKind = completion

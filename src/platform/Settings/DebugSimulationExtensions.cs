@@ -29,6 +29,13 @@ internal sealed partial class DebugSimulationExtensions
     internal IReadOnlyList<ExtensionRuntimeState> ReadStates()
     { lock (_gate) return _installed.Values.Select(item => item.State).ToArray(); }
 
+    internal (long Revision, string ManifestSha256)? ReadAdapterInstallation(string id)
+    {
+        lock (_gate)
+            return _installed.TryGetValue(id, out var item) && item.State is { IsInstalled: true, DesiredEnabled: true, UnavailableReason: null }
+                ? (item.State.InstalledRevision, item.Release.ManifestSha256) : null;
+    }
+
     internal ExtensionDetails? ReadDetails(string id)
     {
         lock (_gate)

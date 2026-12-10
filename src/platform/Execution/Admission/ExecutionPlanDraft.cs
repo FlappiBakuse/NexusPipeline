@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.Platform.Execution;
 
@@ -18,6 +19,7 @@ public sealed class ExecutionPlanDraft : IDisposable
     private bool _disposed;
     public ExecutionPlanExplanation Explanation { get; }
     public string? PlanDigest { get; }
+    internal IReadOnlyDictionary<Guid, DebugAdapterPlan>? DebugAdapterPlans { get; init; }
 
     internal ExecutionPlanDraft(object builder, ExecutionPlanExplanation explanation, FrozenExecutionPlan? plan, byte[]? definitions,
         IReadOnlyDictionary<string, byte[]>? providerManifests, string? simulationDigest = null)

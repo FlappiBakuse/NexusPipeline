@@ -31,7 +31,8 @@ internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, Exe
                 item.Source.Ordinal, bindingId = item.Source.Binding.Id, scriptId = item.Source.Script.Id,
                 userId = item.Source.User.Id, item.Disposition, item.ReasonCode,
                 item.Source.SuccessfulRunsToday, item.Source.Binding.MaximumSuccessfulRunsPerDay,
-                sourceRevisions = item.Source.SourceRevisions
+                sourceRevisions = item.Source.SourceRevisions,
+                tasks = draft.DebugAdapterPlans?.GetValueOrDefault(item.Source.Binding.Id)?.Tasks
             }).ToArray(),
             resources = plan?.PhysicalClaims.Select(item => new { item.ResourceKey, item.Mode }).ToArray() ??
                 (draft.PlanDigest is null ? null : [])

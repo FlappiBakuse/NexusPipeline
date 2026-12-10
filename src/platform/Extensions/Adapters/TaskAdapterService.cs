@@ -18,6 +18,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -75,7 +76,8 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         BindingDrafts drafts, Guid candidateId, Guid operationId, CancellationToken cancellationToken, Action requireCaller)
     {
         RequireSubject(serverSubject); requireCaller();
-        var batch = drafts.ReadNative(candidateId, serverSubject, bindingId, owner);
+        var batch = _lease.IsSimulation ? drafts.PeekNative(candidateId, serverSubject, bindingId, owner) :
+            drafts.ReadNative(candidateId, serverSubject, bindingId, owner);
         var catalog = new AutomationDefinitionStore(_database).Read();
         var binding = DraftBindingOwner.Resolve(catalog, bindingId, owner);
         var script = catalog.Scripts.Single(item => item.Id == owner.ScriptId);
@@ -83,9 +85,10 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
             batch.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId).Tree);
         script = BindingScriptSource.Resolve(script, next);
         var extension = script.ExtensionId ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
-        var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(extension)
-            ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
-        var selection = new AdapterSelection(operationId, bindingId, binding.Revision, extension, installed.Metadata.Revision,
+        var installedRevision = _lease.IsSimulation ? ResolvedAdapterSelection.SimulationInstallation(_lease, _database, extension).Revision :
+            (new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(extension)?.Metadata.Revision
+                ?? throw new ConfigurationException("configuration_edit_adapter_unavailable"));
+        var selection = new AdapterSelection(operationId, bindingId, binding.Revision, extension, installedRevision,
             script.AdapterResources.Select(item => new AdapterResourceSelection(item.ResourceId, 1, item.RelativePath)).ToImmutableArray(), default);
         using var source = new ResolvedAdapterSelection(_instance, _database, _lease, _resources, _contracts, _roots, selection,
             requireCaller: requireCaller, draft: new(owner, batch, null, default), actualRoot: null);
@@ -94,6 +97,17 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
 
     private async ValueTask<AdapterDiscovery> DiscoverAsync(ResolvedAdapterSelection source, CancellationToken cancellationToken)
     {
+        if (source.IsSimulation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!source.Selection.ConfigurationIntents.IsDefaultOrEmpty) throw new IOException("adapter_configuration_intent_phase_invalid");
+            var resource = source.Resources.SingleOrDefault(item => item.ResourceId == DebugAdapterConfiguration.ResourceId);
+            var simulated = AdapterTaskPolicy.Freeze(DebugAdapterConfiguration.Tasks(source.Script, DebugAdapterConfiguration.IsSample(source.Script) &&
+                DebugAdapterConfiguration.ReadFlag(resource?.Value)));
+            source.RequireCurrent();
+            return new(source.Stamp, simulated, []) { Coverage = new(simulated.Count(task => task.IsSelected && task.IsEnabled &&
+                task.WorkflowRole == AdapterWorkflowRole.Business), 0, 0, false) };
+        }
         var response = await PrepareAsync(source, "discover", cancellationToken).ConfigureAwait(false);
         var tasks = response.Tasks!.Select(TaskAdapterProtocol.ReadTask).ToImmutableArray();
         tasks = AdapterTaskPolicy.Freeze(tasks);
@@ -122,6 +136,27 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
 
     private async ValueTask<TaskAdapter> PrepareConfigurationAsync(ResolvedAdapterSelection source, CancellationToken cancellationToken)
     {
+        if (source.IsSimulation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var intents = new AdapterPreparation(_database, _activator, _secrets, _compilation, new(_instance, _contracts)).Intents(source);
+            var proposal = new TaskAdapter
+            {
+                Format = "nexus.task.adapter", Version = 1, Direction = "response", Phase = "configuration",
+                ExtensionId = source.Selection.ExtensionId, OperationId = source.Selection.OperationId.ToString("D"), ConfigPatches = intents
+            };
+            if (intents.Count != 0 || !DebugAdapterConfiguration.IsSample(source.Script)) return proposal;
+            var resource = source.Resources.Single();
+            if (resource.Value is not { ValueKind: JsonValueKind.Object } value ||
+                !value.TryGetProperty(DebugAdapterConfiguration.Field, out var current) || current.ValueKind != JsonValueKind.False) return proposal;
+            return proposal with { ConfigPatches = [new()
+            {
+                Format = "nexus.config.patch", Version = 1, OperationId = source.Selection.OperationId.ToString("D"),
+                ResourceId = resource.ResourceId, SourceSha256 = resource.Sha256, ExpectedRevision = resource.Revision!.Value,
+                Edits = [new() { Selector = ConfigurationSelectorProtocol.Write(DebugAdapterConfiguration.Selector, false),
+                    Expected = current, ExpectedExists = true, Value = JsonSerializer.SerializeToElement(true) }]
+            }] };
+        }
         var response = await PrepareAsync(source, "configuration", cancellationToken).ConfigureAwait(false);
         var patch = source.ProposeGamePathRepair();
         var patches = response.ConfigPatches ?? [];
@@ -289,8 +324,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
     {
         requireCaller?.Invoke();
         selection = RepairSelection(serverSubject, selection, candidateIndex, expectedProposalDigest);
-        using var root = RepairRoot(selection);
-        using var source = new ResolvedAdapterSelection(_instance, _database, _lease, _resources, _contracts, _roots, selection, root, requireCaller, null);
+        using var source = new ResolvedAdapterSelection(_instance, _database, _lease, _resources, _contracts, _roots, selection, null, requireCaller, null);
         using var prepared = await PrepareRepairAsync(serverSubject, source, candidateIndex, expectedProposalDigest, cancellationToken).ConfigureAwait(false);
         source.RequireCurrent();
         return new(source.Stamp, candidateIndex, expectedProposalDigest, prepared.Digest, prepared.Bytes.Length, prepared.HasChanges);
@@ -336,6 +370,11 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
             declaration.Syntax, declaration.Access, patch, RepairDigest(source.Selection, index, expected));
         try
         {
+            if (source.IsSimulation)
+            {
+                source.RequireCurrent();
+                return prepared;
+            }
             var resources = source.Resources.Select(resource => resource.ResourceId != saved.Address.ResourceId ? resource :
                 TaskResourceValue.Create(source.Selection.OperationId, resource.ResourceId, saved.Revision,
                     prepared.Digest, prepared.Bytes, declaration.Syntax) with

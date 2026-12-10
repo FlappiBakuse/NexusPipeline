@@ -9,8 +9,10 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using AutomationTarget = NexusPipeline.Core.Automation.AutomationTarget;
@@ -54,6 +56,7 @@ internal sealed partial class DebugSimulationData
         var notifications = generator.WriteNotifications();
         if (configuration.Read(true).Diagnostics is { Count: > 0 } diagnostics)
             throw new IOException("debug_fixture_configuration_invalid", new RuntimeConfigValidationException(diagnostics));
+        generator.WriteAdapterProfiles(database, catalog);
         generator.WriteHistory(database, catalog);
         generator.WriteDeliveries(database, notifications);
         DebugExtensionFixtures.Load(instance, database, intent.TargetProfile);
@@ -160,14 +163,37 @@ internal sealed partial class DebugSimulationData
         var judgement = index == 5 || index > 6 && index % 5 == 0
             ? new AutomationJudgement(AutomationJudgementLanguage.JavaScript, [], [], "true;\n")
             : new AutomationJudgement(AutomationJudgementLanguage.Keywords, ["exitCode=0"], ["exitCode=1", "exitCode=124"], null);
-        var paths = index is 0 or 6 ? ImmutableArray.Create(new AutomationPath(root.Id, "sample.json")) : [];
+        var paths = index switch
+        {
+            0 => ImmutableArray.Create(new AutomationPath(root.Id, "project")),
+            6 => ImmutableArray.Create(new AutomationPath(root.Id, "sample.json")),
+            _ => []
+        };
         return new(Id(2, index), 1, DebugGameProfiles.Name(index, extensionId),
             extensionId is null ? AutomationKind.Generic : AutomationKind.Specialized, root.Id, extensionId,
             executable, [], paths, [], index == 5 ? new(3, 0, 3600) : new(3, 120, 900), judgement)
         {
             Order = index, Target = target,
-            AdapterResources = index == 0 ? [new("project", 0, "sample.json", 1, ConfigurationSyntax.Json, new([], [], []))] : []
+            AdapterResources = index == 0 ? [new(DebugAdapterConfiguration.ResourceId, 0, DebugAdapterConfiguration.RelativePath, 1,
+                ConfigurationSyntax.Json, new([new(DebugAdapterConfiguration.Selector, false)], [new(DebugAdapterConfiguration.Selector, false)], []))] : []
         };
+    }
+
+    private void WriteAdapterProfiles(NexusStateDatabase database, AutomationCatalog catalog)
+    {
+        var script = catalog.Scripts[0];
+        var resource = script.AdapterResources.Single();
+        var contracts = new ContractReader();
+        var revisions = new ProfileSnapshotService.Revisions(_instance, database, contracts);
+        var tree = DebugAdapterConfiguration.CreateTree(new(_instance, contracts), resource.RelativePath, extraTask: false);
+        var contract = AdapterConfigurationPolicy.Contract(script, resource);
+        foreach (var binding in catalog.Bindings.Where(binding => binding.ScriptId == script.Id))
+        {
+            var change = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision, contract, tree, ConfigurationUpdateKind.Manual);
+            var batch = new ConfigurationRevisionBatch([change]);
+            using var prepared = revisions.Prepare(batch);
+            revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), "debug:fixture", batch), prepared, _intent.RequestedAt);
+        }
     }
 
     private (ImmutableArray<EmulatorGroup>, ImmutableArray<ManagedEmulatorInstance>) CreateEmulators(string root)

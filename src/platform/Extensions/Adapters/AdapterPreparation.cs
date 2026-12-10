@@ -50,7 +50,7 @@ internal sealed class AdapterPreparation(NexusStateDatabase database, ExtensionA
             });
     }
 
-    private IReadOnlyList<ConfigPatch> Intents(ResolvedAdapterSelection source)
+    internal IReadOnlyList<ConfigPatch> Intents(ResolvedAdapterSelection source)
     {
         var intents = source.Selection.ConfigurationIntents;
         if (intents.IsDefaultOrEmpty) return [];

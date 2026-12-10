@@ -63,11 +63,11 @@ internal sealed class NativeConfigurationControl
         {
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
-            ControlRequestBody.RequireMembers(body.Root, "operationId", "expectedSessionRevision", "candidateId");
+            ControlRequestBody.RequireMembers(body.Root, "operationId", "expectedSessionRevision", "candidateId", "simulationExtraTask");
             var id = ControlQueryValues.Id(sessionId);
             var operation = Identity(body.Root, "operationId");
             var result = await edits.SaveBindingAsync(operation, request.SubjectId, id,
-                Revision(body.Root, "expectedSessionRevision"), Candidate(body.Root), DateTimeOffset.UtcNow);
+                Revision(body.Root, "expectedSessionRevision"), Candidate(body.Root), DateTimeOffset.UtcNow, SimulationExtraTask(body.Root));
             return Record(request, "save", operation, id, body.Root,
                 SaveResult(edits.Read(id, request.SubjectId)!, result.Inspection, result.CanResume, result.DraftCandidate));
         });
@@ -129,13 +129,13 @@ internal sealed class NativeConfigurationControl
         {
             var session = Identity(body.Root, "sessionId");
             var revision = Revision(original, "expectedSessionRevision");
-            if (action == "save") ControlRequestBody.RequireMembers(original, "operationId", "expectedSessionRevision", "candidateId");
+            if (action == "save") ControlRequestBody.RequireMembers(original, "operationId", "expectedSessionRevision", "candidateId", "simulationExtraTask");
             if (action == "resume") ControlRequestBody.RequireMembers(original, "nextSessionId", "expectedSessionRevision");
             if (action == "cancel") ControlRequestJson.Read(original, ControlRequestJson.Default.NativeEditorFinishBody).Validate();
             if (Identity(original, action == "resume" ? "nextSessionId" : "operationId") != id || id == session)
                 throw new OperationConflictException();
             result = ReadReceipt(request, action, id, session, original) ?? ReadFinish(request.SubjectId, action, id, session, revision,
-                action == "save" ? Candidate(original) : null);
+                action == "save" ? Candidate(original) : null, action == "save" ? SimulationExtraTask(original) : null);
         }
         else throw new ControlRequestException(400, "request_action_invalid");
         request.Require(ControlCapability.OperationsRead);
@@ -143,10 +143,10 @@ internal sealed class NativeConfigurationControl
         return result is null ? Results.NotFound() : Results.Json(new { operationId = id, action, result }, NotificationUseCases.Json);
     }
 
-    private object? ReadFinish(string subject, string action, Guid operation, Guid session, long revision, string? candidate)
+    private object? ReadFinish(string subject, string action, Guid operation, Guid session, long revision, string? candidate, bool? extraTask)
     {
         if (action == "save")
-            return edits.ReadBindingSave(operation, subject, session, revision, candidate, out var draftCandidate) is { } saved
+            return edits.ReadBindingSave(operation, subject, session, revision, candidate, out var draftCandidate, extraTask) is { } saved
                 ? SaveResult(saved, null, false, draftCandidate) : null;
         var status = action == "resume" ? edits.ReadBindingResume(operation, subject, session, revision) :
             edits.ReadBindingCancel(operation, subject, session, revision);
@@ -191,7 +191,7 @@ internal sealed class NativeConfigurationControl
     }
     private static object Public(ConfigurationEditStatus value) => new
     {
-        value.SessionId, value.Revision, value.Phase, value.ExpectedBindingRevision, value.CompletionOperationId, value.IsNew,
+        value.SessionId, value.Revision, value.Phase, value.ExpectedBindingRevision, value.CompletionOperationId, value.IsNew, value.SimulationExtraTask,
         resources = value.Resources.Select(item => new { item.Address, item.ExpectedRevision }).ToArray()
     };
     private static Guid Identity(JsonElement value, string name) =>
@@ -215,6 +215,9 @@ internal sealed class NativeConfigurationControl
         return member.ValueKind == JsonValueKind.String && member.GetString() is { Length: >= 1 and <= 1024 } id &&
             !id.Any(char.IsControl) ? id : throw new ControlRequestException(400, "request_shape_invalid");
     }
+    private static bool? SimulationExtraTask(JsonElement value) => !value.TryGetProperty("simulationExtraTask", out var member) ? null :
+        member.ValueKind is JsonValueKind.True or JsonValueKind.False ? member.GetBoolean() :
+        throw new ControlRequestException(400, "request_shape_invalid");
     private static void Query(HttpContext context)
     { if (context.Request.QueryString.HasValue) throw new ControlRequestException(400, "request_query_invalid"); }
 }

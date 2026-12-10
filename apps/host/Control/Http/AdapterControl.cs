@@ -53,9 +53,11 @@ internal sealed class AdapterControl
                 !value.TryGetInt64(out var revision) || revision < 1)
                 throw new ControlRequestException(400, "request_revision_invalid");
             var owner = new DraftBindingIdentity(Id("userId"), Id("scriptId"), revision);
-            var result = await service.DiscoverDraftAsync(request.SubjectId, Id("bindingId"), owner, drafts, Id("candidateId"),
+            var bindingId = Id("bindingId");
+            var candidateId = Id("candidateId");
+            var result = await service.DiscoverDraftAsync(request.SubjectId, bindingId, owner, drafts, candidateId,
                 Id("operationId"), context.RequestAborted, () => request.Require(ControlCapability.ConfigurationRead));
-            return Results.Json(new { result.Tasks }, NotificationUseCases.Json);
+            return Results.Json(new { result.Tasks, candidateId, bindingId, owner.UserId, owner.ScriptId, scriptRevision = revision }, NotificationUseCases.Json);
         });
     }
 }

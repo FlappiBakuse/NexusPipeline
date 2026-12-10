@@ -10,6 +10,7 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -24,7 +25,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
-    private readonly ExtensionInstalledMetadata _installed;
+    private readonly ExtensionInstalledMetadata? _installed;
     private bool _disposed;
     private SelectedProjectSource? _source;
     private readonly ResourceLeaseManager _manager;
@@ -36,7 +37,9 @@ internal sealed class ResolvedAdapterSelection : IDisposable
     internal FastExtensionPayload? Development => FastExtensionPayloads.ForApplication(_roots.HostPayloadRoot, _contracts)
         .GetValueOrDefault(Selection.ExtensionId);
 #endif
-    internal ExtensionInstalledMetadata Installed => _installed;
+    internal ExtensionInstalledMetadata Installed => _installed ?? throw Invalid();
+    internal bool IsSimulation => _lease.IsSimulation;
+    internal AutomationScript Script { get; }
     internal IReadOnlyList<ConfigurationRevision> Configurations { get; }
     internal AdapterSelection Selection { get; }
     internal ResourceOperationLease Root { get; }
@@ -145,16 +148,21 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         try
         {
             var (binding, script) = ReadDefinitions();
+            Script = script;
             AutomationAdapterPolicy.Validate(script);
             if (script.AdapterResources.Length != selection.Resources.Length || selection.Resources.Any(selected =>
                 !script.AdapterResources.Any(declared => declared.ResourceId == selected.ResourceId && declared.RelativePath == selected.RelativePath))) throw Invalid();
-            var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(selection.ExtensionId)
-                ?? throw Invalid();
-            if (!installed.Metadata.IsInstalled || installed.Metadata.Revision != selection.ExpectedInstalledRevision ||
-                IsDraft && installed.Metadata.Package.Kind != ExtensionPackageKind.DataSpecialized ||
-                installed.Metadata.Package.Kind is not (ExtensionPackageKind.DataSpecialized or ExtensionPackageKind.ManagedCode)) throw Invalid();
-            Automation.SpecializedScriptPolicy.Require(script, ExtensionDetailsReader.ReadListing(installed));
-            _installed = installed.Metadata;
+            if (!IsSimulation)
+            {
+                var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(selection.ExtensionId) ?? throw Invalid();
+                if (!installed.Metadata.IsInstalled || IsDraft && installed.Metadata.Package.Kind != ExtensionPackageKind.DataSpecialized ||
+                    installed.Metadata.Package.Kind is not (ExtensionPackageKind.DataSpecialized or ExtensionPackageKind.ManagedCode)) throw Invalid();
+                Automation.SpecializedScriptPolicy.Require(script, ExtensionDetailsReader.ReadListing(installed));
+                _installed = installed.Metadata;
+            }
+            var (installedRevision, manifestDigest) = IsSimulation ? SimulationInstallation(lease, database, selection.ExtensionId) :
+                (Installed.Revision, Installed.Package.ManifestSha256);
+            if (installedRevision != selection.ExpectedInstalledRevision) throw Invalid();
             var configurations = new List<ConfigurationRevision>();
             var inputs = ImmutableArray.CreateBuilder<TaskDefinitionsResource>();
             var stamps = ImmutableArray.CreateBuilder<AdapterResourceStamp>();
@@ -183,7 +191,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             }
             Resources = inputs.ToImmutable(); Configurations = configurations.AsReadOnly();
             Stamp = new(binding.Id, binding.Revision, script.Revision, selection.ExtensionId,
-                installed.Metadata.Revision, installed.Metadata.Package.ManifestSha256, stamps.ToImmutable());
+                installedRevision, manifestDigest, stamps.ToImmutable());
             RequireCurrent();
         }
         catch { _rootOwnership.Dispose(); throw; }
@@ -194,8 +202,11 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         RequireLive(); _source?.RequireCurrent();
         var (binding, script) = ReadDefinitions();
         if (script.Revision != Stamp.ScriptRevision) throw Invalid();
-        var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId);
-        if (installed?.Metadata != _installed) throw Invalid();
+        if (IsSimulation)
+        {
+            if (SimulationInstallation(_lease, _database, Selection.ExtensionId) != (Stamp.InstalledRevision, Stamp.ManifestSha256)) throw Invalid();
+        }
+        else if (new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId)?.Metadata != _installed) throw Invalid();
         foreach (var selected in Selection.Resources)
         {
             var source = ReadResource(selected, binding, script);
@@ -203,6 +214,14 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             var entry = source.Tree.Entries.SingleOrDefault(item => item.RelativePath == selected.RelativePath && item.Kind == FileObjectKind.File);
             if (entry?.Sha256 != expected.Sha256 || source.Revision != expected.Revision) throw Invalid();
         }
+    }
+
+    internal static (long Revision, string ManifestSha256) SimulationInstallation(InstanceLease lease, NexusStateDatabase database, string extensionId)
+    {
+        if (lease.DebugExtensions?.ReadAdapterInstallation(extensionId) is { } fixture) return fixture;
+        if (ExtensionInstalledRows.Read(database, extensionId)?.Metadata is { IsInstalled: true } stored)
+            return (stored.Revision, stored.Package.ManifestSha256);
+        throw Invalid();
     }
 
     internal Func<string, string>? ReadSources(TaskAdapterExecutor executor, CancellationToken cancellation)

@@ -93,6 +93,11 @@ public sealed partial class NativeConfigEditorSession : IDisposable
             script.Revision != selection.ExpectedScriptRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
         var editorRoot = catalog.Roots.SingleOrDefault(item => item.Id == selection.EditorRootId &&
             item.Revision == selection.ExpectedEditorRootRevision) ?? throw new ConfigurationException("configuration_editor_root_unbound");
+        if (_instanceLease.IsSimulation)
+        {
+            if (!AutomationCatalogPolicy.RelativePath(selection.EditorRelativePath)) throw new ConfigurationException("configuration_editor_path_invalid");
+            return await BeginSimulationAsync(subject, selection.SessionId, digest, binding, script, draft, prior, selection.Resources);
+        }
         var command = EditorCommand(editorRoot, selection.EditorRelativePath, selection.Arguments, false, false);
         var revisions = new ProfileSnapshotService.Revisions(_instance, _database, _contracts);
         var targets = ImmutableArray.CreateBuilder<ConfigurationTarget>();
@@ -241,7 +246,8 @@ public sealed partial class NativeConfigEditorSession : IDisposable
 
     public async Task<ConfigurationBatchResult> SaveAsync(Guid operationId, string subject, Guid sessionId, long expectedSessionRevision, DateTimeOffset acceptedAt)
     {
-        _instanceLease.RequireReal();
+        if (_instanceLease.IsSimulation)
+            return (await SaveSimulationAsync(operationId, subject, sessionId, expectedSessionRevision, null, acceptedAt, allowDraft: false)).Saved!;
         ValidateFinish(operationId, subject, sessionId, expectedSessionRevision);
         var state = GetSession(sessionId); await state.Gate.WaitAsync().ConfigureAwait(false);
         try
@@ -270,6 +276,7 @@ public sealed partial class NativeConfigEditorSession : IDisposable
 
     public async Task<ConfigurationEditStatus> CancelAsync(Guid operationId, string subject, Guid sessionId, long expectedSessionRevision, DateTimeOffset acceptedAt)
     {
+        if (_instanceLease.IsSimulation) return await CancelSimulationAsync(operationId, subject, sessionId, expectedSessionRevision);
         ValidateFinish(operationId, subject, sessionId, expectedSessionRevision);
         var state = GetSession(sessionId); await state.Gate.WaitAsync().ConfigureAwait(false);
         try
@@ -303,13 +310,14 @@ public sealed partial class NativeConfigEditorSession : IDisposable
     internal ConfigurationEditStatus? ReadActiveBinding(Guid bindingId, string subject, DraftBindingIdentity? draft)
     {
         _instanceLease.VerifyHeld(_instance);
-        var active = _sessions.Values.Where(state => state.Subject == subject).Select(state => state.LiveResult?.Status)
-            .SingleOrDefault(status => status is { Phase: ConfigurationEditPhase.Editing } && status.Resources[0].Address.BindingId == bindingId);
-        if (active is null) return null;
-        if (active.IsDraft != (draft is not null) || draft is not null &&
-            (!_sessions.TryGetValue(active.SessionId, out var state) || state.Request?.DraftBinding != draft))
+        var active = _sessions.Values.Where(state => state.Subject == subject).Select(state =>
+            (Status: state.LiveResult?.Status, state.Simulation, Draft: state.Simulation?.Draft ?? state.Request?.DraftBinding))
+            .SingleOrDefault(item => item.Status is { Phase: ConfigurationEditPhase.Editing } status &&
+                (item.Simulation?.Binding.Id ?? status.Resources.FirstOrDefault()?.Address.BindingId) == bindingId);
+        if (active.Status is null) return null;
+        if (active.Status.IsDraft != (draft is not null) || draft is not null && active.Draft != draft)
             throw new ConfigurationException("configuration_draft_binding_changed");
-        return active;
+        return active.Status;
     }
 
     internal bool CanResumeBinding(Guid sessionId) => _sessions.TryGetValue(sessionId, out var state) &&
@@ -318,9 +326,11 @@ public sealed partial class NativeConfigEditorSession : IDisposable
     internal bool BindingCommandInFlight(Guid sessionId) => _sessions.TryGetValue(sessionId, out var state) && state.Gate.CurrentCount == 0;
 
     internal ConfigurationEditStatus? ReadBindingSave(Guid operationId, string subject, Guid sessionId, long revision,
-        string? confirmedCandidate, out Guid? draftCandidate)
+        string? confirmedCandidate, out Guid? draftCandidate, bool? simulationExtraTask = null)
     {
         draftCandidate = null;
+        if (_instanceLease.IsSimulation)
+            return ReadSimulationCompletion(operationId, subject, sessionId, revision, true, simulationExtraTask, out draftCandidate);
         var session = Read(sessionId, subject);
         if (session is null || session.CompletionOperationId != operationId) return null;
         if (session.Revision != revision + 1) throw new OperationConflictException();
@@ -343,6 +353,7 @@ public sealed partial class NativeConfigEditorSession : IDisposable
     internal ConfigurationEditStatus? ReadBindingCancel(Guid operationId, string subject, Guid sessionId, long revision)
     {
         _instanceLease.VerifyHeld(_instance);
+        if (_instanceLease.IsSimulation) return ReadSimulationCompletion(operationId, subject, sessionId, revision, false, null, out _);
         var cancel = new ConfigurationEditCancel(sessionId, revision);
         return LookupCancel(CancelIdentity(operationId, subject, cancel), cancel);
     }
@@ -355,9 +366,14 @@ public sealed partial class NativeConfigEditorSession : IDisposable
     }
 
     public async Task<BindingEditorSave> SaveBindingAsync(Guid operationId, string subject, Guid sessionId, long revision,
-        string? confirmedCandidateId, DateTimeOffset acceptedAt)
+        string? confirmedCandidateId, DateTimeOffset acceptedAt, bool? simulationExtraTask = null)
     {
-        _instanceLease.RequireReal();
+        if (_instanceLease.IsSimulation)
+        {
+            if (confirmedCandidateId is not null) throw new ConfigurationException("configuration_source_candidate_missing");
+            return await SaveSimulationAsync(operationId, subject, sessionId, revision, simulationExtraTask, acceptedAt, allowDraft: true);
+        }
+        if (simulationExtraTask.HasValue) throw new ConfigurationException("configuration_editor_selection_invalid");
         ValidateFinish(operationId, subject, sessionId, revision);
         var session = Required(sessionId, subject);
         if (!session.IsDraft && !IsBindingProfile(session))
@@ -448,6 +464,7 @@ public sealed partial class NativeConfigEditorSession : IDisposable
 
     public async Task<ConfigurationEditStatus> ResumeBindingAsync(string subject, Guid sessionId, long revision, Guid nextId)
     {
+        _instanceLease.RequireReal();
         ValidateFinish(nextId, subject, sessionId, revision);
         if (nextId == sessionId) throw new ConfigurationException("configuration_edit_session_invalid");
         var digest = ProjectedDigest(sessionId, revision, nextId.ToString("D"));
@@ -635,6 +652,11 @@ public sealed partial class NativeConfigEditorSession : IDisposable
                 if (state.Lease is null) continue;
                 var subject = state.Subject ?? throw new IOException("configuration_editor_session_unbound");
                 var current = Required(id, subject);
+                if (state.Simulation is not null)
+                {
+                    CompleteSimulation(state, current, Guid.NewGuid(), false, null, null);
+                    continue;
+                }
                 await RestoreAsync(state, current).ConfigureAwait(false);
                 var cancel = new ConfigurationEditCancel(id, current.Revision);
                 CancelEdit(CancelIdentity(Guid.NewGuid(), subject, cancel), cancel, DateTimeOffset.UtcNow);
@@ -672,6 +694,8 @@ public sealed partial class NativeConfigEditorSession : IDisposable
         internal bool Sealed;
         internal string? Subject;
         internal volatile EditResult? LiveResult;
+        internal SimulationEditor? Simulation;
+        internal SimulationCompletion? SimulationFinished;
         internal void Release()
         {
             Editor?.Dispose(); Editor = null;
