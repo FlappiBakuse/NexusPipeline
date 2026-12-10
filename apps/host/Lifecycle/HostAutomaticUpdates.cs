@@ -181,6 +181,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
     {
         var channel = settings.Effective.Updates.PluginSource == PluginSourceChannel.Stable ? ExtensionStoreChannel.Stable : ExtensionStoreChannel.Develop;
         var catalog = cached ?? await _packages.RefreshAsync(Subject, channel, _stop.Token);
+        if (catalog is null) return;
         foreach (var state in _extensions.ReadStates().Where(item => item.IsInstalled))
         {
             if (!_settings.Read().Effective.Updates.PluginAutoUpdateEnabled) return;

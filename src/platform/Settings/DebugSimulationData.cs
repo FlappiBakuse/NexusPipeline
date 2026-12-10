@@ -39,13 +39,16 @@ internal sealed partial class DebugSimulationData
 
     internal static string ScriptRoot(RuntimeInstance instance) => Path.Combine(new RuntimeLayout(instance).Data, "debug-scripts");
 
+    internal static DebugSimulationExtensions? CreateExtensions(DebugProfile profile) =>
+        profile is DebugProfile.Light or DebugProfile.Heavy ? new() : null;
+
     internal static void Populate(RuntimeInstance instance, NexusStateDatabase database, RuntimeConfigStore configuration,
         DebugRuntimeCoordinator.Intent intent, string archiveDatabase)
     {
         DebugExtensionFixtures.ProjectInstallations(instance, database, archiveDatabase);
         if (intent.TargetProfile == DebugProfile.Empty) return;
         var generator = new DebugSimulationData(instance, intent);
-        var available = DebugSimulationExtensions.ReadAvailable(instance, database, intent.TargetProfile);
+        var available = DebugSimulationExtensions.ReadAvailable(database);
         var catalog = generator.WriteDefinitions(available);
         var notifications = generator.WriteNotifications();
         if (configuration.Read(true).Diagnostics is { Count: > 0 } diagnostics)

@@ -1,6 +1,7 @@
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace NexusPipeline.Core.Extensions;
 
@@ -14,6 +15,8 @@ public sealed record ExtensionRuntimeState(string ExtensionId, long InstalledRev
     public string? ArtifactName { get; init; }
     public IReadOnlyList<string> Capabilities { get; init; } = [];
     public ExtensionMetadata? Metadata { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? OperationId { get; init; }
 }
 
 public sealed record ExtensionRuntimeSelection(string ExtensionId, long ExpectedInstalledRevision, long ExpectedSettingsRevision);
@@ -26,16 +29,16 @@ public interface IExtensionRuntimeLifecycle
     Task StopAsync(TimeSpan timeout);
 }
 
-public enum ExtensionApplyOutcome { Pending, NotExecuted, Installed, Removed, OriginalRestored }
+public enum ExtensionApplyOutcome { Pending, NotExecuted, Installed, Removed, OriginalRestored, Enabled, Disabled, Rejected }
 
 public sealed record ExtensionApplyState(OperationSnapshot Operation, string ExtensionId, JournalPhase Phase,
     ExtensionApplyOutcome Outcome, long? ResultInstalledRevision, bool? ResultIsInstalled, Guid? HistoricalActivationId)
 {
-    public ExtensionApplyAction Action { get; init; }
+    public ExtensionApplyAction? Action { get; init; }
 }
 
 public sealed record ExtensionOperationItem(Guid OperationId, DateTimeOffset CreatedAt, string ExtensionId,
-    ExtensionApplyAction Action, string Status, ExtensionApplyOutcome Outcome);
+    ExtensionApplyAction? Action, string Status, ExtensionApplyOutcome Outcome);
 public sealed record ExtensionOperationPage(IReadOnlyList<ExtensionOperationItem> Items, int? NextOffset);
 
 public interface IExtensionOperationQueries
@@ -59,7 +62,7 @@ public interface IExtensionPackages
     ExtensionCatalogView? ReadCached(ExtensionStoreChannel channel);
     Task<ExtensionCatalogDetails?> CatalogDetailsAsync(ExtensionCatalogIdentity identity, string extensionId,
         CancellationToken cancellationToken);
-    Task<ExtensionCatalogView> RefreshAsync(string subject, ExtensionStoreChannel channel, CancellationToken cancellationToken);
+    Task<ExtensionCatalogView?> RefreshAsync(string subject, ExtensionStoreChannel channel, CancellationToken cancellationToken);
     Task<ExtensionApplyAccepted> ApplyAsync(Guid operationId, string subject, ExtensionApplyCommand request,
         CancellationToken clientCancellation);
     Task StopAsync(TimeSpan timeout);

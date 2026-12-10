@@ -54,6 +54,7 @@ export type ExtensionDirectory = { hasReleaseTrust: boolean; items: ExtensionSta
 
 export interface LocalExtensionCandidate {
   candidateId: string;
+  canReject?: boolean;
   discoveryId: string;
   extensionId: string;
   name: string;
@@ -139,4 +140,8 @@ export function upgradeAvailable(
     return false;
   const order = versionOrder(candidate.packageVersion, details.packageVersion);
   return order !== null && (order > 0 || (order === 0 && channel === 'develop'));
+}
+
+export function newerPluginVersion(installed: string | undefined, candidate: CatalogEntry | undefined): boolean {
+  return !!installed && !!candidate && versionOrder(candidate.packageVersion, installed) === 1;
 }

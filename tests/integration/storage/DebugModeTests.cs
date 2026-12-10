@@ -34,7 +34,7 @@ using Xunit;
 namespace NexusPipeline.StorageTests;
 
 [SupportedOSPlatform("windows")]
-public sealed class DebugModeTests
+public sealed partial class DebugModeTests
 {
     [Theory]
     [InlineData("archiving")]
@@ -250,7 +250,9 @@ public sealed class DebugModeTests
             using (var plugins = await Json(client, "/control/v1/extensions"))
             {
                 var items = plugins.RootElement.GetProperty("items").EnumerateArray().ToArray();
-                Assert.Equal(14, items.Length);
+                Assert.Equal(new[] { "baah", "bettergi", "custom-wallpaper", "emulator-support", "game-activities",
+                    "game-checkin", "maa-framework", "maaend", "maas", "march7th", "oknte", "okww", "zzzonedragon" },
+                    items.Select(item => item.GetProperty("extensionId").GetString()).Order(StringComparer.Ordinal));
                 Assert.Equal(new[] { "custom-wallpaper", "game-activities", "game-checkin" }, items
                     .Where(item => item.TryGetProperty("activationId", out var activation) && activation.ValueKind == JsonValueKind.String)
                     .Select(item => item.GetProperty("extensionId").GetString()).Order());

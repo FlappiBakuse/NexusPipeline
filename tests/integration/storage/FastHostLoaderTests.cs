@@ -57,8 +57,8 @@ public sealed class FastHostLoaderTests
     {
         var root = Path.Combine(AppContext.BaseDirectory, "resources", "fast-plugins");
         var payloads = FastExtensionPayloads.Read(root, new ContractReader());
-        Assert.Equal(14, payloads.Count);
-        Assert.Equal(5, payloads.Values.Count(payload => payload.Manifest.Frontend is not null));
+        Assert.Equal(13, payloads.Count);
+        Assert.Equal(4, payloads.Values.Count(payload => payload.Manifest.Frontend is not null));
         Assert.Equal(8, payloads.Values.Count(payload => payload.Manifest.Kind == "data-specialized"));
         Assert.Equal(2, payloads.Values.Count(payload => payload.Contains("debug-fixtures/light.json") &&
             payload.Contains("debug-fixtures/heavy.json")));

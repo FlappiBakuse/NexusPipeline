@@ -9,6 +9,7 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Extensions;
 using NexusPipeline.Host.Lifecycle;
 
 namespace NexusPipeline.Host.Control.Http;
@@ -111,6 +112,10 @@ internal static class ControlExceptionBoundary
                     _ => "media_preview_unavailable"
                 }),
                 ControlRequestException request => (request.Status, request.Message),
+                ExtensionApplyException { ReasonCode: "extension_not_installed" } => (404, "extension_not_installed"),
+                ExtensionApplyException { ReasonCode: "extension_installed_revision_conflict" or
+                    "extension_settings_revision_conflict" or "extension_runtime_revision_conflict" } => (409, "revision_conflict"),
+                ExtensionApplyException extension => (409, extension.ReasonCode),
                 OperationConflictException => (409, "operation_conflict"),
                 UnauthorizedAccessException => (403, "access_denied"),
                 EmulatorInUseException => (409, "emulator_in_use"),
@@ -151,6 +156,7 @@ internal static class ControlExceptionBoundary
                 IOException { Message: NexusPipeline.Platform.Settings.DebugSessionState.Blocked or "debug_switch_pending" } => (409, error.Message),
                 IOException { Message: ConfigurationRecoveryCodes.Pending or ConfigurationRecoveryCodes.Lost } => (409, error.Message),
                 IOException { Message: "wallpaper_revision_conflict" or "extension_revision_conflict" } => (409, "revision_conflict"),
+                IOException { Message: "extension_apply_selection_changed" } => (409, error.Message),
                 IOException => (409, "resource_unavailable"),
                 _ => (500, "control_failed")
             };

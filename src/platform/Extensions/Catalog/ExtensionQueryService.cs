@@ -1,5 +1,6 @@
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -21,12 +22,14 @@ public sealed class ExtensionQueryService : IExtensionOperationQueries
         _lease = lease; _database = database;
     }
 
-    public ExtensionApplyState? Read(Guid operationId, string subject) => _lease.PublishExecution(() => ReadCore(operationId, subject));
+    public ExtensionApplyState? Read(Guid operationId, string subject) => _lease.PublishExecution(() => _lease.IsSimulation
+        ? _lease.DebugExtensions?.ReadOperation(operationId, subject) : ReadCore(operationId, subject));
 
     public ExtensionOperationPage List(string subject, int offset, int limit) => _lease.PublishExecution<ExtensionOperationPage>(() =>
     {
         if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) ||
             offset is < 0 or > 10000 || limit is < 1 or > 50) throw new ArgumentException("extension_operation_page_invalid");
+        if (_lease.IsSimulation) return _lease.DebugExtensions?.ListOperations(subject, offset, limit) ?? new([], null);
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;

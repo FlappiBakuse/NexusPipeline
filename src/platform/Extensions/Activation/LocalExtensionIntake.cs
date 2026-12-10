@@ -19,6 +19,8 @@ public sealed record LocalExtensionCandidate(string CandidateId, string Extensio
 {
     public string? GameName { get; init; }
     public string? DiscoveryId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanReject { get; init; }
     internal ExtensionCatalogIdentity? UpdateCatalog { get; init; }
 }
 public sealed record LocalExtensionNotice(Guid BatchId, IReadOnlyList<string> Removed,

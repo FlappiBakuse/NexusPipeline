@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch, type Ref } from 'vue';
 import type { AppStore } from '../app/store';
 import { locale } from '../app/locale';
 import { metadataText, type ExtensionMetadata } from '../control/extension-metadata';
-import { extensionCatalog, extensionDetails, extensionList, releaseSummary, upgradeAvailable, type CatalogEntry, type ExtensionCatalog, type ExtensionDetails, type ExtensionDirectory, type ExtensionState, type LocalExtensionCandidate } from '../control/extensions';
+import { extensionCatalog, extensionDetails, extensionList, newerPluginVersion, releaseSummary, upgradeAvailable, type CatalogEntry, type ExtensionCatalog, type ExtensionDetails, type ExtensionDirectory, type ExtensionState, type LocalExtensionCandidate } from '../control/extensions';
 import { pinyin } from 'pinyin-pro';
 
 export interface PluginRow {
@@ -114,7 +114,9 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
         installation,
         candidate,
         details,
-        update: !!state && !state.isDevelopmentManaged && upgradeAvailable(installedDetails, candidate, channel.value)
+        update: !!state && !state.isDevelopmentManaged && (installedDetails?.installedRevision === state.installedRevision
+          ? upgradeAvailable(installedDetails, candidate, channel.value)
+          : newerPluginVersion(state.packageVersion, candidate))
       };
     });
     if (view.value === 'store') return known;

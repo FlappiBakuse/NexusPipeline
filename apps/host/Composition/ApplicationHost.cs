@@ -321,9 +321,11 @@ internal static class ApplicationHost
             new ImageCatalogReader(instance, runtime.Database),
             new NexusPipeline.Platform.Records.RunRetentionService(instance, runtime.Database,
                 contracts, instanceLease, resources, runtime.Recovery));
+        var simulationExtensions = extensions.Simulation;
+        string ExtensionGeneration() => ExtensionFrontendControl.Identity(extensions.Activator) + simulationExtensions?.Identity;
         var eventFeed = new NexusPipeline.Host.Control.Events.ControlEventFeed(instance.InstanceId,
             () => new(runtime.Database.CommitSequence, runtime.Recovery.Current.Revision, ExecutionRevision(),
-                interfacePreferences.ChangeVersion, ExtensionFrontendControl.Identity(extensions.Activator), initialStartup.Pending,
+                interfacePreferences.ChangeVersion, ExtensionGeneration(), initialStartup.Pending,
                 configuration.Read(refresh: false).Revision), () =>
         {
             var statistics = doctor.ReadControlSnapshot();
@@ -332,7 +334,7 @@ internal static class ApplicationHost
                 catalogRevision = statistics.CatalogRevision, settingsRevision = statistics.SettingsRevision,
                 notificationCatalogRevision = statistics.NotificationCatalogRevision,
                 interfaceRevision = interfacePreferences.PublishedRevision,
-                extensionGeneration = ExtensionFrontendControl.Identity(extensions.Activator),
+                extensionGeneration = ExtensionGeneration(),
                 initialExtensions = initialStartup.Pending ? "installing" : null,
                 admission = recovery.IsReady && recovery.Isolations.Count == 0 && recovery.ResourceHolds.Count == 0 ? "Ready" : "Blocked",
                 recoveryRevision = recovery.Revision, pendingOperations = statistics.Counts.PendingOperations,
@@ -346,6 +348,7 @@ internal static class ApplicationHost
         configuration.Changed += eventFeed.NotifyChanged;
         configuration.Changed += runtime.Database.NotifyAdmissionChanged;
         extensions.Activator.PublishedChanged += eventFeed.NotifyChanged;
+        if (simulationExtensions is not null) simulationExtensions.Changed += eventFeed.NotifyChanged;
         extensions.Activator.PublishedChanged += services.Scheduling.InvalidateProviderPlans;
         services.Scheduling.Configuration = configuration;
         initialStartup.Changed += eventFeed.NotifyChanged;

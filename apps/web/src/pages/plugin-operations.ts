@@ -25,7 +25,7 @@ interface PluginCommand {
   setting: ControlHostSettings | null;
   reconcile: ControlExtensionReconcile | null;
   journalId: string;
-  local?: { candidateId: string; operationId: string };
+  local?: { candidateId: string; operationId: string; reject: boolean };
 }
 interface PluginSession {
   pending: PluginCommand | null;
@@ -150,7 +150,7 @@ export class PluginOperations {
         body,
         (value) => {
           const row = objectValue(value);
-          if (row.operationId !== body.operationId || row.status !== 'accepted')
+          if (row.operationId !== body.operationId || (row.status !== 'accepted' && row.status !== 'completed'))
             throw new TypeError('extension_acceptance_unbound');
           return stringValue(row.journalId);
         },
@@ -168,13 +168,13 @@ export class PluginOperations {
       this.mark();
     }
   }
-  async enableLocal(item: LocalExtensionCandidate): Promise<void> {
+  async enableLocal(item: LocalExtensionCandidate, reject = false): Promise<void> {
     if (!this.current() || this.state.busy || this.state.pending ||
-      (item.state !== 'pendingApproval' && item.state !== 'pendingUpdate') ||
+      (reject ? !item.canReject : item.state !== 'pendingApproval' && item.state !== 'pendingUpdate') ||
       !this.store.can('extensions.write') || !this.store.can('settings.write')) return;
     const authority = this.store.client.authoritySignal;
     const body = { candidateId: item.candidateId, operationId: createIdentity() };
-    this.state.pending = { kind: 'local', extensionId: item.extensionId, local: body, apply: null,
+    this.state.pending = { kind: 'local', extensionId: item.extensionId, local: { ...body, reject }, apply: null,
       setting: null, reconcile: null, journalId: '' };
     this.state.busy = true;
     this.state.error = '';
@@ -182,13 +182,14 @@ export class PluginOperations {
     this.state.notice = '';
     this.mark();
     try {
-      const status = await this.store.client.write('/control/v1/extensions/local/enable', body, value => {
+      const status = await this.store.client.write('/control/v1/extensions/local/' + (reject ? 'reject' : 'enable'), body, value => {
         const result = objectValue(value);
-        if (result.operationId !== body.operationId || (result.status !== 'installed' && result.status !== 'pending'))
+        if (result.operationId !== body.operationId ||
+          (reject ? result.status !== 'rejected' : result.status !== 'installed' && result.status !== 'pending'))
           throw new TypeError('extension_acceptance_unbound');
         return result.status;
       }, body.operationId, authority);
-      if (status === 'installed') {
+      if (status !== 'pending') {
         this.finish('插件操作已完成。');
         if (this.current() && !authority.aborted) await this.store.refresh(authority);
       }
@@ -209,27 +210,32 @@ export class PluginOperations {
       objectValue, authority
     );
     const operation = objectValue(result.operation);
+    const rejection = pending.local?.reject === true;
+    const journal = stringValue(operation.initialJournalId);
     if (
       operation.operationId !== operationId ||
-      operation.kind !== 'extension.apply' ||
+      operation.kind !== (rejection ? 'extension.local.reject' : 'extension.apply') ||
       result.extensionId !== pending.extensionId ||
-      (body ? result.action !== body.command.action : result.action !== 'install' && result.action !== 'upgrade') ||
-      (pending.journalId && operation.initialJournalId !== pending.journalId)
+      (!rejection && (body ? result.action !== body.command.action : result.action !== 'install' && result.action !== 'upgrade')) ||
+      !journal || (pending.journalId && journal !== pending.journalId)
     )
       throw new TypeError('extension_operation_unbound');
+    pending.journalId = journal;
     if (operation.status !== 'completed') {
       this.state.error = '结果待确认';
       return false;
     }
     if (
       result.phase !== 'committed' ||
-      !['installed', 'removed', 'originalRestored', 'notExecuted'].includes(String(result.outcome))
+      (rejection ? result.outcome !== 'rejected' :
+        !['installed', 'removed', 'originalRestored', 'notExecuted'].includes(String(result.outcome)))
     )
       throw new TypeError('extension_completion_invalid');
     if (result.outcome === 'installed' || result.outcome === 'removed') {
       if (
+        (result.outcome === 'removed') !== (body?.command.action === 'remove') ||
         (body && integerValue(result.resultInstalledRevision) !== body.command.expectedInstalledRevision + 1) ||
-        (!body && result.outcome !== 'installed') ||
+        (!body && integerValue(result.resultInstalledRevision) < 1) ||
         result.resultIsInstalled !== (result.outcome === 'installed')
       )
         throw new TypeError('extension_revision_unbound');
@@ -323,6 +329,7 @@ export class PluginOperations {
   }
   private async inspectReconcile(pending: PluginCommand, authority: AbortSignal, acceptedSettings?: number): Promise<ExtensionDirectory | undefined> {
     if (!this.current() || authority.aborted || this.state.pending !== pending) return;
+    this.state.retryable = false;
     const command = pending.reconcile!;
     const [saved, result] = await Promise.all([
       this.store.refreshSettings(acceptedSettings, authority, false),
@@ -344,8 +351,8 @@ export class PluginOperations {
       return result;
     }
     // Reconciliation has no durable operation ID; only an explicit retry may repeat an unresolved activation.
-    this.state.retryable =
-      saved.revision === command.expectedSettingsRevision && current.desiredEnabled === enabled;
+    this.state.retryable = saved.revision === command.expectedSettingsRevision &&
+      saved.values.extensions.some(item => item.extensionId === pending.extensionId && item.enabled === enabled);
     this.state.error = current.unavailableReason || '偏好已保存，运行状态尚未确认。';
     return result;
   }

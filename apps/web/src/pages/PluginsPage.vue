@@ -80,9 +80,9 @@ async function enable(row: PluginRow): Promise<void> {
   if (directory) await browser.adoptDirectory(directory);
   else if (props.visible) await browser.load(false);
 }
-async function enableLocal(row: PluginRow): Promise<void> {
+async function enableLocal(row: PluginRow, reject = false): Promise<void> {
   const item = row.local;
-  if (!item || (item.state !== 'pendingApproval' && item.state !== 'pendingUpdate') ||
+  if (!item || (reject ? !item.canReject : item.state !== 'pendingApproval' && item.state !== 'pendingUpdate') ||
     locked.value || confirming.value || !canEnable.value) return;
   const update = item.state === 'pendingUpdate';
   const authority = props.store.client.authoritySignal;
@@ -95,16 +95,17 @@ async function enableLocal(row: PluginRow): Promise<void> {
     : '';
   confirming.value = true;
   try {
-    const message = update ? t('将使用此本地发行包更新插件，并保留当前启用设置。') : risk + context;
+    const message = reject ? t('从模拟本地目录移除此候选插件？') :
+      update ? t('将使用此本地发行包更新插件，并保留当前启用设置。') : risk + context;
     if (!(await confirmAction(`${row.name} · v${row.version}\n\n${message}\n\n${item.relativePath}`,
-      authority, { title: t(update ? '更新本地官方插件？' : '启用非官方插件？'),
-        confirmLabel: t(update ? '更新插件' : '确认启用') })) ||
+      authority, { title: t(reject ? '拒绝本地插件' : update ? '更新本地官方插件？' : '启用非官方插件？'),
+        confirmLabel: t(reject ? '拒绝本地插件' : update ? '更新插件' : '确认启用') })) ||
       !props.visible || authority.aborted || !canEnable.value) return;
     const candidate = local.items.value.find(value => value.candidateId === item.candidateId);
     if (!candidate || candidate.state !== item.state) {
       session.errorExtensionId = item.extensionId;
       session.error = 'extension_local_candidate_changed';
-    } else await owner.enableLocal(candidate);
+    } else await owner.enableLocal(candidate, reject);
   } finally {
     confirming.value = false;
   }
@@ -286,6 +287,10 @@ async function backToList(): Promise<void> {
       >
         <template #actions>
           <template v-if="selected.local">
+            <button v-if="selected.local.canReject && canEnable" type="button"
+              :disabled="locked || local.busy.value" @click="enableLocal(selected, true)">
+              {{ t('拒绝本地插件') }}
+            </button>
             <button v-if="(selected.local.state === 'pendingApproval' || selected.local.state === 'pendingUpdate') && canEnable"
               class="primary" type="button" :disabled="locked || local.busy.value" :aria-busy="activeButton('local')" @click="enableLocal(selected)">
               {{ t(activeButton('local') ? '正在应用…' : selected.local.state === 'pendingUpdate' ? '更新插件' : '启用插件') }}
@@ -329,7 +334,7 @@ async function backToList(): Promise<void> {
           <ol v-else-if="selectedHistory.length" class="plugin-history">
             <li v-for="item in selectedHistory" :key="String(item.operationId)">
               <time>{{ new Date(String(item.createdAt)).toLocaleString(locale) }}</time>
-              <span>{{ t(String(item.action)) }} · {{ t(String(item.outcome)) }}</span>
+              <span>{{ item.action ? t(String(item.action)) + ' · ' : '' }}{{ t(String(item.outcome)) }}</span>
             </li>
           </ol>
           <p v-else class="empty-history">{{ t('暂无更新记录') }}</p>

@@ -68,8 +68,8 @@ internal sealed class ExtensionControl
         app.MapPost("/control/v1/extensions/catalog/{channel}/refresh", async (HttpContext context, string channel) =>
         {
             Query(context); Empty(context);
-            return Results.Json(await extensions.RefreshAsync(authority.Require(context, ControlCapability.ExtensionsWrite), Channel(channel)),
-                NotificationUseCases.Json);
+            var catalog = await extensions.RefreshAsync(authority.Require(context, ControlCapability.ExtensionsWrite), Channel(channel));
+            return catalog is null ? (IResult)Results.NoContent() : Results.Json(catalog, NotificationUseCases.Json);
         });
         app.MapGet("/control/v1/extensions/operations/{operationId}", (HttpContext context, string operationId) =>
         {

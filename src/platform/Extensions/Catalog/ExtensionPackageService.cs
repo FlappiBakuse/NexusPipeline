@@ -9,6 +9,7 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -32,7 +33,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly SemaphoreSlim _applyAndCleanup = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
-    public bool HasReleaseTrust => _catalog is not null;
+    public bool HasReleaseTrust => _lease.IsSimulation || _catalog is not null;
 
     public ExtensionPackageService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
@@ -57,22 +58,31 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         _installs = new(instance, database, lease, contracts, roots, resources, runtime, _transport);
         _local = new(instance, database, lease, contracts, roots, resources, runtime);
         _runtime = runtime;
-        _intake = new(instance, database, contracts, roots, runtime, _installs, RefreshAsync,
+        _intake = new(instance, database, contracts, roots, runtime, _installs, RefreshRealAsync,
             (directory, channel) => InstallLocalAsync(directory, channel, onlyUninstalled: true), _applyAndCleanup, _stopping.Token);
     }
 
-    public LocalExtensionSnapshot ReadLocalIntake() => _intake.Read();
+    public LocalExtensionSnapshot ReadLocalIntake() => _lease.IsSimulation
+        ? _lease.DebugExtensions?.ReadLocal() ?? new([], null, false, 0)
+        : _intake.Read();
 
     public Task<LocalExtensionSnapshot> ScanLocalIntakeAsync()
     {
-        _lease.RequireReal();
-        return _intake.ScanAsync();
+        return _lease.IsSimulation ? Task.FromResult(ReadLocalIntake()) : _intake.ScanAsync();
     }
 
     public Task<LocalExtensionApply> EnableLocalAsync(string candidateId, Guid operationId, string subject)
     {
+        if (_lease.DebugExtensions is { } simulation)
+            return Task.FromResult(_lease.PublishExecution(() => simulation.ApplyLocal(candidateId, operationId, subject, reject: false)));
         _lease.RequireReal();
         return _intake.EnableAsync(candidateId, operationId, subject);
+    }
+
+    internal LocalExtensionApply RejectLocal(string candidateId, Guid operationId, string subject)
+    {
+        var simulation = _lease.DebugExtensions ?? throw new ExtensionApplyException("extension_local_candidate_changed");
+        return _lease.PublishExecution(() => simulation.ApplyLocal(candidateId, operationId, subject, reject: true));
     }
 
     internal async Task<HostCompletionDrain?> AdmitRestartAsync(Func<HostCompletionDrain?> admit, CancellationToken cancellation)
@@ -100,6 +110,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
 
     public ExtensionCatalogView? ReadCached(ExtensionStoreChannel channel)
     {
+        if (_lease.IsSimulation) return _lease.DebugExtensions?.ReadCatalog(channel);
         RequireAvailable(); var saved = _catalog!.ReadCached(channel);
         return saved is null ? null : View(saved);
     }
@@ -107,7 +118,6 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     public async Task<ExtensionCatalogDetails?> CatalogDetailsAsync(ExtensionCatalogIdentity identity,
         string extensionId, CancellationToken cancellationToken)
     {
-        RequireAvailable();
         if (identity is null || !Enum.IsDefined(identity.Channel) ||
             extensionId is not { Length: >= 1 and <= 80 } || extensionId[0] is not (>= 'a' and <= 'z') ||
             extensionId[^1] == '-' || extensionId.Contains("--", StringComparison.Ordinal) ||
@@ -115,6 +125,8 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
             throw new ArgumentException("extension_catalog_details_invalid");
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         cancellation.Token.ThrowIfCancellationRequested();
+        if (_lease.IsSimulation) return _lease.DebugExtensions?.ReadCatalogDetails(identity, extensionId);
+        RequireAvailable();
         var catalog = _catalog!.ReadCached(identity.Channel);
         if (catalog is null || catalog.Identity != identity) return null;
         var entry = catalog.Entries.SingleOrDefault(item => item.ExtensionId == extensionId);
@@ -158,13 +170,22 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
             channel == ExtensionStoreChannel.Develop, original.Catalog?.Channel == ExtensionStoreChannel.Develop);
     }
 
-    public async Task<ExtensionCatalogView> RefreshAsync(string subject, ExtensionStoreChannel channel,
+    public async Task<ExtensionCatalogView?> RefreshAsync(string subject, ExtensionStoreChannel channel,
+        CancellationToken cancellationToken)
+    {
+        if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) || !Enum.IsDefined(channel))
+            throw new ArgumentException("extension_catalog_refresh_invalid");
+        if (_lease.IsSimulation)
+            return _lease.DebugExtensions is { } simulation
+                ? _lease.PublishExecution(() => simulation.Refresh(channel), cancellationToken) : null;
+        return await RefreshRealAsync(subject, channel, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ExtensionCatalogView> RefreshRealAsync(string subject, ExtensionStoreChannel channel,
         CancellationToken cancellationToken)
     {
         _lease.RequireReal();
         RequireAvailable();
-        if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) || !Enum.IsDefined(channel))
-            throw new ArgumentException("extension_catalog_refresh_invalid");
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         await _refresh.WaitAsync(cancellation.Token).ConfigureAwait(false);
         try
@@ -181,8 +202,11 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     public async Task<ExtensionApplyAccepted> ApplyAsync(Guid operationId, string subject, ExtensionApplyCommand request,
         CancellationToken clientCancellation)
     {
-        _lease.RequireReal();
         _lease.VerifyHeld(_instance); ArgumentNullException.ThrowIfNull(request);
+        if (_lease.DebugExtensions is { } simulation)
+            return _lease.PublishExecution(() => simulation.Apply(operationId, subject, request, new HostSettingsStore(_database).Read()),
+                clientCancellation);
+        _lease.RequireReal();
 #if NEXUS_FAST_BUILD
         if (_runtime.OwnsDevelopment(request.ExtensionId)) throw new ExtensionApplyException("fast_extension_payload_managed");
 #endif

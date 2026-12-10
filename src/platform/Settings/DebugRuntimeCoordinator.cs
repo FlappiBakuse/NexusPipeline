@@ -21,6 +21,7 @@ internal sealed record DebugSessionState(bool DebugEnabled, DebugProfile ActiveP
     DebugSeedMode SeedMode, int Seed, DebugBackupSummary? BackupSummary)
 {
     internal bool IsSimulation => ActiveProfile != DebugProfile.Off;
+    internal DebugSimulationExtensions? Extensions { get; } = DebugSimulationData.CreateExtensions(ActiveProfile);
     internal const string Blocked = "debug_mock_mode_blocked";
 
     internal void RequireReal()

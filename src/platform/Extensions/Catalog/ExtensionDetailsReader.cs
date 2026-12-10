@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -22,6 +24,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
     {
         lease.VerifyHeld(instance);
         NexusPipeline.Core.Extensions.ExtensionIdentifiers.Require(extensionId);
+        if (lease.IsSimulation) return null;
         var installations = new ExtensionInstallations(database, contracts, roots);
         if (ReadIncompatible(installations, extensionId) is not null) return null;
         var installed = installations.ReadRuntime(extensionId);
@@ -57,6 +60,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         lease.VerifyHeld(instance);
         if (extensionId.Length is < 1 or > 96 || extensionId.Any(c => c is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '-')))
             throw new ArgumentException("extension_id_invalid");
+        if (lease.IsSimulation) return lease.DebugExtensions?.ReadDetails(extensionId) ?? ReadSimulationInstallation(extensionId);
         var installations = new ExtensionInstallations(database, contracts, roots);
         if (ReadIncompatible(installations, extensionId) is { } incompatible) return incompatible;
         var installed = installations.ReadRuntime(extensionId);
@@ -94,6 +98,25 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
             if (bytes.LongLength != file.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(bytes)) != file.Sha256)
                 throw new IOException("extension_document_changed");
             return bytes;
+        }
+    }
+
+    private ExtensionDetails? ReadSimulationInstallation(string id)
+    {
+#if NEXUS_FAST_BUILD
+        if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).TryGetValue(id, out var payload))
+            return Detail(payload.Evidence.Metadata, payload.ReadManifest(), payload.Manifest.ArtifactName);
+#endif
+        var saved = ExtensionInstalledRows.Read(database, id);
+        if (saved is not { Metadata.IsInstalled: true }) return null;
+        var admitted = new ExtensionManifestAdmission(contracts).ReadInstalled(saved);
+        return Detail(saved.Metadata, admitted is null ? null : saved.ManifestBytes, saved.Entry.ArtifactName);
+
+        static ExtensionDetails Detail(ExtensionInstalledMetadata metadata, byte[]? manifest, string name)
+        {
+            using var json = manifest is null ? null : StrictJson.Parse(manifest);
+            return new(metadata.ExtensionId, metadata.Revision, metadata.Package.PackageVersion, json?.RootElement.Clone(),
+                DebugSimulationExtensions.Documents(name, metadata.Package.PackageVersion), metadata.Package.ArchiveSha256);
         }
     }
 

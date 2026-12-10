@@ -38,6 +38,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
     internal ExtensionCatalogStore? Catalog { get; }
     internal ExtensionReleaseTrust? ReleaseTrust { get; }
     public bool HasReleaseTrust => Catalog is not null;
+    internal DebugSimulationExtensions? Simulation => _lease.DebugExtensions;
 
     public ExtensionRuntimeLifecycle(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
@@ -106,7 +107,8 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         foreach (var (id, payload) in _development)
             states.Add(ReadDevelopmentState(id, payload, active.TryGetValue(id, out var activation) ? activation : null));
 #endif
-        return DebugSimulationExtensions.Project(_lease.ActiveDebugProfile, states.AsReadOnly());
+        if (Simulation is { } simulation) states.AddRange(simulation.ReadStates());
+        return states.AsReadOnly();
     }
 
     private ExtensionRuntimeState? ReadState(string id)
@@ -224,10 +226,22 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         return await reservation.PrepareCandidateAsync(source).ConfigureAwait(false);
     }
 
-    public async Task<ExtensionRuntimeState> ReconcileAsync(ExtensionRuntimeSelection selection, CancellationToken cancellation)
+    public Task<ExtensionRuntimeState> ReconcileAsync(ExtensionRuntimeSelection selection, CancellationToken cancellation) =>
+        ReconcileAsync(selection, "host:extension-reconcile", cancellation);
+
+    internal async Task<ExtensionRuntimeState> ReconcileAsync(ExtensionRuntimeSelection selection, string subject,
+        CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(selection);
         ExtensionIdentifiers.Require(selection.ExtensionId);
+        if (Simulation is { } simulation)
+        {
+            var simulated = _lease.PublishExecution(() => simulation.Reconcile(selection, subject, new HostSettingsStore(_database).Read()),
+                cancellation);
+            if (simulated is not null) return simulated;
+            if (ReadState(selection.ExtensionId) is null)
+                throw new ExtensionApplyException("extension_not_installed");
+        }
         if (!DebugExtensionFixtures.MayActivate(selection.ExtensionId)) _lease.RequireReal();
         return await ReconcileCoreAsync(selection, cancellation).ConfigureAwait(false);
     }

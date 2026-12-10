@@ -39,9 +39,7 @@ public sealed class OfflineRemovalTests
             Assert.False(incompatible.IsUnofficial);
             Assert.Null(incompatible.ActivationId);
             Assert.Equal(ExtensionManifestAdmission.Incompatible, incompatible.UnavailableReason);
-            Assert.Equal(incompatible, Assert.Single(DebugSimulationExtensions.Project(DebugProfile.Light, states),
-                state => state.ExtensionId == incompatible.ExtensionId));
-            Assert.DoesNotContain(incompatible.ExtensionId, DebugSimulationExtensions.ReadAvailable(owner.Instance, owner.Database, DebugProfile.Light));
+            Assert.DoesNotContain(incompatible.ExtensionId, DebugSimulationExtensions.ReadAvailable(owner.Database));
             var details = new ExtensionDetailsReader(owner.Instance, owner.Database, owner.Lease, owner.Contracts, fixture.Roots);
             Assert.Null(details.Read(incompatible.ExtensionId)!.Manifest);
             Assert.Equal(1, details.Read(incompatible.ExtensionId)!.InstalledRevision);

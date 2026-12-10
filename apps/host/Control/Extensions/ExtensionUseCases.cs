@@ -31,7 +31,7 @@ internal sealed class ExtensionUseCases(IExtensionPackages packages, NexusPipeli
         request.Require(ControlCapability.ExtensionsRead);
         return details;
     }
-    internal Task<ExtensionCatalogView> RefreshAsync(AuthenticatedControlRequest request, ExtensionStoreChannel channel)
+    internal Task<ExtensionCatalogView?> RefreshAsync(AuthenticatedControlRequest request, ExtensionStoreChannel channel)
     { request.Require(ControlCapability.ExtensionsWrite); return packages.RefreshAsync(request.SubjectId, channel, hostStopping); }
     internal ExtensionApplyState? Operation(AuthenticatedControlRequest request, Guid operationId)
     { request.Require(ControlCapability.OperationsRead); return operations.Read(operationId, request.SubjectId); }
@@ -47,6 +47,6 @@ internal sealed class ExtensionUseCases(IExtensionPackages packages, NexusPipeli
     internal Task<ExtensionRuntimeState> ReconcileAsync(AuthenticatedControlRequest request, ExtensionRuntimeSelection selection)
     {
         request.Require(ControlCapability.ExtensionsWrite);
-        return runtime.ReconcileAsync(selection, hostStopping);
+        return runtime.ReconcileAsync(selection, request.SubjectId, hostStopping);
     }
 }
