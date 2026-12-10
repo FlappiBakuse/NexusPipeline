@@ -284,6 +284,7 @@ async function backToList(): Promise<void> {
         :error="detailError"
         :badges="badges(selected)"
         :action-error="session.errorExtensionId === selected.extensionId ? session.error : ''"
+        :has-history="selectedHistory.length > 0"
       >
         <template #actions>
           <template v-if="selected.local">

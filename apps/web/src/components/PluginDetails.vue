@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue';
-import { locale, t } from '../app/locale';
+import { locale, registerMessages, t } from '../app/locale';
 import type { CatalogEntry, ExtensionState, LocalExtensionCandidate } from '../control/extensions';
 import type { ExtensionMetadata } from '../control/extension-metadata';
 type PluginDetailsInput = { name: string; summary: string; kind: string; version: string; metadata?: ExtensionMetadata; candidate?: CatalogEntry; installed?: ExtensionState; local?: LocalExtensionCandidate };
@@ -8,6 +8,7 @@ import { releaseDocument, type ExtensionDetails } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
 import { type PluginBadge } from '../pages/plugin-catalog';
 const MarkdownDocument = defineAsyncComponent(() => import('./MarkdownDocument.vue'));
+registerMessages({ 插件操作历史: 'Plugin operation history' });
 const props = defineProps<{
   row: PluginDetailsInput;
   details?: ExtensionDetails;
@@ -15,6 +16,7 @@ const props = defineProps<{
   error: string;
   badges: readonly PluginBadge[];
   actionError: string;
+  hasHistory: boolean;
 }>();
 const readme = computed(() => releaseDocument(props.details, 'README', locale.value));
 const changelog = computed(() => releaseDocument(props.details, 'CHANGELOG', locale.value));
@@ -88,7 +90,8 @@ const facts = computed(() => props.row.local ? [
       <section class="plugin-document plugin-changelog">
         <h4>{{ t('更新记录') }}</h4>
         <MarkdownDocument v-if="changelog" :text="changelog" />
-        <slot v-else name="history">
+        <h4 v-if="changelog && hasHistory">{{ t('插件操作历史') }}</h4>
+        <slot v-if="!changelog || hasHistory" name="history">
           <p class="empty-document">{{ t('暂无更新记录') }}</p>
         </slot>
       </section>
