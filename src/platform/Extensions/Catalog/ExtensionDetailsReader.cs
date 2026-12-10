@@ -103,11 +103,12 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
 
     private ExtensionDetails? ReadSimulationInstallation(string id)
     {
+        var installations = new ExtensionInstallations(database, contracts, roots);
 #if NEXUS_FAST_BUILD
-        if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).TryGetValue(id, out var payload))
+        if (installations.ReadFastPayload(id) is { } payload)
             return Detail(payload.Evidence.Metadata, payload.ReadManifest(), payload.Manifest.ArtifactName);
 #endif
-        var saved = ExtensionInstalledRows.Read(database, id);
+        var saved = installations.ReadCurrent(id);
         if (saved is not { Metadata.IsInstalled: true }) return null;
         var admitted = new ExtensionManifestAdmission(contracts).ReadInstalled(saved);
         return Detail(saved.Metadata, admitted is null ? null : saved.ManifestBytes, saved.Entry.ArtifactName);

@@ -7,7 +7,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Core.Settings;
+using NexusPipeline.Extensibility.Networking;
+using NexusPipeline.Extensibility.Protocol;
+using NexusPipeline.Host.Control.Http;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
@@ -19,6 +24,27 @@ public sealed partial class DebugModeTests
 {
     private const string Extensions = "/control/v1/extensions";
     private const string RemoteToken = "debug-plugin-integration-bearer";
+
+    [Fact]
+    public async Task InstalledHttpPortPreservesTheOfflineBlockInEmptySimulation()
+    {
+        using var package = new BoundPackageFixture("data-specialized", manifest =>
+            manifest["permissions"]!["networkOrigins"] = new JsonArray("https://fixture.invalid"));
+        var owner = package.Catalog;
+        owner.Lease.BindDebugSession(new(true, DebugProfile.Empty, 600, DebugSeedMode.Fixed, 1800, null));
+        var activator = new ExtensionActivator(owner.Contracts, owner.Lease, owner.Resources, null);
+        ExtensionManifest? manifest = null;
+        await using var scope = await activator.ActivateSpecializedAsync(package.ManifestBytes, "fixture-plugin", (value, _, _) =>
+        {
+            manifest = value;
+            return ValueTask.CompletedTask;
+        }, default);
+        var consumption = new InstalledExtensionConsumption(owner.Lease, activator, owner.Resources, scope, static () => { });
+        var port = new InstalledHttpPort(consumption, scope, manifest!, DebugOfflineHttp.Create);
+        var request = new ExtensionHttpRequest(new("https://fixture.invalid/"), "GET", new Dictionary<string, string>(), default, null);
+        var error = await Assert.ThrowsAsync<IOException>(() => port.SendAsync(request, default).AsTask());
+        Assert.Equal(DebugSessionState.Blocked, error.Message);
+    }
 
     [Fact]
     public async Task ServesArchivedPluginDetailsWithoutOpeningTheInstalledDirectory()

@@ -149,7 +149,7 @@ internal sealed class DebugExecutionSimulator : IAsyncDisposable
         try
         {
             await run.ExecuteAttemptAsync(settings.StepDuration, outcome, planDigest).ConfigureAwait(false);
-            if (outcome == DebugRunDisposition.Retry && !run.Stopping.IsCancellationRequested)
+            if (outcome == DebugRunDisposition.Retry && run.CanRetry && !run.Stopping.IsCancellationRequested)
                 await RetryAsync(run, settings.StepDuration).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (run.Stopping.IsCancellationRequested) { }
@@ -160,26 +160,25 @@ internal sealed class DebugExecutionSimulator : IAsyncDisposable
             await run.ClosePreviewAsync().ConfigureAwait(false);
             var summary = run.Summarize(DateTimeOffset.UtcNow);
             var path = RunSummaryArchive.Publish(_instance, summary);
-            Settle(run, summary, path);
+            lock (_gate)
+            {
+                _operations.Complete(summary, path, run.NotificationRoutes());
+                _runs.Remove(run.Identity.RunId);
+            }
         }
         catch (Exception error)
         {
+            lock (_gate)
+            {
+                _operations.FailArchive(run.OperationIds);
+                _runs.Remove(run.Identity.RunId);
+            }
             _reportFailure(error);
-            Settle(run, null, null);
         }
         finally
         {
             lock (_gate) { _runs.Remove(run.Identity.RunId); run.Dispose(); }
             Publish();
-        }
-    }
-
-    private void Settle(DebugExecutionRun run, RunSummary? summary, string? path)
-    {
-        lock (_gate)
-        {
-            _operations.Complete(run.OperationIds, summary, path);
-            _runs.Remove(run.Identity.RunId);
         }
     }
 

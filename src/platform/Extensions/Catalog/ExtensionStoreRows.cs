@@ -325,11 +325,24 @@ internal sealed class ExtensionInstallations(NexusStateDatabase database, Contra
     internal RuntimeExtensionEvidence? ReadRuntime(string id)
     {
 #if NEXUS_FAST_BUILD
-        if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, Contracts).TryGetValue(id, out var development))
+        if (ReadFastPayload(id) is { } development)
             return development.Evidence;
 #endif
         return ReadCurrent(id) is { Metadata.IsInstalled: true } installed ? installed.Open(roots.ExtensionPayloadRoot) : null;
     }
+
+    internal ExtensionInstalledMetadata? ReadRuntimeMetadata(string id)
+    {
+#if NEXUS_FAST_BUILD
+        if (ReadFastPayload(id) is { } development) return development.Evidence.Metadata;
+#endif
+        return ReadCurrent(id) is { Metadata.IsInstalled: true } installed ? installed.Metadata : null;
+    }
+
+#if NEXUS_FAST_BUILD
+    internal FastExtensionPayload? ReadFastPayload(string id) =>
+        FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, Contracts).GetValueOrDefault(id);
+#endif
 }
 
 internal static class ExtensionInstalledRows

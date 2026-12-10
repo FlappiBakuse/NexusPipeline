@@ -160,7 +160,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
                 Automation.SpecializedScriptPolicy.Require(script, ExtensionDetailsReader.ReadListing(installed));
                 _installed = installed.Metadata;
             }
-            var (installedRevision, manifestDigest) = IsSimulation ? SimulationInstallation(lease, database, selection.ExtensionId) :
+            var (installedRevision, manifestDigest) = IsSimulation ? SimulationInstallation(lease, database, contracts, roots, selection.ExtensionId) :
                 (Installed.Revision, Installed.Package.ManifestSha256);
             if (installedRevision != selection.ExpectedInstalledRevision) throw Invalid();
             var configurations = new List<ConfigurationRevision>();
@@ -204,7 +204,8 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         if (script.Revision != Stamp.ScriptRevision) throw Invalid();
         if (IsSimulation)
         {
-            if (SimulationInstallation(_lease, _database, Selection.ExtensionId) != (Stamp.InstalledRevision, Stamp.ManifestSha256)) throw Invalid();
+            if (SimulationInstallation(_lease, _database, _contracts, _roots, Selection.ExtensionId) !=
+                (Stamp.InstalledRevision, Stamp.ManifestSha256)) throw Invalid();
         }
         else if (new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId)?.Metadata != _installed) throw Invalid();
         foreach (var selected in Selection.Resources)
@@ -216,10 +217,11 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         }
     }
 
-    internal static (long Revision, string ManifestSha256) SimulationInstallation(InstanceLease lease, NexusStateDatabase database, string extensionId)
+    internal static (long Revision, string ManifestSha256) SimulationInstallation(InstanceLease lease, NexusStateDatabase database,
+        ContractReader contracts, PayloadApplyRoots roots, string extensionId)
     {
         if (lease.DebugExtensions?.ReadAdapterInstallation(extensionId) is { } fixture) return fixture;
-        if (ExtensionInstalledRows.Read(database, extensionId)?.Metadata is { IsInstalled: true } stored)
+        if (new ExtensionInstallations(database, contracts, roots).ReadRuntimeMetadata(extensionId) is { } stored)
             return (stored.Revision, stored.Package.ManifestSha256);
         throw Invalid();
     }

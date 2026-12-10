@@ -126,7 +126,7 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
             if (config.Revision != expectedCatalogRevision || task?.Revision != expectedTaskRevision)
                 throw new NotificationTaskException("notification_revision_conflict");
             var delivery = Id(operation, taskId.ToString("D"));
-            if (_lease.IsSimulation) _queue.EnqueueSimulationTest(connection, transaction, delivery, operation, task, now);
+            if (_lease.IsSimulation) _queue.RecordSimulationDelivery(connection, transaction, delivery, operation, null, task, now);
             else _queue.Enqueue(connection, transaction, delivery, operation, null, config, task, "NexusPipeline saved notification test",
                 "NexusPipeline is testing this saved notification task. No execution result is changed.", null, now);
             DatabaseConnections.Execute(connection, transaction, "INSERT INTO notification_test_results VALUES($0,$1,$2);", operation, subject, delivery);
@@ -137,6 +137,20 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
 
     public NotificationTestResult? ReadTaskTestResult(Guid operationId, string subject) =>
         _queue.ReadTest(operationId, subject) is { } result ? result with { IsSimulated = _lease.IsSimulation } : null;
+
+    internal static void RecordSimulatedRun(NexusStateDatabase database, SqliteConnection connection, SqliteTransaction transaction,
+        AttemptReceipt receipt, IReadOnlyList<NotificationRoute> routes, DateTimeOffset now)
+    {
+        if (!routes.Any(route => !route.Selection.TaskIds.IsEmpty)) return;
+        var enabled = NotificationConfigDocument.Read(connection, transaction).Catalog().Tasks.Where(task => task.IsEnabled)
+            .ToDictionary(task => task.Id);
+        var queue = new NotificationDeliveryService(database);
+        var run = receipt.Facts.RunId;
+        foreach (var (route, ordinal) in routes.Select((route, ordinal) => (route, ordinal)))
+            foreach (var task in route.Selection.TaskIds.Select(id => enabled.GetValueOrDefault(id)).OfType<NotificationTaskDefinition>())
+                queue.RecordSimulationDelivery(connection, transaction, Id(run, $"simulation/{ordinal}/{task.Id:D}"),
+                    receipt.OperationId, run, task, now);
+    }
 
     NotificationSubmissionPort IWorkNotificationPorts.CreateScheduled(ExtensionManifest manifest, ExtensionScope scope,
         Func<NotificationSubmission, WorkNotificationOrigin> bind) => CreatePort(manifest, scope, bind, "scheduled");

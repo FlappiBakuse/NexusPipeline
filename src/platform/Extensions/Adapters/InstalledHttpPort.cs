@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using NexusPipeline.Extensibility.Networking;
 using NexusPipeline.Extensibility.Protocol;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -56,7 +57,10 @@ internal sealed class InstalledHttpPort(InstalledExtensionConsumption consumptio
             }
             finally { _transfers.Release(); }
         }
-        catch (HttpRequestException) { throw new IOException("extension_http_transport_failed"); }
+        catch (HttpRequestException error)
+        {
+            throw new IOException(error.Message == DebugSessionState.Blocked ? DebugSessionState.Blocked : "extension_http_transport_failed");
+        }
         finally { CryptographicOperations.ZeroMemory(content); }
     }
 

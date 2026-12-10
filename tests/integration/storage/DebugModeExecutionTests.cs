@@ -166,8 +166,14 @@ public sealed partial class DebugModeTests
                 item.GetProperty("attemptId").GetGuid() == attempt && item.GetProperty("phase").GetString() == "retryWaiting"));
             await CancelExecution(client, operation, run, attempt, "execution.retry.cancel");
             await WaitForState(client, $"{Operations}/{operation}", item => item.GetProperty("status").GetString() == "completed");
+            await AssertArchivedTimeout(client, instance, run, attempt);
 
             using (await PostPlugin(client, "/control/v1/debug/running", new { executionSpeed = "instant", executionOutcome = "retry" })) { }
+            var initialization = await StartExecution(client, Selection(fixture,
+                new { kind = "projectInitialization", bindingId = fixture.Binding }));
+            await WaitForState(client, $"{Operations}/{initialization.Operation}", item => item.GetProperty("status").GetString() == "completed");
+            await AssertArchivedTimeout(client, instance, initialization.Run, initialization.Attempt);
+
             var retry = await StartExecution(client, selection);
             await WaitForState(client, $"{Operations}/{retry.Operation}", item => item.GetProperty("status").GetString() == "completed");
             using (var history = await Json(client, $"/control/v1/records/{retry.Run}/attempts"))
@@ -192,6 +198,50 @@ public sealed partial class DebugModeTests
                 await AssertMissing(client, preview + "/frame");
                 await AssertMissing(client, $"{Operations}/{active.Operation}");
             }
+        });
+    }
+
+    private static async Task AssertArchivedTimeout(HttpClient client, RuntimeInstance instance, Guid run, Guid attempt)
+    {
+        using var history = await Json(client, $"/control/v1/records/{run}/attempts");
+        Assert.Single(history.RootElement.GetProperty("items").EnumerateArray());
+        using var report = await Json(client, $"/control/v1/records/{run}/attempts/{attempt}/report");
+        Assert.False(report.RootElement.GetProperty("cancellationRequested").GetBoolean());
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+        using var receipt = DatabaseConnections.Command(connection, null,
+            "SELECT reason_code FROM attempt_receipts WHERE attempt_id=$0;", attempt.ToString("D"));
+        Assert.Equal("execution_step_stall_timeout", receipt.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task ReportsArchiveFailureOnTheOperationAndAllowsProfileSwitch()
+    {
+        var instance = NewInstance();
+        _ = Enable(instance);
+        await RuntimeStorageTests.WithHost(instance.RuntimeRoot, async address =>
+        {
+            using var client = ExecutionClient(address);
+            var pid = await ExecutionHostPid(client);
+            await Switch(client, instance, pid, "light");
+            using (await PostPlugin(client, "/control/v1/debug/running", new { executionSpeed = "realistic", executionOutcome = "succeed" })) { }
+            var fixture = await ExecutionFixture(client);
+            var selection = Selection(fixture, new { kind = "binding", bindingId = fixture.Binding });
+            var (operation, run, attempt) = await StartExecution(client, selection);
+            var suffix = run.ToString("N")[..8];
+            var directory = Assert.Single(Directory.EnumerateDirectories(new RuntimeLayout(instance).RunLogs, "*" + suffix,
+                SearchOption.AllDirectories));
+            File.WriteAllText(Path.Combine(directory, "run.json"), "{}");
+            await CancelExecution(client, operation, run, attempt, "execution.cancel");
+            await WaitForState(client, $"{Operations}/{operation}", item => item.GetProperty("status").GetString() != "accepted");
+            using (var failed = await Json(client, $"{Operations}/{operation}"))
+            {
+                Assert.Equal("failed", failed.RootElement.GetProperty("status").GetString());
+                Assert.Equal("debug_execution_archive_failed", failed.RootElement.GetProperty("reasonCode").GetString());
+                Assert.Equal(run, failed.RootElement.GetProperty("runId").GetGuid());
+            }
+            using (var replay = await PostExecution(client, $"{Execution}/start/{operation}", selection))
+                Assert.Equal("failed", replay.RootElement.GetProperty("acceptance").GetProperty("status").GetString());
+            await Switch(client, instance, pid, "off", allowBusy: false);
         });
     }
 

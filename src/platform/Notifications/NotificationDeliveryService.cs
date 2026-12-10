@@ -39,14 +39,15 @@ internal sealed class NotificationDeliveryService(NexusStateDatabase database)
             """, id, source, run, task.Id, JsonSerializer.Serialize(payload, RuntimeDocumentFile.Json), now.UtcTicks, Timestamp(now));
     }
 
-    internal void EnqueueSimulationTest(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid source,
-        NotificationTaskDefinition task, DateTimeOffset now)
+    internal void RecordSimulationDelivery(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid source,
+        Guid? run, NotificationTaskDefinition task, DateTimeOffset now)
     {
         var failed = task.Kind == NotificationTaskKind.Webhook && task.Configuration.WebhookTemplate == SimulationFailureWebhook;
         DatabaseConnections.Execute(connection, transaction, """
-            INSERT INTO notification_deliveries(operation_id,source_operation_id,task_id,status,payload_json,updated_at,attempts,last_error)
-            VALUES($0,$1,$2,$3,'{}',$4,1,$5);
-            """, id, source, task.Id, failed ? "Failed" : "Succeeded", Timestamp(now), failed ? "notification_debug_delivery_rejected" : null);
+            INSERT INTO notification_deliveries(operation_id,source_operation_id,run_id,task_id,status,payload_json,updated_at,attempts,last_error)
+            VALUES($0,$1,$2,$3,$4,'{}',$5,1,$6)
+            ON CONFLICT(operation_id) DO NOTHING;
+            """, id, source, run, task.Id, failed ? "Failed" : "Succeeded", Timestamp(now), failed ? "notification_debug_delivery_rejected" : null);
     }
 
     internal void RecoverInterrupted(DateTimeOffset now)

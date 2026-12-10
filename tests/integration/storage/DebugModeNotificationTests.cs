@@ -1,4 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using NexusPipeline.Core.Notifications;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Settings;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -56,6 +63,68 @@ public sealed partial class DebugModeTests
             await Switch(client, instance, pid, "off");
             foreach (var operation in operations) await AssertMissing(client, $"/control/v1/notifications/test/{operation}");
         });
+    }
+
+    [Fact]
+    public async Task SimulatedRunArchivesOneOfflineDeliveryAndIncrementsTheTrend()
+    {
+        var instance = NewInstance();
+        var coordinator = Enable(instance);
+        Guid archivedRun = default, selectedBinding = default;
+        await RuntimeStorageTests.WithHost(instance.RuntimeRoot, async address =>
+        {
+            using var client = ExecutionClient(address);
+            await Switch(client, instance, await ExecutionHostPid(client), "light");
+            using var catalog = await Json(client, "/control/v1/notifications");
+            var taskId = catalog.RootElement.GetProperty("tasks")[0].GetProperty("id").GetGuid();
+            var before = await DeliveryCount(client, taskId, "succeeded");
+            var fixture = await ExecutionFixture(client);
+            selectedBinding = fixture.Binding;
+            using var automation = await Json(client, "/control/v1/automation");
+            var saved = Assert.Single(automation.RootElement.GetProperty("bundle").GetProperty("bindings").EnumerateArray(),
+                binding => binding.GetProperty("id").GetGuid() == fixture.Binding);
+            var binding = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            binding["notifyEnabled"] = true;
+            binding["notificationTaskIds"] = new JsonArray(JsonValue.Create(taskId));
+            using (await PostPlugin(client, "/control/v1/automation/change", new
+            {
+                format = "nexus.control.automation-change", version = 1, operationId = Guid.NewGuid(),
+                expectedCatalogRevision = fixture.Catalog,
+                roots = Array.Empty<object>(), scripts = Array.Empty<object>(), users = Array.Empty<object>(),
+                queues = Array.Empty<object>(), schedules = Array.Empty<object>(), removed = Array.Empty<object>(),
+                bindings = new[] { new { expectedRevision = 1, value = binding } }
+            })) { }
+
+            using (await PostPlugin(client, "/control/v1/debug/running", new { executionSpeed = "instant", executionOutcome = "succeed" })) { }
+            var selection = Selection(await ExecutionFixture(client), new { kind = "binding", bindingId = fixture.Binding });
+            var (operation, run, _) = await StartExecution(client, selection);
+            archivedRun = run;
+            await WaitForState(client, $"{Operations}/{operation}", item => item.GetProperty("status").GetString() == "completed");
+            using (var replay = await PostExecution(client, $"{Execution}/start/{operation}", selection))
+                Assert.False(replay.RootElement.GetProperty("acceptance").GetProperty("isNew").GetBoolean());
+            using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+            using var deliveries = DatabaseConnections.Command(connection, null,
+                "SELECT count(*) FROM notification_deliveries WHERE run_id=$0;", run.ToString("D"));
+            Assert.Equal(1L, deliveries.ExecuteScalar());
+            using var offline = DatabaseConnections.Command(connection, null, """
+                SELECT count(*) FROM notification_deliveries WHERE run_id=$0 AND source_operation_id=$1 AND task_id=$2
+                    AND status='Succeeded' AND attempts=1 AND protocol_status IS NULL AND next_attempt_at IS NULL;
+                """, run.ToString("D"), operation.ToString("D"), taskId.ToString("D"));
+            Assert.Equal(1L, offline.ExecuteScalar());
+            Assert.Equal(before + 1, await DeliveryCount(client, taskId, "succeeded"));
+        });
+
+        using var lease = InstanceLease.Acquire(instance, new());
+        lease.BindDebugSession(coordinator.PrepareBeforeStartup(lease, installing: false));
+        var database = RuntimeStorage.Initialize(instance, lease);
+        var summary = RunSummaryArchive.ReadIndexed(instance, archivedRun)!;
+        var savedBinding = new AutomationDefinitionStore(database).Read().Bindings.Single(binding => binding.Id == selectedBinding);
+        new DebugExecutionOperations(instance, database).Complete(summary, RunSummaryArchive.Publish(instance, summary),
+            NotificationRoutingPolicy.Select(null, [savedBinding]));
+        using var reader = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+        using var count = DatabaseConnections.Command(reader, null,
+            "SELECT count(*) FROM notification_deliveries WHERE run_id=$0;", archivedRun.ToString("D"));
+        Assert.Equal(1L, count.ExecuteScalar());
     }
 
     private static async Task<long> DeliveryCount(HttpClient client, Guid id, string field)

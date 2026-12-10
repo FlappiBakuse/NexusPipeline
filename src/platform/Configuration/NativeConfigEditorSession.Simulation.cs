@@ -76,7 +76,9 @@ public sealed partial class NativeConfigEditorSession
         var current = draft is null ? catalog.Bindings.SingleOrDefault(item => item.Id == binding.Id) : DraftBindingOwner.Resolve(catalog, binding.Id, draft);
         if (current?.Revision != binding.Revision || catalog.Scripts.SingleOrDefault(item => item.Id == script.Id)?.Revision != script.Revision)
             throw new ConfigurationException("configuration_binding_revision_conflict");
-        if (script.ExtensionId is { } extension) _ = ResolvedAdapterSelection.SimulationInstallation(_instanceLease, _database, extension);
+        if (script.ExtensionId is { } extension)
+            _ = ResolvedAdapterSelection.SimulationInstallation(_instanceLease, _database, _contracts,
+                new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(_instance.RuntimeRoot, "extensions")), extension);
     }
 
     private async Task<BindingEditorSave> SaveSimulationAsync(Guid operationId, string subject, Guid sessionId, long revision,

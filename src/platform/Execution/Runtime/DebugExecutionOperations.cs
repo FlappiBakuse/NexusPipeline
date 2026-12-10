@@ -3,8 +3,10 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
@@ -30,6 +32,7 @@ internal sealed class DebugExecutionOperations(RuntimeInstance instance, NexusSt
         var acceptance = OperationRows.ReadExisting(connection, transaction, identity);
         if (acceptance is null) return null;
         var snapshot = Read(connection, transaction, identity.OperationId) ?? throw new OperationConflictException();
+        if (snapshot.ReasonCode is not null) acceptance = acceptance with { Status = "failed" };
         return (Describe(acceptance, snapshot.RunId, snapshot.AttemptId, identity.Kind), snapshot.JournalId);
     }
 
@@ -80,29 +83,38 @@ internal sealed class DebugExecutionOperations(RuntimeInstance instance, NexusSt
             return Describe(accepted with { Status = "completed" }, attempt.RunId, attempt.AttemptId, identity.Kind);
         }, durable: false);
 
-    internal void Complete(IReadOnlyList<Guid> operations, RunSummary? summary, string? path)
+    internal void Complete(RunSummary summary, string path, IReadOnlyList<NotificationRoute> routes)
     {
         database.Write((connection, transaction) =>
         {
-            if (summary is not null)
+            var final = summary.Attempts[^1].Receipt!;
+            if (AttemptReceiptStore.ReadInside(connection, transaction, final.Facts.AttemptId) == final) return true;
+            var display = summary.Display!;
+            for (var index = 0; index < summary.Attempts.Count; index++)
             {
-                var display = summary.Display!;
-                for (var index = 0; index < summary.Attempts.Count; index++)
-                {
-                    var receipt = summary.Attempts[index].Receipt!;
-                    var timing = display.Attempts[index];
-                    AttemptReceiptStore.InsertInside(connection, transaction, receipt);
-                    new AttemptTiming(timing.StartedAt!.Value, timing.EndedAt!.Value, timing.DurationMilliseconds!.Value,
-                        display.Mode == "auto").Write(connection, transaction, receipt.OperationId);
-                    AttemptReceiptStore.CompleteOperation(connection, transaction, receipt, pendingHistory: false);
-                }
-                RunSummaryArchive.Index(connection, transaction, summary, path!);
+                var receipt = summary.Attempts[index].Receipt!;
+                var timing = display.Attempts[index];
+                AttemptReceiptStore.InsertInside(connection, transaction, receipt);
+                new AttemptTiming(timing.StartedAt!.Value, timing.EndedAt!.Value, timing.DurationMilliseconds!.Value,
+                    display.Mode == "auto").Write(connection, transaction, receipt.OperationId);
+                AttemptReceiptStore.CompleteOperation(connection, transaction, receipt, pendingHistory: false);
             }
-            else
-            {
-                foreach (var operation in operations)
-                    DatabaseConnections.Execute(connection, transaction, "UPDATE operations SET status='completed' WHERE operation_id=$0;", Id(operation));
-            }
+            RunSummaryArchive.Index(connection, transaction, summary, path);
+            NotificationRuntime.RecordSimulatedRun(database, connection, transaction, final, routes, summary.Record.EndedAt);
+            return true;
+        }, durable: false);
+    }
+
+    internal void FailArchive(IReadOnlyList<Guid> operations)
+    {
+        database.Write((connection, transaction) =>
+        {
+            foreach (var operation in operations)
+                DatabaseConnections.Execute(connection, transaction, """
+                    UPDATE operation_journals SET phase='reverted' WHERE journal_id=(
+                        SELECT initial_journal_id FROM operations WHERE operation_id=$0 AND status='accepted');
+                    UPDATE operations SET status='completed' WHERE operation_id=$0 AND status='accepted';
+                    """, Id(operation));
             return true;
         }, durable: false);
     }
@@ -120,15 +132,17 @@ internal sealed class DebugExecutionOperations(RuntimeInstance instance, NexusSt
         }, durable: false);
     }
 
-    internal static (Guid RunId, Guid AttemptId, Guid JournalId)? Read(SqliteConnection connection, SqliteTransaction transaction, Guid id)
+    internal static (Guid RunId, Guid AttemptId, Guid JournalId, string? ReasonCode)? Read(
+        SqliteConnection connection, SqliteTransaction transaction, Guid id)
     {
         using var command = DatabaseConnections.Command(connection, transaction, $"""
-            SELECT json_extract(CAST(p.bytes AS TEXT),'$.runId'),json_extract(CAST(p.bytes AS TEXT),'$.attemptId'),j.journal_id
+            SELECT json_extract(CAST(p.bytes AS TEXT),'$.runId'),json_extract(CAST(p.bytes AS TEXT),'$.attemptId'),j.journal_id,
+                CASE WHEN j.phase='reverted' AND o.operation_id=j.operation_id THEN 'debug_execution_archive_failed' END
             {Source} AND o.operation_id=$0;
             """, Id(id));
         using var row = command.ExecuteReader();
         return row.Read() ? (Guid.ParseExact(row.GetString(0), "D"), Guid.ParseExact(row.GetString(1), "D"),
-            Guid.ParseExact(row.GetString(2), "D")) : null;
+            Guid.ParseExact(row.GetString(2), "D"), row.IsDBNull(3) ? null : row.GetString(3)) : null;
     }
 
     internal static OperationIdentity Cancellation(Guid id, string subject, Guid start, Guid run, Guid attempt, bool waiting)

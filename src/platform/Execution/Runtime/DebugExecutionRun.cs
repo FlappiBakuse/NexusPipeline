@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
@@ -45,7 +46,9 @@ internal sealed partial class DebugExecutionRun : IDisposable
             .Select(item => item.Source.Binding.Id).ToHashSet();
         var first = _items.First(item => item.Disposition == ExecutionExplanationDisposition.Runnable).Source;
         ScriptOrder = first.Script.Order;
-        var maximum = Selection.Request.Target is ProjectInitializationTarget ? 1 : Math.Max(2, first.Script.Limits.MaximumAttempts);
+        var maximum = Selection.Request.Target is ProjectInitializationTarget ? 1 : _items
+            .Where(item => item.Disposition == ExecutionExplanationDisposition.Runnable)
+            .Min(item => item.Source.Script.Limits.MaximumAttempts);
         Automatic = automatic;
         _display = ExecutionRunDisplay.From(Selection, maximum, automatic);
         _location = RunFileLocation.Create(instance, identity.RunId, _started, _display.TargetName);
@@ -60,6 +63,7 @@ internal sealed partial class DebugExecutionRun : IDisposable
     internal Task Work { get; set; } = Task.CompletedTask;
     internal CancellationToken Stopping => _stopping.Token;
     internal bool Waiting => _waiting;
+    internal bool CanRetry => Identity.Ordinal < _display.MaximumAttempts;
     internal bool CanCancel => !_sealed && !_stopping.IsCancellationRequested;
     internal IReadOnlyList<Guid> OperationIds => [.. _earlier.Select(item => item.Attempt.Report.OperationId), Identity.OperationId];
     private string PlanDigest => _digest ?? throw new IOException("debug_execution_plan_unbound");
@@ -75,6 +79,9 @@ internal sealed partial class DebugExecutionRun : IDisposable
     internal void Cancel() { _stopping.Cancel(); _changed(); }
     internal void Fail() => _failed = true;
     internal void Seal() { _sealed = true; _waiting = false; }
+
+    internal IReadOnlyList<NotificationRoute> NotificationRoutes() =>
+        NotificationRoutingPolicy.Select(Selection.Queue, _items.Select(item => item.Source.Binding).DistinctBy(binding => binding.Id).ToArray());
 
     internal void WaitForRetry()
     {

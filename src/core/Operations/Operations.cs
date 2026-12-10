@@ -30,6 +30,8 @@ public sealed record OperationSnapshot(Guid OperationId, string Kind, string Sta
     public Guid? RunId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Guid? AttemptId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
 }
 
 public interface IOperationQueries

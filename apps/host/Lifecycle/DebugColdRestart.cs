@@ -33,7 +33,8 @@ internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, Debu
             var operation = Guid.NewGuid();
             drain = lease.PublishExecution(() => lifecycle.BeginCompletionDrain(operation, onlyWhenIdle: true, drainReferences: true))
                 ?? throw new ControlRequestException(409, "debug_switch_busy");
-            if (!drain.TryReserve() || !drain.TryEnterEffect()) throw new ControlRequestException(409, "debug_switch_busy");
+            await ReserveAsync(drain);
+            if (!drain.TryEnterEffect()) throw new ControlRequestException(409, "debug_switch_busy");
             var reserved = resources.TryCompletePayload(drain).Lease ?? throw new ControlRequestException(409, "debug_switch_busy");
             claim = reserved;
             if (execution is not null) await execution.DrainAsync();
@@ -56,6 +57,24 @@ internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, Debu
             running.Resume();
             Volatile.Write(ref _switching, 0);
             throw;
+        }
+    }
+
+    private async Task ReserveAsync(HostCompletionDrain drain)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            var released = lifecycle.ObserveWorkRelease();
+            while (!drain.TryReserve())
+            {
+                await released.WaitAsync(deadline.Token);
+                released = lifecycle.ObserveWorkRelease();
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            throw new ControlRequestException(409, "debug_switch_busy");
         }
     }
 

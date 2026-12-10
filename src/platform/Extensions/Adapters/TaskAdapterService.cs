@@ -85,7 +85,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
             batch.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId).Tree);
         script = BindingScriptSource.Resolve(script, next);
         var extension = script.ExtensionId ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
-        var installedRevision = _lease.IsSimulation ? ResolvedAdapterSelection.SimulationInstallation(_lease, _database, extension).Revision :
+        var installedRevision = _lease.IsSimulation ? ResolvedAdapterSelection.SimulationInstallation(_lease, _database, _contracts, _roots, extension).Revision :
             (new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(extension)?.Metadata.Revision
                 ?? throw new ConfigurationException("configuration_edit_adapter_unavailable"));
         var selection = new AdapterSelection(operationId, bindingId, binding.Revision, extension, installedRevision,

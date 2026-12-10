@@ -7,6 +7,9 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -253,7 +256,7 @@ public sealed partial class DebugModeTests
                 Assert.Equal(new[] { "baah", "bettergi", "custom-wallpaper", "emulator-support", "game-activities",
                     "game-checkin", "maa-framework", "maaend", "maas", "march7th", "oknte", "okww", "zzzonedragon" },
                     items.Select(item => item.GetProperty("extensionId").GetString()).Order(StringComparer.Ordinal));
-                Assert.Equal(new[] { "custom-wallpaper", "game-activities", "game-checkin" }, items
+                Assert.Equal(new[] { "custom-wallpaper", "game-activities", "game-checkin", "maa-framework" }, items
                     .Where(item => item.TryGetProperty("activationId", out var activation) && activation.ValueKind == JsonValueKind.String)
                     .Select(item => item.GetProperty("extensionId").GetString()).Order());
             }
@@ -278,6 +281,35 @@ public sealed partial class DebugModeTests
                 Assert.Equal("off", state.RootElement.GetProperty("activeProfile").GetString());
             Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, "debug-backup", "state.json")));
         });
+    }
+
+    [Fact]
+    public async Task AcceptsDebugSwitchAfterAnInFlightPluginReferenceReleases()
+    {
+        var instance = NewInstance();
+        var coordinator = Enable(instance);
+        using var lease = InstanceLease.Acquire(instance, new());
+        var session = coordinator.PrepareBeforeStartup(lease, installing: false);
+        var database = RuntimeStorage.Initialize(instance, lease);
+        var recovery = new RecoveryIndex();
+        recovery.PublishVerified(0, 1, []);
+        var lifecycle = new HostLifecycle(recovery, TimeProvider.System);
+        var resources = new ResourceLeaseManager(lifecycle);
+        using var reference = resources.TryAcquire(Guid.NewGuid(), [new("extension:sample", ResourceClaimMode.Reference)]).Lease;
+        Assert.NotNull(reference);
+        using var host = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder().Build();
+        using var config = new RuntimeConfigStore(instance, false, null);
+        var restart = new DebugColdRestart(coordinator, session, lease, config, database, lifecycle, resources,
+            host.Services.GetRequiredService<IHostApplicationLifetime>(), new(null, null, null), 12345,
+            new(() => new AutomationDefinitionStore(database).Read(), null), null);
+
+        var pending = restart.AcceptAsync(new DefaultHttpContext().Response, DebugProfile.Light, 600, DebugSeedMode.Fixed, false);
+        Assert.Equal(HostLifecyclePhase.Draining, lifecycle.Phase);
+        Assert.False(pending.IsCompleted);
+        reference.Dispose();
+        var accepted = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(DebugProfile.Light, accepted.TargetProfile);
+        Assert.Equal(HostLifecyclePhase.ClosePermitted, lifecycle.Phase);
     }
 
     private static async Task Switch(HttpClient client, RuntimeInstance instance, int processId, string profile,

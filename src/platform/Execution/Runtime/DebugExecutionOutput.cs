@@ -19,7 +19,7 @@ internal sealed partial class DebugExecutionRun
 
     internal RunSummary Summarize(DateTimeOffset now)
     {
-        var final = RecordAttempt(now, isFinal: true);
+        var final = _retrySource ?? RecordAttempt(now, isFinal: true);
         var attempts = _earlier.Append(final).ToArray();
         var automationId = Selection.Queue?.Id ?? _items[0].Source.Script.Id;
         var users = _items.Select(item => item.Source.User).DistinctBy(user => user.Id).ToArray();

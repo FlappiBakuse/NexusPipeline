@@ -2,6 +2,20 @@ using System.Net;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+#if NEXUS_FAST_BUILD
+using NexusPipeline.Core.Automation;
+using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Extensions;
+using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Settings;
+using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Recovery;
+#endif
 
 namespace NexusPipeline.StorageTests;
 
@@ -9,6 +23,72 @@ public sealed partial class DebugModeTests
 {
     private const string AdapterEditor = "/control/v1/configuration/editor";
     private const string AdapterRoute = "/control/v1/adapters/";
+
+#if NEXUS_FAST_BUILD
+    [Fact]
+    public async Task DiscoversAndRepairsFromTheFastPayloadWithoutAnInstallationRow()
+    {
+        const string extension = "bettergi";
+        const string subject = "fast-debug-adapter";
+        var instance = NewInstance();
+        var coordinator = Enable(instance);
+        _ = coordinator.Request(Start(instance, coordinator), DebugProfile.Light, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        using var lease = InstanceLease.Acquire(instance, new());
+        lease.BindDebugSession(coordinator.PrepareBeforeStartup(lease, installing: false));
+        var database = RuntimeStorage.Initialize(instance, lease);
+        var contracts = new ContractReader();
+        var roots = new PayloadApplyRoots(AppContext.BaseDirectory, Path.Combine(instance.RuntimeRoot, "extensions"));
+        var recovery = RuntimeOperationRecovery.Recover(instance, contracts, database, lease, roots);
+        var resources = new ResourceLeaseManager(new(recovery, TimeProvider.System));
+        await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, contracts, roots, resources, recovery, new(), null);
+        var secrets = new SecretAccessPolicy(instance, database, lease, resources);
+        runtime.ConfigurePorts(new(null, null, secrets, null, null, null, null));
+        var adapters = runtime.CreateAdapterService(secrets);
+        Assert.DoesNotContain(extension, ExtensionInstalledRows.ReadIds(database, installedOnly: false));
+        var details = new ExtensionDetailsReader(instance, database, lease, contracts, roots).Read(extension);
+        Assert.NotNull(details);
+
+        var definitions = new AutomationDefinitionStore(database);
+        var catalog = definitions.Read();
+        var sample = catalog.Scripts.Single(item => item.Order == 0);
+        var sampleBinding = catalog.Bindings.Single(item => item.ScriptId == sample.Id);
+        var added = sample with { Id = Guid.NewGuid(), Revision = 0, Order = catalog.Scripts.Length, Name = "Fast repair", ExtensionId = extension };
+        var addedBinding = new AutomationBinding(Guid.NewGuid(), 0, sampleBinding.UserId, added.Id, true, 0);
+        var change = new AutomationChanges(catalog.Revision, [], [added], [], [addedBinding], [], [], []);
+        var now = DateTimeOffset.UtcNow;
+        definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), subject, change), change, now);
+        catalog = definitions.Read();
+        var script = catalog.Scripts.Single(item => item.Id == added.Id);
+        var binding = catalog.Bindings.Single(item => item.Id == addedBinding.Id);
+        var resource = Assert.Single(script.AdapterResources);
+        var address = new ConfigurationAddress(binding.Id, resource.ResourceId);
+        var revisions = new ProfileSnapshotService.Revisions(instance, database, contracts);
+        var original = revisions.Read(new(sampleBinding.Id, resource.ResourceId))!;
+        var save = new ConfigurationRevisionChange(address, 0, binding.Revision,
+            AdapterConfigurationPolicy.Contract(script, resource), original.Tree, ConfigurationUpdateKind.Manual);
+        var saved = revisions.Commit(ProfileSnapshotService.Revisions.Identity(Guid.NewGuid(), subject, save), save, now);
+        var request = new AdapterSelection(Guid.NewGuid(), binding.Id, binding.Revision, extension, details.InstalledRevision,
+            [new(resource.ResourceId, saved.Saved.Revision, resource.RelativePath)], []);
+        var discovery = await adapters.DiscoverAsync(subject, request, default, null);
+        Assert.NotEmpty(discovery.Tasks);
+        Assert.Equal(details.InstalledRevision, discovery.Source.InstalledRevision);
+        Assert.Equal(new ExtensionInstallations(database, contracts, roots).ReadRuntime(extension)!.Metadata.Package.ManifestSha256,
+            discovery.Source.ManifestSha256);
+
+        var stamp = Assert.Single(discovery.Source.Resources);
+        var repair = request with { ConfigurationIntents = [
+            new(new(request.OperationId, resource.ResourceId, saved.Saved.Revision, stamp.Sha256),
+                [new(DebugAdapterConfiguration.Selector, JsonSerializer.SerializeToElement(false), JsonSerializer.SerializeToElement(true), true)])
+        ] };
+        var proposal = await adapters.ProposeConfigurationAsync(subject, repair, default, null);
+        Assert.Single(proposal.Patches);
+        var preview = await adapters.PreviewRepairAsync(subject, repair, 0, proposal.ProposalDigest, default, null);
+        Assert.True(preview.HasChanges);
+        var applied = await adapters.ApplyRepairAsync(subject, repair, 0, proposal.ProposalDigest, now, default, null);
+        Assert.Equal(saved.Saved.Revision + 1, applied.Saved.Revision);
+        Assert.True(DebugAdapterConfiguration.ReadFlag(revisions, revisions.Read(address)!, resource.RelativePath));
+    }
+#endif
 
     [Fact]
     public async Task SimulatedDraftDiscoveryAndRepairPublishTasksOnlyOnApply()

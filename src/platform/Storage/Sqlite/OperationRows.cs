@@ -89,7 +89,11 @@ public sealed class OperationQueryService : IOperationQueries
         var result = OperationRows.ReadOwned(connection, transaction, operationId, subject);
         if (_lease.IsSimulation && result?.Kind is "execution.start" or "execution.cancel" or ExecutionRetryCancellation.Kind &&
             DebugExecutionOperations.Read(connection, transaction, operationId) is { } execution)
-            result = result with { RunId = execution.RunId, AttemptId = execution.AttemptId };
+            result = result with
+            {
+                RunId = execution.RunId, AttemptId = execution.AttemptId, ReasonCode = execution.ReasonCode,
+                Status = execution.ReasonCode is null ? result.Status : "failed"
+            };
         transaction.Commit(); return result;
     }
 }
