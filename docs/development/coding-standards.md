@@ -109,10 +109,40 @@
 
 运行 `python -B tooling/nexus.py check --scope lint` 检查文本、Python 语法与下列性能规则。其余编码规范由代码审查把关。
 
-| 原则或性能反模式 | Lint Rule ID | 人工审查项 |
+| Lint Rule ID | 检测目标 | 替代方案 |
 |---|---|---|
-| 同步刷盘与 SQLite 持久级别 | `PERF_NO_WRITETHROUGH_OR_FSYNC`、`PERF_NO_SQLITE_UNSAFE_PRAGMA` | 审查临界事务的刷盘范围和故障恢复。 |
-| 热路径重复哈希与非秘密缓冲区清零 | 人工审查 | 核对可信来源、缓存失效条件和秘密所有权。 |
+| `DEF_NO_BANNED_ARCHETYPES` | 文件名命中已禁用的防御性结构或生成物。 | 删除冗余结构，复用 ConfigurationDocument 或 DatabaseConnections。 |
+| `DEF_NO_VERIFY_TREE_RESCAN` | 写入路径调用 VerifyTree 重新扫描资源树。 | 复用事务开始时捕获的配置快照及文件元数据。 |
+| `DEF_FILE_LINE_BUDGET` | 手写文件超过 800 个物理行。 | 沿现有业务职责拆分源码，保持入口和资源生命周期清晰。 |
+| `DEF_NO_RUNTIME_JSON_SCHEMA` | 命中运行期 JSON Schema 校验或依赖声明错误。 | 使用 BoundedJson、StrictJson 或 DTO 的显式字段校验。 |
+| `DEF_NO_ROUNDTRIP_DEEP_EQUALS` | 将 JsonSerializer.Serialize 用于往返判等。 | 直接比较类型化字段，或对已有 JsonNode 使用 JsonNode.DeepEquals。 |
+| `DEF_SQLITE_TABLE_LOCK` | CREATE TABLE 超出已登记的 SQLite 表归属或额度。 | 复用 NexusStateSchema.sql 中现有表及 DatabaseConnections 事务。 |
+| `DEF_NO_SQLITE_HOT_CHECK` | 在数据库检查入口以外运行全库 PRAGMA 检查。 | 通过 DatabaseInspection 执行维护检查，业务路径查询所需记录。 |
+| `DEF_NO_OS_HANDLE_SPREAD` | 原生句柄 API 或物理身份逸出底层资源所有者。 | 通过现有文件、流或 Storage/Files 的所有者接口访问资源。 |
+| `LLM_NO_SILENT_CATCH` | 空 catch 吞掉未限定的异常。 | 捕获具体可恢复异常，或将错误交给现有失败处理（如控制面 ControlErrors）。 |
+| `PERF_SHA256_HOT_PATH_GUARD` | 变更检测热路径调用 SHA256。 | 使用 ConfigFingerprint 或 XxHash64 进行非安全用途的变更检测。 |
+| `PERF_NO_BUSY_POLLING` | Thread.Sleep 阻塞线程等待。 | 等待现有完成信号，或使用可取消的 Task.Delay。 |
+| `PERF_NO_WRITETHROUGH_OR_FSYNC` | WriteThrough、Flush(true) 或 FlushFileBuffers 强制落盘。 | 使用普通缓冲写入，或复用 DatabaseConnections 的现有持久化事务。 |
+| `PERF_NO_FRONTEND_POLLING` | setInterval 引入固定间隔前端轮询。 | 订阅 ControlEventFeed 提供的事件流，按修订刷新对应视图。 |
+| `PERF_NO_NAMED_MUTEX` | 创建 Mutex 超出安装器的进程互斥边界。 | 复用进程内同步原语，安装器复用 InstallerRuntimeGate。 |
+| `PERF_NO_SQLITE_UNSAFE_PRAGMA` | PRAGMA 关闭同步保障或使用易失日志模式。 | 复用 DatabaseConnections 配置的连接和事务。 |
+| `DEF_LINT_ALLOW_LOCK` | lint-allow 规则、路径、事由、绑定或额度超出授权。 | 按触发规则的替代方案改写，并移除对应无效标记。 |
+| `TEXT_FORMAT` | 源码文本格式无效。 | 使用无 BOM 的 UTF-8 和 LF 保存文件，移除 NUL 并补齐文件末尾 LF。 |
+| `PYTHON_SYNTAX` | Python 源码语法无效。 | 按仓库支持的 Python 语法修复报错语句及其上下文。 |
+| `PERF_NO_GC_COLLECT` | 显式触发 GC 或阻塞等待终结器。 | 使用 using 或 await using 确定性释放资源，热路径复用 ArrayPool<byte>。 |
+| `LLM_NO_UNFINISHED_STUB` | 生产路径主动抛出 NotImplementedException。 | 完成领域用例，按现有结果契约返回明确的失败状态。 |
+| `SEC_NO_BROWSER_SECRET_STORAGE` | 浏览器存储访问了明确的敏感字面键。 | 通过 Host 的 SecretFieldService 处理凭据，前端只接收 SecretStatus。 |
+| `ARCH_PLUGINS_SDK_ONLY` | 插件依赖了公开 SDK 及仓内共享模块以外的源码。 | C# 使用 NexusPipeline.Extensibility，前端使用 @nexuspipeline/extension-sdk 或仓内 frontend-ui。 |
+| `PERF_NO_SYNC_OVER_ASYNC` | 同步阻塞等待异步任务完成。 | 沿调用链传递 async/await 与 CancellationToken，或向现有异步队列派发。 |
+| `PERF_NO_NONSECRET_ZEROMEMORY` | 在已登记的安全或凭据清理边界以外调用 CryptographicOperations.ZeroMemory。 | 普通缓冲区复用 ArrayPool<byte> 或正常回收，凭据交给 SecretFieldService 等秘密所有者。 |
+
+`tooling/frontend_theme.mjs` 的 `FE_NO_RAW_COLOR` 检查业务 Vue 和 CSS 样式中的十六进制与颜色函数字面量。主题定义集中在 `apps/web/src/styles/theme.css`，业务样式使用 `var(--nx-*)` 语义令牌。已核准的纯白前景、遮罩、阴影及既有基线声明使用精确例外。
+
+`STRUCT_MAX_NESTING` 由代码审查判断实际控制流，大括号词法计数不参与拦截。
+
+| 原则或性能反模式 | 人工审查 | 核对项 |
+|---|---|---|
+| 热路径重复哈希与缓冲区清零 | 人工审查 | 核对可信来源、缓存失效条件和秘密所有权。 |
 | 内部 Schema 求值与 JSON 往返自比 | 人工审查 | 核对外部输入边界与比较操作的业务语义。 |
 | 忙等与前端固定轮询 | `PERF_NO_BUSY_POLLING`、`PERF_NO_FRONTEND_POLLING` | 检查事件驱动、空闲唤醒与取消。 |
 | 资源树复制与闲置中间进程 | 人工审查 | 核对复制量、句柄数、进程生命周期和隔离收益。 |
@@ -124,4 +154,8 @@
 | 暴露优于隐藏 | 人工审查 | 显式传递行为参数，处理具名异常，核对公开导出。 |
 | 实测优于 Mock | 人工审查 | 用真实依赖和临时目录断言可观察行为，按同一行为场景组织测试。 |
 
-需要豁免时，在命中行或其上一行写 `// lint-allow: <RULE_ID> - <原因>`。Python 使用 `#` 注释，保留相同指令和理由格式。豁免限于检查器支持的规则，原因须说明实际边界或必要性。
+### 被拦截后标准处理三步法
+
+1. 阅读诊断中的「原因」「禁止绕过」「替代方案」「复验命令」，定位触发条件。
+2. 按替代方案改写，执行诊断给出的复验命令。
+3. 确需例外或调整上限时立即停工，向用户说明触发条件、影响和必要性，取得明确授权后才可调整。严禁私加 `lint-allow` 或修改策略绕过检查。
