@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Scheduling;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Records;
@@ -32,7 +33,7 @@ internal sealed class DailyOutcomeReader(NexusStateDatabase database, TimeProvid
           ON n.updated_at>=json_extract(d.value,'$.lo') AND n.updated_at<json_extract(d.value,'$.hi')
         WHERE n.status IN ('Succeeded','Failed')
           AND n.task_id IN (SELECT value FROM json_each($ids))
-          AND NOT EXISTS (SELECT 1 FROM main.notification_test_results t WHERE t.delivery_id=n.operation_id)
+          AND ($includeTests OR NOT EXISTS (SELECT 1 FROM main.notification_test_results t WHERE t.delivery_id=n.operation_id))
         GROUP BY d.key,n.task_id;
         """;
 
@@ -40,9 +41,9 @@ internal sealed class DailyOutcomeReader(NexusStateDatabase database, TimeProvid
         Read(ids, ScriptsSql, instant => instant.UtcTicks);
 
     internal DailyOutcomeSummary ReadNotifications(IEnumerable<Guid> ids) =>
-        Read(ids, NotificationsSql, instant => instant.ToString("O", CultureInfo.InvariantCulture));
+        Read(ids, NotificationsSql, instant => instant.ToString("O", CultureInfo.InvariantCulture), database.RuntimeLease?.IsSimulation == true);
 
-    private DailyOutcomeSummary Read<T>(IEnumerable<Guid> ids, string sql, Func<DateTimeOffset, T> bound)
+    private DailyOutcomeSummary Read<T>(IEnumerable<Guid> ids, string sql, Func<DateTimeOffset, T> bound, bool includeTests = false)
     {
         var timeZone = zone ?? TimeZoneInfo.Local;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), timeZone).DateTime);
@@ -56,7 +57,7 @@ internal sealed class DailyOutcomeReader(NexusStateDatabase database, TimeProvid
         var days = JsonSerializer.Serialize(Enumerable.Range(0, DayCount).Select(day => new { lo = boundaries[day], hi = boundaries[day + 1] }));
         var byId = items.ToDictionary(item => item.Id);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var command = Query(connection, sql, days, byId.Keys);
+        using var command = Query(connection, sql, days, byId.Keys, includeTests);
         using var rows = command.ExecuteReader();
         while (rows.Read())
         {
@@ -68,11 +69,12 @@ internal sealed class DailyOutcomeReader(NexusStateDatabase database, TimeProvid
         return new(timeZone.Id, dates, items);
     }
 
-    internal static SqliteCommand Query(SqliteConnection connection, string sql, string days, IEnumerable<Guid> ids)
+    internal static SqliteCommand Query(SqliteConnection connection, string sql, string days, IEnumerable<Guid> ids, bool includeTests = false)
     {
         var command = DatabaseConnections.Command(connection, null, sql);
         command.Parameters.AddWithValue("$days", days);
         command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        if (sql == NotificationsSql) command.Parameters.AddWithValue("$includeTests", includeTests);
         return command;
     }
 }

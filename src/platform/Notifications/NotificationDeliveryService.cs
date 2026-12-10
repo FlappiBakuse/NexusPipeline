@@ -19,6 +19,7 @@ internal sealed record NotificationDelivery(Guid Id, int Attempts, NotificationD
 internal sealed class NotificationDeliveryService(NexusStateDatabase database)
 {
     private const int MaxAttempts = 4;
+    private const string SimulationFailureWebhook = "https://notify-1.example.invalid/webhook";
 
     internal void Enqueue(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid source,
         Guid? run, NotificationConfigDocument config, NotificationTaskDefinition task, string title, string body,
@@ -36,6 +37,16 @@ internal sealed class NotificationDeliveryService(NexusStateDatabase database)
             INSERT INTO notification_deliveries(operation_id,source_operation_id,run_id,task_id,status,payload_json,next_attempt_at,updated_at)
             VALUES($0,$1,$2,$3,'Pending',$4,$5,$6);
             """, id, source, run, task.Id, JsonSerializer.Serialize(payload, RuntimeDocumentFile.Json), now.UtcTicks, Timestamp(now));
+    }
+
+    internal void EnqueueSimulationTest(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid source,
+        NotificationTaskDefinition task, DateTimeOffset now)
+    {
+        var failed = task.Kind == NotificationTaskKind.Webhook && task.Configuration.WebhookTemplate == SimulationFailureWebhook;
+        DatabaseConnections.Execute(connection, transaction, """
+            INSERT INTO notification_deliveries(operation_id,source_operation_id,task_id,status,payload_json,updated_at,attempts,last_error)
+            VALUES($0,$1,$2,$3,'{}',$4,1,$5);
+            """, id, source, task.Id, failed ? "Failed" : "Succeeded", Timestamp(now), failed ? "notification_debug_delivery_rejected" : null);
     }
 
     internal void RecoverInterrupted(DateTimeOffset now)

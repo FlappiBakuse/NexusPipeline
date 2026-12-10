@@ -276,6 +276,7 @@ const testStates = ['queued', 'sending', 'succeeded', 'failed', 'skipped', 'unkn
 export type NotificationTestResult = {
   state: typeof testStates[number];
   protocolStatusCode: number | null;
+  isSimulated?: boolean;
 };
 
 function command(action: EditorAction, target: NotificationTarget): ControlNotificationCommand {
@@ -348,10 +349,11 @@ export function notificationEditorPort(
         const row = objectValue(value);
         const state = testStates.find(item => item === row.state);
         const protocolStatusCode = row.protocolStatusCode === null ? null : integerValue(row.protocolStatusCode);
-        if (Object.keys(row).length !== 4 || row.operationId !== operationId || row.taskId !== taskId || !state ||
+        const isSimulated = row.isSimulated === true;
+        if (Object.keys(row).length !== (isSimulated ? 5 : 4) || row.operationId !== operationId || row.taskId !== taskId || !state ||
             (protocolStatusCode !== null && (protocolStatusCode < 100 || protocolStatusCode > 599)))
           throw new TypeError('notification_test_result_unbound');
-        return { state, protocolStatusCode };
+        return { state, protocolStatusCode, isSimulated };
       }, AbortSignal.any([signal, authority, editorSignal]));
     },
     async checkSave(id: string): Promise<boolean> {

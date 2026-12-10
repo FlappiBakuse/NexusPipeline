@@ -45,6 +45,8 @@ registerMessages({
   '保存失败；草稿已保留': 'Save failed; draft preserved',
   '先保存当前修改，再测试已保存的任务。': 'Save your changes before testing the saved notification.',
   '测试通知已送达。': 'Test notification delivered.',
+  '离线模拟投递成功。': 'The offline delivery simulation succeeded.',
+  '离线模拟投递失败样例。': 'The offline delivery simulation returned the sample failure.',
   '已跳过测试通知发送。请检查通知任务是否启用。': 'Test notification skipped. Check whether the notification task is enabled.',
   '未能确认送达。请检查连接和接收端记录，再决定是否重试。':
     'Delivery could not be confirmed. Check the connection and recipient logs before retrying.',
@@ -81,6 +83,7 @@ registerMessages({
 });
 
 export function notificationTestMessage(result: NotificationTestResult, kind: 'smtp' | 'webhook'): string {
+  if (result.isSimulated) return t(result.state === 'succeeded' ? '离线模拟投递成功。' : '离线模拟投递失败样例。');
   if (result.state === 'succeeded') return t('测试通知已送达。');
   if (result.state === 'skipped') return t('已跳过测试通知发送。请检查通知任务是否启用。');
   if (result.state === 'unknown') return t('未能确认送达。请检查连接和接收端记录，再决定是否重试。');

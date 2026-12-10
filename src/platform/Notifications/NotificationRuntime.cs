@@ -114,7 +114,6 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
     public NotificationTestAcceptance EnqueueTaskTest(Guid operation, string subject,
         long expectedCatalogRevision, Guid taskId, long expectedTaskRevision)
     {
-        _lease.RequireReal();
         if (taskId == Guid.Empty || expectedCatalogRevision < 1 || expectedTaskRevision < 1)
             throw new ArgumentException("notification_saved_test_invalid");
         var identity = Identity(operation, subject, "notification.saved-test", new { expectedCatalogRevision, taskId, expectedTaskRevision });
@@ -127,7 +126,8 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
             if (config.Revision != expectedCatalogRevision || task?.Revision != expectedTaskRevision)
                 throw new NotificationTaskException("notification_revision_conflict");
             var delivery = Id(operation, taskId.ToString("D"));
-            _queue.Enqueue(connection, transaction, delivery, operation, null, config, task, "NexusPipeline saved notification test",
+            if (_lease.IsSimulation) _queue.EnqueueSimulationTest(connection, transaction, delivery, operation, task, now);
+            else _queue.Enqueue(connection, transaction, delivery, operation, null, config, task, "NexusPipeline saved notification test",
                 "NexusPipeline is testing this saved notification task. No execution result is changed.", null, now);
             DatabaseConnections.Execute(connection, transaction, "INSERT INTO notification_test_results VALUES($0,$1,$2);", operation, subject, delivery);
             Complete(connection, transaction, operation);
@@ -135,7 +135,8 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
         }, durable: true));
     }
 
-    public NotificationTestResult? ReadTaskTestResult(Guid operationId, string subject) => _queue.ReadTest(operationId, subject);
+    public NotificationTestResult? ReadTaskTestResult(Guid operationId, string subject) =>
+        _queue.ReadTest(operationId, subject) is { } result ? result with { IsSimulated = _lease.IsSimulation } : null;
 
     NotificationSubmissionPort IWorkNotificationPorts.CreateScheduled(ExtensionManifest manifest, ExtensionScope scope,
         Func<NotificationSubmission, WorkNotificationOrigin> bind) => CreatePort(manifest, scope, bind, "scheduled");
