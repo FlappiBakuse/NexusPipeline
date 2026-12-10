@@ -115,6 +115,18 @@ const operationMessage = computed(() => store.state.uncertainOperation
   : store.state.error === 'initial_extensions_pending' && installingExtensions.value ? ''
     : store.state.error === 'connection_lost' ? '与宿主的连接已中断，请重新连接。' : store.state.error);
 const prepareInterface = preparation.prepare;
+let debugRestartRevision: number | undefined;
+watch([() => store.debug.state.action, () => store.debug.state.pending], ([action, pending]) => {
+  if (action === 'submitting') {
+    debugRestartRevision = store.state.preparationRevision;
+    preparation.cancel();
+    frontend.disconnect();
+  } else if (!action && !pending && debugRestartRevision !== undefined) {
+    const previousRevision = debugRestartRevision;
+    debugRestartRevision = undefined;
+    if (previousRevision === store.state.preparationRevision) void prepareInterface().catch(store.report);
+  }
+}, { flush: 'sync' });
 watch(() => store.state.preparationRevision, () => {
   preparation.cancel();
   frontend.disconnect();

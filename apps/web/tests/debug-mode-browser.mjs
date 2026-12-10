@@ -26,13 +26,32 @@ const consoleErrors = [];
 const screenshots = [];
 let mock;
 
+const sdkIdentity = await readFile(new URL('../../../sdk/frontend/src/sdk-identity.generated.ts', import.meta.url), 'utf8');
+const identity = Object.fromEntries(Array.from(sdkIdentity.matchAll(/export const (\w+) = "([^"]+)"/g),
+  ([, key, value]) => [key, value]));
+const frontendId = 'restart-probe';
+const frontendManifest = { format: 'nexus.extension.manifest', version: 1, kind: 'managed-code',
+  extensionId: frontendId, ...identity, capabilities: ['ui.contribute'],
+  frontend: { sdkVersion: identity.sdkVersion, styles: [] } };
+const frontendAsset = Buffer.from(`
+  export function createFrontend() {
+    return {
+      ...${JSON.stringify(identity)}, extensionId: '${frontendId}',
+      activate() {
+        document.body.dataset.restartProbe = 'active';
+        return () => { delete document.body.dataset.restartProbe; };
+      }
+    };
+  }
+`).toString('base64');
+
 function runningSimulation(enabled, scene) {
   return enabled ? { enabled, scene, runId: randomUUID() } : { enabled, scene: null, runId: null };
 }
 
-function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = false, warnings = false }) {
+function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = false, warnings = false, frontend = false }) {
   return { enabled, profile, historyScale: 600, seedMode: 'fixed', remote, warnings, processId: 1100,
-    generation: randomUUID(), operationId: null, restartDelay: 250,
+    generation: randomUUID(), operationId: null, restartDelay: 250, frontend,
     sequence: 1, executionRevision: 0, executionSpeed: 'fast', executionOutcome: 'seeded', invalidRunningReceipt: false,
     running: runningSimulation(profile === 'light' || profile === 'heavy', 'mid'), streams: new Set(),
     interface: { revision: 1, operationId: instanceId, values: { theme, locale, dashboardCards: ['status', 'running'],
@@ -92,6 +111,9 @@ async function mockControl(request, response, route) {
   mock.methods.push(request.method + ' ' + route);
   if (mock.remote && request.headers.authorization !== 'Bearer fixture-token') return json({ code: 'unauthorized' }, 401);
   if (route.startsWith('/control/v1/execution/runs/')) return liveLogs(response, route);
+  const frontendBase = '/control/v1/extensions/' + frontendId + '/frontend/' + mock.generation;
+  if (mock.frontend && route === frontendBase + '/assets') return json({ entry: frontendAsset, styles: [] });
+  if (mock.frontend && route === frontendBase + '/identity') return json({ activationId: mock.generation });
   switch (route) {
     case '/control/v1/capabilities': return json({ instanceId, hostVersion: '0.18.0', capabilities: [
       'settings.read', 'settings.write', 'execution.read', 'automation.read', 'maintenance.restart', 'logs.read'
@@ -121,7 +143,8 @@ async function mockControl(request, response, route) {
       currentWebPort: server.address().port, pendingOperations: 0, execution: {}, scheduling: {},
       storage: mock.warnings ? { mode: 'recovery', localActions: false,
         diagnostics: [{ fileName: 'service.json', line: 4, code: 'fixture' }], database: {} } : undefined });
-    case '/control/v1/extensions/frontend': return json({ connectionKind: mock.remote ? 'remote' : 'local', extensions: [] });
+    case '/control/v1/extensions/frontend': return json({ connectionKind: mock.remote ? 'remote' : 'local',
+      extensions: mock.frontend ? [{ activationId: mock.generation, manifest: frontendManifest }] : [] });
     case '/control/v1/execution/active': return json(active());
     case '/control/v1/debug/state': return json(mock.enabled ? { debugEnabled: true, activeProfile: mock.profile,
       instanceId, generation: mock.generation, operationId: mock.operationId,
@@ -399,6 +422,16 @@ async function checkWarningPill(pill, colorProperty, label) {
 let browser;
 try {
   browser = await chromium.launch({ executablePath: edge, chromiumSandbox: false, downloadsPath: output });
+  await open(browser, { theme: 'light', enabled: true, frontend: true }, async page => {
+    await page.locator('body[data-restart-probe=active]').waitFor();
+    await openDebug(page);
+    mock.restartDelay = 1000;
+    await apply(page, 'light', async () => {
+      assert.equal(mock.profile, 'off');
+      assert.equal(await page.locator('body[data-restart-probe]').count(), 0);
+    });
+    await page.locator('body[data-restart-probe=active]').waitFor();
+  });
   await open(browser, { theme: 'light', enabled: true, reducedMotion: 'no-preference' }, toastMotion);
   await open(browser, { theme: 'light', enabled: false }, async page => {
     assert.equal(await page.locator('#settings-debug, .debug-simulation, .debug-perf').count(), 0);
