@@ -79,6 +79,23 @@ export async function liveLogContract(): Promise<string[]> {
     check(!activeSignal!.aborted, 'a retained complete log cannot rotate the only active stream');
   } finally { releaseFinal(); releaseActive?.(); }
 
+  let closingStreams = 0, earlyArchiveReads = 0;
+  let closingWindow: LogWindow | undefined;
+  const closing = new LiveLogs(new ControlClient('http://logs.test', async input => {
+    if (String(input).endsWith('/tail')) {
+      earlyArchiveReads++;
+      return Response.json({ code: 'resource_unavailable' }, { status: 409 });
+    }
+    const complete = ++closingStreams === 2;
+    return new Response('data: ' + JSON.stringify({ kind: 'tail', key: finalKey,
+      data: { isComplete: complete, lastSequence: 1, frames: [{ sequence: 1, bytes: btoa('closed\n') }] } }) + '\n\n');
+  }));
+  const releaseClosing = closing.subscribe(finalKey, value => { closingWindow = value; });
+  try {
+    await waitFor(() => closingStreams === 2 && closingWindow?.text === 'closed\n' && !closingWindow.connected);
+    check(earlyArchiveReads === 0, 'an established stream reconnects to the live tail before its archive is published');
+  } finally { releaseClosing(); }
+
   const badKey = { ...finalKey, stepId: 'bad-frame' };
   const recoverKey = { ...finalKey, stepId: 'reconnected' };
   let malformedReads = 0, recoveredReads = 0, errorText = '', recoveredText = '';
