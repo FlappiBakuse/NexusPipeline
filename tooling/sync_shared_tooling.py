@@ -10,6 +10,24 @@ FILES = ("release_candidate.py", "release_github.py", "git_source.py", "artifact
 REPOSITORY = "FlappiBakuse/NexusPipeline"
 
 
+def sync_error(reason):
+    return ValueError(f"{reason}\n{sync_guidance(reason)}")
+
+
+def sync_guidance(reason):
+    return (
+        f"  原因: {reason}\n"
+        "  禁止绕过: 禁止直接修改 Plugins 仓镜像副本或手改 shared-tooling.json。\n"
+        "  替代方案:\n"
+        "    1. 在 Host 仓修改 tooling/ 中的主源并本地提交。\n"
+        "    2. 在 Host 仓执行 python -B tooling/sync_shared_tooling.py --plugins-root "
+        r"D:\Projects\Workspace\NexusPipeline-Plugins"
+        " 同步镜像。\n"
+        "    3. 在 Plugins 仓按复验命令核对镜像及清单。\n"
+        "  复验命令: python -B tooling/check_shared_tooling.py"
+    )
+
+
 def header(name):
     if name == "version_guard.py":
         return b""
@@ -36,7 +54,7 @@ def provenance(owner, values):
 def sync(owner, consumer, check):
     owner, consumer = owner.resolve(strict=True), consumer.resolve(strict=True)
     if owner == consumer or owner in consumer.parents or consumer in owner.parents:
-        raise ValueError("Separate Host and Plugins source roots are required")
+        raise sync_error("Separate Host and Plugins source roots are required")
     values = inputs(owner)
     manifest = {"format": "nexus.shared-tooling", "version": 1, "owner": provenance(owner, values),
                 "producer": "tooling/sync_shared_tooling.py", "files": [
@@ -47,7 +65,7 @@ def sync(owner, consumer, check):
     targets[consumer / "tooling/shared-tooling.json"] = payload
     changed = [path for path, data in targets.items() if not path.is_file() or path.read_bytes() != data]
     if check and changed:
-        raise ValueError("Shared tools are not synchronized: " + ", ".join(path.name for path in changed))
+        raise sync_error("Shared tools are not synchronized: " + ", ".join(path.name for path in changed))
     if not check:
         for path in changed:
             path.write_bytes(targets[path])
@@ -59,7 +77,11 @@ def main():
     parser.add_argument("--plugins-root", required=True, type=Path)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    manifest = sync(Path(__file__).resolve().parents[1], args.plugins_root, args.check)
+    try:
+        manifest = sync(Path(__file__).resolve().parents[1], args.plugins_root, args.check)
+    except (OSError, subprocess.CalledProcessError) as error:
+        error.add_note(sync_guidance(str(error)))
+        raise
     print(json.dumps({"status": "PASS", "mode": "check" if args.check else "generate", "owner": manifest["owner"], "files": len(FILES)}))
 
 
