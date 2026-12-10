@@ -2,7 +2,8 @@ import { computed, nextTick, shallowReactive, watch } from 'vue';
 import { ControlFailure, type ControlClient } from '../control/client';
 import {
   isDebugVisible, profileChanged, readDebugState, waitForDebugRestart, writeDebugProfile, writeDebugRunning,
-  type DebugProfileSelection, type DebugRestart, type DebugScene, type EnabledDebugState
+  type DebugProfileSelection, type DebugRestart, type DebugRunningChange, type DebugScene, type EnabledDebugState,
+  type DebugExecutionSpeed, type DebugExecutionOutcome
 } from '../control/debug';
 import type { HostState } from './host-snapshots';
 import { createDebugPreview, debugPreviews } from './debug-preview';
@@ -158,26 +159,37 @@ export function createDebugSession(client: ControlClient, host: HostState, recon
       historyScale: current.historyScale, seedMode: current.seedMode }, !restore);
   }
 
-  async function setRunning(on: boolean, scene: DebugScene): Promise<void> {
+  async function changeRunning(change: DebugRunningChange): Promise<void> {
     const current = simulation.value;
     if (!canWrite.value || !current || state.action || state.pending) return;
+    const stream = host.eventStreamId;
     const signal = actionSignal();
     readOwner?.abort();
     state.action = 'running';
     state.feedback = null;
     try {
-      const { runningSimulation } = await writeDebugRunning(client, on, scene, signal);
+      const { executionRevision, ...settings } = await writeDebugRunning(client, change, signal);
       signal.throwIfAborted();
-      if (host.debug === current) host.debug = { ...current, runningSimulation };
+      if (host.debug !== current || host.eventStreamId !== stream) return;
+      host.debug = { ...current, ...settings };
+      const events = host.events;
+      if (events && (typeof events.executionRevision !== 'number' || executionRevision > events.executionRevision))
+        host.events = { ...events, executionRevision };
     } catch (error) {
-      if (!signal.aborted) feedback('danger', error instanceof ControlFailure && !error.uncertain ? error.code : 'debug_running_failed');
-      if (error instanceof ControlFailure && error.uncertain && !signal.aborted) await refresh();
+      if (signal.aborted) return;
+      const invalidReceipt = error instanceof TypeError && error.message === 'debug_running_receipt_invalid';
+      feedback('danger', invalidReceipt ? error.message : error instanceof ControlFailure && !error.uncertain
+        ? error.code : 'debug_running_failed');
+      if (invalidReceipt || error instanceof ControlFailure && error.uncertain) await refresh();
     } finally {
       state.action = null;
     }
   }
 
-  return { state, preview, warnings, performance, visible, enabled, simulation, canWrite, changeProfile, retryRestart, setRunning,
+  return { state, preview, warnings, performance, visible, enabled, simulation, canWrite, changeProfile, retryRestart,
+    setRunning: (enabled: boolean, scene: DebugScene) => changeRunning({ enabled, scene }),
+    setExecutionSpeed: (executionSpeed: DebugExecutionSpeed) => changeRunning({ executionSpeed }),
+    setExecutionOutcome: (executionOutcome: DebugExecutionOutcome) => changeRunning({ executionOutcome }),
     restore: () => selectCurrent(true), regenerate: () => selectCurrent(false), setPerformance,
     dismissFeedback: () => { state.feedback = null; },
     async presentRoute(stopTiming: () => void) { await nextTick(); stopTiming(); performance.sampleDom(); },

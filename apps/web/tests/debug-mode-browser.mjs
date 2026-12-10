@@ -33,7 +33,8 @@ function runningSimulation(enabled, scene) {
 function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = false, warnings = false }) {
   return { enabled, profile, historyScale: 600, seedMode: 'fixed', remote, warnings, processId: 1100,
     generation: randomUUID(), operationId: null, restartDelay: 250,
-    sequence: 1, executionRevision: 0, running: runningSimulation(profile === 'light', 'mid'), streams: new Set(),
+    sequence: 1, executionRevision: 0, executionSpeed: 'fast', executionOutcome: 'seeded', invalidRunningReceipt: false,
+    running: runningSimulation(profile === 'light' || profile === 'heavy', 'mid'), streams: new Set(),
     interface: { revision: 1, operationId: instanceId, values: { theme, locale, dashboardCards: ['status', 'running'],
       pinnedSettings: [], collapsedSettings: ['remote', 'proxy', 'updates', 'diagnostics', 'debug'] } },
     methods: [], profiles: [], runningWrites: [] };
@@ -125,7 +126,9 @@ async function mockControl(request, response, route) {
     case '/control/v1/debug/state': return json(mock.enabled ? { debugEnabled: true, activeProfile: mock.profile,
       instanceId, generation: mock.generation, operationId: mock.operationId,
       historyScale: mock.historyScale, seedMode: mock.seedMode, seed: 1800, hasRealBackup: mock.profile !== 'off',
-      backupSummary: mock.profile === 'off' ? null : backupSummary, runningSimulation: mock.running } : { debugEnabled: false });
+      backupSummary: mock.profile === 'off' ? null : backupSummary, runningSimulation: mock.running,
+      executionSpeed: mock.profile === 'off' ? null : mock.executionSpeed,
+      executionOutcome: mock.profile === 'off' ? null : mock.executionOutcome } : { debugEnabled: false });
     case '/control/v1/debug/profile': {
       const change = await jsonBody(request);
       const operationId = randomUUID();
@@ -137,6 +140,8 @@ async function mockControl(request, response, route) {
         current.profile = change.profile;
         current.historyScale = change.historyScale;
         current.seedMode = change.seedMode;
+        current.executionSpeed = 'fast';
+        current.executionOutcome = 'seeded';
         current.running = runningSimulation(false, null);
         current.sequence = 1;
       }, current.restartDelay);
@@ -145,10 +150,16 @@ async function mockControl(request, response, route) {
     case '/control/v1/debug/running': {
       const change = await jsonBody(request);
       mock.runningWrites.push(change);
-      mock.running = runningSimulation(change.enabled, change.scene);
-      mock.executionRevision++;
-      json({ runningSimulation: mock.running, executionRevision: mock.executionRevision });
-      publish();
+      if (mock.invalidRunningReceipt) return json({ runningSimulation: mock.running, executionRevision: -1 });
+      mock.executionSpeed = change.executionSpeed ?? mock.executionSpeed;
+      mock.executionOutcome = change.executionOutcome ?? mock.executionOutcome;
+      if (change.enabled !== undefined) {
+        mock.running = runningSimulation(change.enabled, change.scene);
+        mock.executionRevision++;
+      }
+      json({ runningSimulation: mock.running, executionRevision: mock.executionRevision,
+        executionSpeed: mock.executionSpeed, executionOutcome: mock.executionOutcome });
+      if (change.enabled !== undefined) publish();
       return;
     }
     default: throw new Error('Unexpected control request: ' + request.method + ' ' + route);
@@ -230,28 +241,85 @@ async function capture(page, name, top = 0) {
   console.log('Captured ' + name);
 }
 
+async function checkCoverage(page, tone, label) {
+  const badges = await page.getByRole('region', { name: '全板块模拟覆盖健康总览' }).locator('nexus-badge')
+    .evaluateAll(elements => elements.map(element => ({ tone: element.tone, label: element.label })));
+  assert.equal(badges.length, 10);
+  for (const badge of badges) {
+    assert.equal(badge.tone, tone);
+    if (label) assert.equal(badge.label, label);
+  }
+}
+
+async function checkHeavyDebug(page, theme) {
+  await openDebug(page);
+  const engine = page.getByRole('region', { name: '实时模拟执行引擎' });
+  const speeds = engine.getByRole('group', { name: '步骤推进速率' });
+  const outcome = engine.getByRole('combobox', { name: '模拟运行结果策略' });
+  assert.equal(await speeds.getByRole('radio').count(), 3);
+  assert(await speeds.getByRole('radio', { name: '快速 (3s / 步 · 默认)' }).isChecked());
+  assert.match(await outcome.inputValue(), /固定种子确定性样本/);
+  await checkCoverage(page, 'success');
+  const grid = page.locator('.debug-coverage');
+  assert.equal(await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 2);
+  const panel = page.locator('#settings-debug');
+  await panel.evaluate(element => Promise.allSettled(element.getAnimations({ subtree: true }).map(animation => animation.finished)));
+  const bounds = await panel.boundingBox();
+  await page.setViewportSize({ width: 1280, height: Math.max(1120, Math.ceil(bounds.y + bounds.height + 24)) });
+  await capture(page, `settings-debug-${theme}.png`);
+  if (theme === 'dark') return;
+
+  const fast = speeds.getByRole('radio', { name: /快速/ });
+  const instant = speeds.getByRole('radio', { name: /极速/ });
+  await fast.press('ArrowLeft');
+  await page.waitForFunction(() => document.querySelector('#debug-speed-instant').checked &&
+    !document.querySelector('#debug-speed-instant').matches(':disabled'));
+  assert.deepEqual(mock.runningWrites, [{ executionSpeed: 'instant' }]);
+  await selectOption(page, '模拟运行结果策略', '强制触发一次超时重试后恢复成功');
+  await page.waitForFunction(() => document.querySelector('#debug-execution-outcome').value === 'retry' &&
+    !document.querySelector('#debug-execution-outcome').inert);
+  assert.deepEqual(mock.runningWrites.at(-1), { executionOutcome: 'retry' });
+  assert(await instant.isChecked());
+  await toggle(page, '启用模拟运行中状态');
+  const retry = engine.getByRole('button', { name: '快捷启动：重试恢复场景' });
+  await retry.click();
+  await engine.getByRole('progressbar', { name: '模拟运行进度' }).waitFor();
+  assert.deepEqual(mock.runningWrites.slice(-2), [{ enabled: false, scene: 'mid' }, { enabled: true, scene: 'retry' }]);
+
+  mock.invalidRunningReceipt = true;
+  await speeds.getByRole('radio', { name: /拟真/ }).press('Space');
+  await page.locator('nexus-toast').getByText('宿主返回的模拟执行设置回执无效，请检查当前设置后重试。').waitFor();
+  await page.waitForFunction(() => document.querySelector('#debug-speed-instant').checked);
+  assert(await instant.isChecked());
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert.equal(await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 1);
+}
+
 async function dockGeometry(page, collapsed) {
-  await page.waitForFunction(() => {
-    const dock = document.querySelector('.app-debug-notices').getBoundingClientRect();
-    const reserved = parseFloat(document.documentElement.style.getPropertyValue('--nx-toast-reserved-block'));
-    return Math.abs(24 + reserved - (innerHeight - dock.top) - 10) <= 1;
-  });
-  const geometry = await page.evaluate(isCollapsed => {
+  const settled = await page.waitForFunction(isCollapsed => {
     const hud = document.querySelector('.debug-perf').getBoundingClientRect();
     const dock = document.querySelector('.app-debug-notices');
     const bounds = dock.getBoundingClientRect();
     const pill = dock.querySelector('.debug-warning-pill')?.getBoundingClientRect();
+    const style = getComputedStyle(dock);
+    const reservation = style.getPropertyValue('--nx-toast-reserved-block');
+    if (!reservation) return false;
+    const gap = parseFloat(style.getPropertyValue('--nx-dock-gap'));
+    const reserved = CSSNumericValue.parse(reservation).to('px').value;
+    if (Math.abs(reserved - bounds.height - gap) > 1) return false;
     return {
       width: innerWidth, hudBottom: innerHeight - hud.bottom, dockBottom: innerHeight - bounds.bottom,
       bottomDelta: Math.abs(hud.bottom - bounds.bottom), hudHeight: hud.height, pillHeight: pill?.height,
       horizontalGap: bounds.left - hud.right,
-      overflow: getComputedStyle(dock).overflow,
+      overflow: style.overflow,
       scrollableHeight: dock.scrollHeight - dock.clientHeight,
       cards: dock.querySelectorAll('.debug-warning').length,
-      reserved: parseFloat(document.documentElement.style.getPropertyValue('--nx-toast-reserved-block')),
+      reserved,
       height: bounds.height, collapsed: isCollapsed
     };
   }, collapsed);
+  const geometry = await settled.jsonValue();
+  await settled.dispose();
   console.log('Dock geometry ' + JSON.stringify(geometry));
   assert.equal(geometry.hudBottom, 16);
   assert.equal(geometry.dockBottom, 16);
@@ -339,6 +407,11 @@ try {
   });
   await open(browser, { theme: 'light', enabled: true, viewport: { width: 1280, height: 800 } }, async page => {
     await openDebug(page);
+    const radios = await page.getByRole('group', { name: '步骤推进速率' }).getByRole('radio').all();
+    assert.equal(radios.length, 3);
+    for (const radio of radios) assert(await radio.isDisabled());
+    assert.equal(await page.locator('#debug-execution-outcome').getAttribute('aria-disabled'), 'true');
+    await checkCoverage(page, 'neutral', '切换模拟档位后生效');
     assert(await page.getByRole('button', { name: '应用所选档位（安全重启）' }).isDisabled());
     await capture(page, '02-settings-debug-real-light.png');
     const before = await contentTop(page);
@@ -479,6 +552,14 @@ try {
     assert.equal(mock.profiles.length, 0);
     await capture(page, '05-settings-debug-heavy-dark.png', 103);
   });
+  await open(browser, { theme: 'light', enabled: true, profile: 'empty' }, async page => {
+    await openDebug(page);
+    await checkCoverage(page, 'info', '空数据档位');
+    assert(await page.getByRole('radio', { name: /快速/ }).isEnabled());
+  });
+  for (const theme of ['dark', 'light']) {
+    await open(browser, { theme, enabled: true, profile: 'heavy' }, page => checkHeavyDebug(page, theme));
+  }
   await open(browser, { theme: 'light', enabled: true, remote: true }, async page => {
     assert.equal(await page.locator('#settings-debug, .debug-simulation, .debug-perf').count(), 0);
     assert.equal(mock.methods.filter(method => method.includes('/debug/')).length, 0);

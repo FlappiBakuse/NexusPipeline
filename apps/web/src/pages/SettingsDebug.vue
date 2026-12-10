@@ -2,9 +2,11 @@
 import { computed, reactive, ref, watch } from 'vue';
 import FormSelect from '../components/FormSelect';
 import type { AppStore } from '../app/store';
-import { debugBackupDetails, debugBackupTime, debugProfileNames, debugText } from '../app/debug-messages';
+import { debugBackupDetails, debugBackupTime, debugCoverage, debugOutcomeLabels, debugProfileNames, debugSpeedLabels,
+  debugText } from '../app/debug-messages';
 import { debugPreviewOptions, debugToastOptions } from '../app/debug-preview';
-import { debugProfiles, debugScenes, profileChanged, type DebugProfile, type DebugProfileSelection,
+import { debugExecutionOutcomes, debugExecutionSpeeds, debugProfiles, debugScenes, profileChanged,
+  type DebugExecutionOutcome, type DebugExecutionSpeed, type DebugProfile, type DebugProfileSelection,
   type DebugScene, type EnabledDebugState } from '../control/debug';
 import { t } from '../app/locale';
 
@@ -16,8 +18,17 @@ const simulated = computed(() => props.current.activeProfile !== 'off');
 const changed = computed(() => profileChanged(props.current, selection));
 const locked = computed(() => !props.debug.canWrite.value || !!props.debug.state.action);
 const blocked = computed(() => locked.value || !!props.debug.state.pending);
+const engineDisabled = computed(() => blocked.value || !simulated.value);
+const coverageStatus = computed(() => {
+  if (props.current.activeProfile === 'off') return { tone: 'neutral', label: '切换模拟档位后生效' };
+  if (props.current.activeProfile === 'empty') return { tone: 'info', label: '空数据档位' };
+  return { tone: 'success', label: null };
+});
 const running = computed(() => props.current.runningSimulation);
 const sceneInput = ref(0);
+const outcomeInput = ref(0);
+const selectedSpeed = ref(props.current.executionSpeed);
+watch(() => props.current.executionSpeed, speed => { selectedSpeed.value = speed; });
 const stageLabels = { mid: '执行中第 2/4 步', retry: '重试等待中', finish: '收尾阶段' };
 const steps = { mid: 2, retry: 2, finish: 4 };
 const scales = {
@@ -50,6 +61,17 @@ async function setScene(scene: DebugScene): Promise<void> {
   if (scene === running.value.scene) return;
   await props.debug.setRunning(true, scene);
   if (running.value.scene !== scene) sceneInput.value++;
+}
+
+async function setSpeed(speed: DebugExecutionSpeed): Promise<void> {
+  await props.debug.setExecutionSpeed(speed);
+  selectedSpeed.value = props.current.executionSpeed;
+}
+
+async function setOutcome(outcome: DebugExecutionOutcome): Promise<void> {
+  if (outcome === props.current.executionOutcome) return;
+  await props.debug.setExecutionOutcome(outcome);
+  if (outcome !== props.current.executionOutcome) outcomeInput.value++;
 }
 </script>
 
@@ -119,17 +141,41 @@ async function setScene(scene: DebugScene): Promise<void> {
     </form>
 
     <section class="debug-section" aria-labelledby="debug-running-heading">
-      <h3 id="debug-running-heading">{{ t('运行状态模拟') }}</h3>
+      <h3 id="debug-running-heading">{{ t('实时模拟执行引擎') }}</h3>
+      <p>{{ t(simulated ? '运行中心启动的模拟脚本和队列使用以下设置。运行结束后将归档到模拟历史并触发模拟通知。'
+        : '切换到模拟数据档位后可配置执行引擎。') }}</p>
+      <fieldset class="debug-profile-fieldset" :disabled="engineDisabled">
+        <legend>{{ t('步骤推进速率') }}</legend>
+        <div class="debug-speed-options">
+          <div v-for="speed in debugExecutionSpeeds" :key="speed" class="debug-profile debug-speed"
+            :data-selected="selectedSpeed === speed">
+            <input :id="'debug-speed-' + speed" v-model="selectedSpeed" type="radio" name="executionSpeed" :value="speed"
+              :aria-describedby="'debug-speed-description-' + speed" @change="setSpeed(speed)" />
+            <div class="debug-profile-body">
+              <label :for="'debug-speed-' + speed" class="debug-profile-label">{{ t(debugSpeedLabels[speed].title) }}</label>
+              <p :id="'debug-speed-description-' + speed">{{ t(debugSpeedLabels[speed].description) }}</p>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+      <label class="debug-field" for="debug-execution-outcome">
+        {{ t('模拟运行结果策略') }}
+        <FormSelect id="debug-execution-outcome" :key="outcomeInput" :model-value="current.executionOutcome"
+          :aria-label="t('模拟运行结果策略')" :placeholder="t('切换模拟档位后生效')" :disabled="engineDisabled"
+          @update:model-value="setOutcome($event as DebugExecutionOutcome)">
+          <option v-for="outcome in debugExecutionOutcomes" :key="outcome" :value="outcome">{{ t(debugOutcomeLabels[outcome]) }}</option>
+        </FormSelect>
+      </label>
       <nexus-switch-list>
         <nexus-switch-setting :title="t('启用模拟运行中状态')"
           :description="t(simulated ? '今日概览与运行中心将同步显示模拟任务和实时日志。' : '切换到任一模拟数据档位后可启用。')"
-          :value.prop="running.enabled" :disabled.prop="blocked || !simulated"
+          :value.prop="running.enabled" :disabled.prop="engineDisabled"
           @nexus-change="toggleRunning" />
       </nexus-switch-list>
       <div v-if="running.enabled" class="debug-running">
         <label class="debug-field">
           {{ t('运行阶段预设') }}
-          <FormSelect :key="sceneInput" :model-value="running.scene" :disabled="blocked" @update:model-value="setScene($event as DebugScene)">
+          <FormSelect :key="sceneInput" :model-value="running.scene" :disabled="engineDisabled" @update:model-value="setScene($event as DebugScene)">
             <option v-for="scene in debugScenes" :key="scene" :value="scene">{{ t(stageLabels[scene]) }}</option>
           </FormSelect>
         </label>
@@ -142,6 +188,20 @@ async function setScene(scene: DebugScene): Promise<void> {
           <small>{{ t('同步运行 ID') }} · <code>{{ running.runId }}</code></small>
         </div>
       </div>
+      <div v-else class="debug-actions">
+        <button type="button" :disabled="engineDisabled" @click="setScene('mid')">{{ t('快捷启动：多端队列运行中') }}</button>
+        <button type="button" :disabled="engineDisabled" @click="setScene('retry')">{{ t('快捷启动：重试恢复场景') }}</button>
+      </div>
+    </section>
+
+    <section class="debug-section" aria-labelledby="debug-coverage-heading">
+      <h3 id="debug-coverage-heading">{{ t('全板块模拟覆盖健康总览') }}</h3>
+      <ul class="debug-columns debug-coverage" role="list">
+        <li v-for="[name, status] in debugCoverage" :key="name">
+          <span>{{ t(name) }}</span>
+          <nexus-badge :tone="coverageStatus.tone" :label="t(coverageStatus.label ?? status)" />
+        </li>
+      </ul>
     </section>
 
     <section class="debug-section" aria-labelledby="debug-previews-heading">
@@ -228,6 +288,24 @@ async function setScene(scene: DebugScene): Promise<void> {
 .debug-profile-body { gap: 3px; justify-items: start; }
 .debug-profile-label { color: var(--text); font-size: 13px; font-weight: 650; cursor: pointer; }
 .debug-profile-label::after { content: ''; position: absolute; inset: 0; }
+.debug-speed-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+.debug-speed { grid-template-columns: auto minmax(0, 1fr); min-block-size: 48px; }
+.debug-speed input:disabled + .debug-profile-body label { cursor: default; }
+.debug-coverage { margin: 0; padding: 0; list-style: none; }
+.debug-coverage li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--nx-radius-md);
+  background: var(--content-control);
+  color: var(--text);
+  font-size: 12px;
+}
 .debug-field { gap: 4px; align-content: start; }
 .debug-field small { font-size: inherit; }
 .debug-parameters { margin-block-start: 2px; }
@@ -239,7 +317,7 @@ async function setScene(scene: DebugScene): Promise<void> {
 .debug-running-details code { overflow-wrap: anywhere; }
 .debug-running-step strong { color: var(--text); }
 @media (max-width: 680px) {
-  .debug-columns, .debug-running { grid-template-columns: minmax(0, 1fr); }
+  .debug-columns, .debug-running, .debug-speed-options { grid-template-columns: minmax(0, 1fr); }
   .backup-counts { display: block; margin-inline-start: 0; }
 }
 </style>

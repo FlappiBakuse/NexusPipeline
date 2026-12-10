@@ -7,7 +7,8 @@ import { nextTick, shallowReactive } from 'vue';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const vite = await createServer({ root, server: { middlewareMode: true, hmr: false }, appType: 'custom' });
 after(() => vite.close());
-const { debugState, isDebugVisible, profileChanged, waitForDebugRestart } = await vite.ssrLoadModule('/src/control/debug.ts');
+const { debugState, isDebugVisible, profileChanged, readDebugState, waitForDebugRestart, writeDebugRunning } =
+  await vite.ssrLoadModule('/src/control/debug.ts');
 const { debugPreviews, debugDiagnosticPreviews } = await vite.ssrLoadModule('/src/app/debug-preview.ts');
 const { debugText } = await vite.ssrLoadModule('/src/app/debug-messages.ts');
 const { locale } = await vite.ssrLoadModule('/src/app/locale.ts');
@@ -20,9 +21,13 @@ const { selectedSettingsCategory, settingsCategoryOrder } = await vite.ssrLoadMo
 const backup = { createdAt: '2026-12-07T00:00:00Z', accountCount: 5, scriptCount: 7, bindingCount: 8, historyCount: 35 };
 const real = { debugEnabled: true, instanceId: 'host', generation: 'first', operationId: null,
   activeProfile: 'off', historyScale: 600, seedMode: 'fixed', seed: 1800,
+  executionSpeed: null, executionOutcome: null,
   hasRealBackup: false, backupSummary: null, runningSimulation: { enabled: false, scene: null, runId: null } };
 const simulated = { ...real, activeProfile: 'light', hasRealBackup: true, backupSummary: backup,
+  executionSpeed: 'fast', executionOutcome: 'seeded',
   runningSimulation: { enabled: true, scene: 'retry', runId: 'sample-run' } };
+const receipt = { runningSimulation: simulated.runningSimulation, executionRevision: 4,
+  executionSpeed: simulated.executionSpeed, executionOutcome: simulated.executionOutcome };
 
 test('a settings event revokes the open debug session and clears its local notices', async t => {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
@@ -71,12 +76,84 @@ test('a settings event revokes the open debug session and clears its local notic
   }
 });
 
-test('reads the hidden state and both supported sizes of authorized debug state', () => {
-  assert.deepEqual(debugState({ debugEnabled: false }), { debugEnabled: false });
-  assert.deepEqual(debugState(real), real);
-  assert.deepEqual(debugState(simulated), simulated);
-  const heavy = { ...simulated, activeProfile: 'heavy', historyScale: 2000 };
-  assert.deepEqual(debugState(heavy), heavy);
+test('reads engine settings for each simulation profile and requires null settings with real data', async () => {
+  const signal = new AbortController().signal;
+  const heavy = { ...simulated, activeProfile: 'heavy', historyScale: 2000, executionSpeed: 'realistic', executionOutcome: 'retry' };
+  for (const state of [{ debugEnabled: false }, real, { ...simulated, activeProfile: 'empty' }, simulated, heavy]) {
+    const client = { async read(path, decode, lifetime) {
+      assert.equal(path, '/control/v1/debug/state');
+      assert.equal(lifetime, signal);
+      return decode(state);
+    } };
+    assert.deepEqual(await readDebugState(client, signal), state);
+  }
+  assert.throws(() => debugState({ ...real, executionSpeed: 'fast' }), { message: 'debug_state_invalid' });
+  assert.throws(() => debugState({ ...simulated, executionOutcome: null }), { message: 'debug_state_invalid' });
+});
+
+test('writes engine options independently or with a running scene and validates each receipt member', async () => {
+  const signal = new AbortController().signal;
+  const speed = { executionSpeed: 'instant' };
+  const outcome = { executionOutcome: 'fail' };
+  const stop = { enabled: false, scene: 'retry' };
+  const combined = { enabled: true, scene: 'retry', ...speed, ...outcome };
+  function writer(change, response) {
+    return { async write(path, body, decode, operation, lifetime, status) {
+      assert.equal(path, '/control/v1/debug/running');
+      assert.deepEqual(body, change);
+      assert.equal(operation, undefined);
+      assert.equal(lifetime, signal);
+      assert.equal(status, 200);
+      return decode(response);
+    } };
+  }
+  for (const [change, response] of [[speed, { ...receipt, ...speed }], [outcome, { ...receipt, ...outcome }],
+    [stop, { ...receipt, runningSimulation: real.runningSimulation }], [combined, { ...receipt, ...speed, ...outcome }]])
+    assert.deepEqual(await writeDebugRunning(writer(change, response), change, signal), response);
+  const expected = { ...receipt, ...speed, ...outcome };
+  for (const response of [null, {}, { ...expected, executionRevision: -1 }, { ...expected, executionRevision: 1.5 },
+    { ...expected, executionSpeed: 'turbo' }, { ...expected, executionSpeed: 'fast' },
+    { ...expected, executionOutcome: null }, { ...expected, executionOutcome: 'seeded' },
+    { ...expected, runningSimulation: real.runningSimulation },
+    { ...expected, runningSimulation: { ...simulated.runningSimulation, enabled: 'true' } },
+    { ...expected, runningSimulation: { ...simulated.runningSimulation, scene: 'mid' } },
+    { ...expected, runningSimulation: { ...simulated.runningSimulation, runId: '' } }])
+    await assert.rejects(writeDebugRunning(writer(combined, response), combined, signal), { message: 'debug_running_receipt_invalid' });
+});
+
+test('engine writes share the running lock, publish newer revisions, and reconcile invalid receipts', async () => {
+  const host = shallowReactive({ capabilities: { instanceId: 'host', capabilities: ['settings.read', 'settings.write'] },
+    debug: real, eventStreamId: 'events', events: { settingsRevision: 1, executionRevision: 2 }, page: 'settings' });
+  const first = Promise.withResolvers();
+  const bodies = [];
+  const current = { ...simulated, executionSpeed: 'instant' };
+  const client = { hasBearer: false, authoritySignal: new AbortController().signal,
+    setRequestTimer() {}, async read(_path, decode) { return decode(current); },
+    async write(_path, body, decode) {
+      bodies.push(body);
+      return decode(bodies.length === 1 ? await first.promise : { ...receipt, executionSpeed: 'instant' });
+    } };
+  const session = createDebugSession(client, host, async () => {});
+  try {
+    await session.setExecutionSpeed('instant');
+    await session.setExecutionOutcome('fail');
+    assert.deepEqual(bodies, []);
+    host.debug = simulated;
+    const change = session.setExecutionSpeed('instant');
+    assert.equal(session.state.action, 'running');
+    await session.setRunning(false, 'retry');
+    await session.setExecutionOutcome('fail');
+    assert.deepEqual(bodies, [{ executionSpeed: 'instant' }]);
+    first.resolve({ ...receipt, executionSpeed: 'instant' });
+    await change;
+    assert.equal(host.debug.executionSpeed, 'instant');
+    assert.equal(host.events.executionRevision, 4);
+    assert.equal(session.state.action, null);
+    await session.setExecutionOutcome('fail');
+    assert.equal(host.debug.executionOutcome, 'seeded');
+    assert.deepEqual(session.state.feedback, { tone: 'danger', message: 'debug_running_receipt_invalid' });
+    assert.equal(session.state.action, null);
+  } finally { session.dispose(); }
 });
 
 test('gates the debug surfaces to enabled sessions on this machine', () => {
