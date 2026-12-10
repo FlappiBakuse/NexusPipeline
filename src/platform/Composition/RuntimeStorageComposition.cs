@@ -37,6 +37,7 @@ internal static class RuntimeLeaseExtensions
         internal ExecutionRunBudgets RunBudgets => lease.Runtime.RunBudgets;
         internal LiveLogHub LiveLogs => lease.Runtime.LiveLogs;
         internal bool IsSimulation => lease.Runtime.DebugSession?.IsSimulation == true;
+        internal DebugSessionState? DebugSession => lease.Runtime.DebugSession;
         internal DebugSimulationExtensions? DebugExtensions => lease.Runtime.DebugSession?.Extensions;
         internal void BindDebugSession(DebugSessionState session) => lease.Runtime.BindDebugSession(session);
         internal void RequireReal() => lease.Runtime.DebugSession?.RequireReal();
