@@ -17,6 +17,8 @@ public sealed class RecordHistoryRetention
     private readonly RunRetentionService _retirement;
     private readonly TimeProvider _clock;
     private Guid? _after;
+    private readonly Queue<Guid> _candidates = new(32);
+    private DateTimeOffset _pageCutoff;
     private DateOnly? _nextSweep;
     private long _settingsRevision = -1;
     private long _observedMutation = -1;
@@ -66,8 +68,13 @@ public sealed class RecordHistoryRetention
 
     internal void Tick()
     {
+        if (!_continueSweep) _candidates.Clear();
         _continueSweep = false;
-        if (Interlocked.Exchange(ref _terminalWake, 0) != 0) _nextSweep = null;
+        if (Interlocked.Exchange(ref _terminalWake, 0) != 0)
+        {
+            _candidates.Clear();
+            _nextSweep = null;
+        }
         var now = _clock.GetUtcNow();
         var zone = _clock.LocalTimeZone;
         var localDate = TimeZoneInfo.ConvertTime(now, zone).Date;
@@ -83,40 +90,51 @@ public sealed class RecordHistoryRetention
         var saved = new HostSettingsStore(_database).Read();
         _observedMutation = _database.CommitSequence;
         if (_settingsRevision != saved.Revision)
-        { _settingsRevision = saved.Revision; _after = null; _nextSweep = null; }
+        { _settingsRevision = saved.Revision; _after = null; _nextSweep = null; _candidates.Clear(); }
         var cutoffDate = localDate.AddDays(1 - saved.Values.HistoryRetentionDays);
         var cutoff = new DateTimeOffset(cutoffDate, zone.GetUtcOffset(cutoffDate));
         if (_nextSweep is { } next && today < next) { SetFailure(null); return; }
-        Guid? run;
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var command = connection.CreateCommand())
+        if (_pageCutoff != cutoff) _candidates.Clear();
+        if (_candidates.Count == 0)
         {
-            command.CommandText = "SELECT r.run_id FROM main.operations o INDEXED BY execution_start_retention_read " +
-                "JOIN main.run_records r ON r.run_id=o.execution_run_id WHERE o.operation_kind='execution.start' AND o.execution_attempt_ordinal=1 AND r.history_retired_at_utc_ticks IS NULL AND r.run_id>$after " +
-                "AND julianday(o.created_at)<julianday($cutoff) ORDER BY r.run_id LIMIT 1;";
-            command.Parameters.AddWithValue("$after", _after?.ToString("D") ?? "");
-            command.Parameters.AddWithValue("$cutoff", cutoff.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
-            run = command.ExecuteScalar() is string id ? Guid.ParseExact(id, "D") : null;
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
+            ReadPage(connection, _after, cutoff, _candidates);
+            _pageCutoff = cutoff;
         }
-        if (run is null)
+        if (!_candidates.TryDequeue(out var run))
         { _after = null; _nextSweep = today.AddDays(1); SetFailure(null); return; }
         try
         {
-            var summary = NexusPipeline.Platform.Execution.RunSummaryArchive.ReadIndexed(_retirement.Instance, run.Value);
+            var summary = NexusPipeline.Platform.Execution.RunSummaryArchive.ReadIndexed(_retirement.Instance, run);
             if (summary is not null && summary.EndDate >= DateOnly.FromDateTime(cutoffDate))
             { _after = run; _continueSweep = true; SetFailure(null); return; }
             if (summary is null) throw new IOException("record_retirement_run_pending");
             if (!summary.RetiredMedia.Contains(RetirementContentKind.Logs))
-                _retirement.RetireLogsPage(Guid.NewGuid(), "host:history-retention", run.Value, "", 128);
+                _retirement.RetireLogsPage(Guid.NewGuid(), "host:history-retention", run, "", 128);
             if (!summary.RetiredMedia.Contains(RetirementContentKind.Images))
-                _retirement.RetireImagesPage(Guid.NewGuid(), "host:history-retention", run.Value, "", 128);
-            if (_retirement.RetireEmptyHistory(run.Value, saved.Revision, now)) { _after = run; _continueSweep = true; }
+                _retirement.RetireImagesPage(Guid.NewGuid(), "host:history-retention", run, "", 128);
+            if (_retirement.RetireEmptyHistory(run, saved.Revision, now)) { _after = run; _continueSweep = true; }
             SetFailure(null);
         }
         catch (IOException error) when (error.Message is "record_retirement_admission_blocked" or "record_retirement_run_pending" or
             "record_retirement_notification_pending" or "record_retirement_recovery_pending" or "record_retirement_recovery_changed" or
             "record_retirement_settings_changed" or "record_retirement_media_in_use")
         { if (error.Message != "record_retirement_media_in_use") _after = run; SetFailure(error.Message); }
+    }
+
+    // Only candidate IDs survive the read. Admission, media and settings are checked for each retirement.
+    internal static void ReadPage(Microsoft.Data.Sqlite.SqliteConnection connection, Guid? after,
+        DateTimeOffset cutoff, Queue<Guid> candidates)
+    {
+        using var command = DatabaseConnections.Command(connection, null, """
+            SELECT r.run_id FROM main.operations o INDEXED BY execution_start_retention_read
+            JOIN main.run_records r ON r.run_id=o.execution_run_id
+            WHERE o.operation_kind='execution.start' AND o.execution_attempt_ordinal=1
+                AND r.history_retired_at_utc_ticks IS NULL AND r.run_id>$0
+                AND julianday(o.created_at)<julianday($1) ORDER BY r.run_id LIMIT 32;
+            """, after?.ToString("D") ?? "", cutoff.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        using var rows = command.ExecuteReader();
+        while (rows.Read()) candidates.Enqueue(Guid.ParseExact(rows.GetString(0), "D"));
     }
 
     private void SetFailure(string? code)
