@@ -21,6 +21,27 @@ public sealed class SecretDocumentTests
     private const string Document = "tasks";
 
     [Fact]
+    public void ImageLinksCommitAsOneOwnedSet()
+    {
+        using var fixture = new ExtensionCatalogFixture();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDXsAAAAASUVORK5CYII=");
+        var info = ExtensionImageBytes.Inspect("image/png", png);
+        var payload = new ExtensionDocumentRows.Payload(Json(1));
+        DocumentCommit Save(string owner, long revision, string[] ids, bool insert = false)
+        {
+            var identity = ExtensionDocumentRows.Identity(Guid.NewGuid(), "editor", owner, Document, revision, payload.Sha256);
+            return fixture.Database.Write((db, tx) => ExtensionImageRows.Write(db, tx, identity, owner, Document, revision,
+                payload, ids, insert ? (info, png) : null), durable: true);
+        }
+        Assert.True(Save(Extension, 0, [info.Id], true).IsNew);
+        Assert.Throws<IOException>(() => Save("other-plugin", 0, [info.Id]));
+        Assert.Throws<IOException>(() => Save(Extension, 1, [info.Id, new string('a', 64)]));
+        Assert.True(Save(Extension, 1, [info.Id]).IsNew);
+        Assert.True(Save(Extension, 2, []).IsNew);
+        Assert.Throws<IOException>(() => Save(Extension, 3, [info.Id]));
+    }
+
+    [Fact]
     public void DocumentIdentityAndReplayUseTheCommittedBytes()
     {
         using var fixture = new ExtensionCatalogFixture();

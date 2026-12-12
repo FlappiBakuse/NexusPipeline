@@ -242,18 +242,12 @@ internal static class ExtensionImageRows
 
     internal static DocumentCommit Write(SqliteConnection connection, SqliteTransaction transaction,
         OperationIdentity identity, string extensionId, string name, long expectedRevision, ExtensionDocumentRows.Payload json,
-        IReadOnlyList<string> images, ExtensionImageContent? addition)
+        IReadOnlyList<string> images, (ExtensionImageInfo Info, byte[] Bytes)? addition)
     {
         var commit = ExtensionDocumentRows.Write(connection, transaction, identity, extensionId, name,
             expectedRevision, json);
         if (!commit.IsNew) return commit;
-        if (addition is not null) Insert(connection, transaction, identity.OperationId, extensionId, addition);
-        foreach (var id in images)
-        {
-            using var found = DatabaseConnections.Command(connection, transaction,
-                "SELECT 1 FROM main.extension_images WHERE extension_id=$0 AND image_id=$1;", extensionId, id);
-            if (found.ExecuteScalar() is null) throw new IOException("extension_image_unavailable");
-        }
+        if (addition is { } image) Insert(connection, transaction, identity.OperationId, extensionId, image);
         SetLinks(connection, transaction, extensionId, name, images);
         DatabaseConnections.Execute(connection, transaction, """
             DELETE FROM main.extension_images AS i WHERE extension_id=$0 AND NOT EXISTS(
@@ -269,18 +263,25 @@ internal static class ExtensionImageRows
     }
 
     internal static void SetLinks(SqliteConnection connection, SqliteTransaction transaction, string extensionId,
-        string documentName, IEnumerable<string> ids) => DatabaseConnections.Execute(connection, transaction,
-        "UPDATE main.extension_documents SET images_json=$0 WHERE extension_id=$1 AND name=$2;",
-        JsonSerializer.Serialize(ids.Order(StringComparer.Ordinal)), extensionId, documentName);
+        string documentName, IEnumerable<string> ids)
+    {
+        var updated = DatabaseConnections.Execute(connection, transaction, """
+            UPDATE main.extension_documents SET images_json=$0 WHERE extension_id=$1 AND name=$2
+            AND NOT EXISTS (
+                SELECT 1 FROM json_each($0) link WHERE NOT EXISTS (
+                    SELECT 1 FROM main.extension_images WHERE extension_id=$1 AND image_id=link.value));
+            """, JsonSerializer.Serialize(ids.Order(StringComparer.Ordinal)), extensionId, documentName);
+        if (updated != 1) throw new IOException("extension_image_unavailable");
+    }
 
     private static void Insert(SqliteConnection connection, SqliteTransaction transaction,
-        Guid operation, string extensionId, ExtensionImageContent addition)
+        Guid operation, string extensionId, (ExtensionImageInfo Info, byte[] Bytes) addition)
     {
         var info = addition.Info;
         DatabaseConnections.Execute(connection, transaction, """
             INSERT INTO main.extension_images(extension_id,image_id,content_type,size_bytes,operation_id,width,height,content)
             VALUES($0,$1,$2,$3,$4,$5,$6,$7) ON CONFLICT(extension_id,image_id) DO NOTHING;
-            """, extensionId, info.Id, info.ContentType, info.SizeBytes, operation, info.Width, info.Height, addition.Content.ToArray());
+            """, extensionId, info.Id, info.ContentType, info.SizeBytes, operation, info.Width, info.Height, addition.Bytes);
     }
 
     private static void RequireMetadata(ExtensionImageInfo info)

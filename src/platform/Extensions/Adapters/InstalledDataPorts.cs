@@ -115,9 +115,9 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
         try
         {
             var payload = new ExtensionDocumentRows.Payload(bytes);
-            var image = imageBytes is null ? null : new ExtensionImageContent(
-                ExtensionImageBytes.Inspect(addition!.ContentType, imageBytes), imageBytes);
-            if (image is not null && !ids.Contains(image.Info.Id, StringComparer.Ordinal))
+            (ExtensionImageInfo Info, byte[] Bytes)? image = imageBytes is null ? null :
+                (ExtensionImageBytes.Inspect(addition!.ContentType, imageBytes), imageBytes);
+            if (image is { } added && !ids.Contains(added.Info.Id, StringComparer.Ordinal))
                 throw new ArgumentException("extension_image_addition_unreferenced");
             using var use = consumption.Begin();
             var digest = ExtensionDocumentRows.Digest(JsonSerializer.SerializeToUtf8Bytes(new
