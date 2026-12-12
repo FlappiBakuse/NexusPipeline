@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
   color: var(--nx-capture-foreground); filter: drop-shadow(0 1px 2px var(--nx-capture-shadow));
 }
 .screenshot-actions nexus-icon-button {
-  --size: 28px; --nx-icon-border: transparent; --nx-surface-shadow: none; --nx-color-text: var(--nx-capture-foreground);
+  --size: var(--nx-action-height, 28px); --nx-icon-border: transparent; --nx-surface-shadow: none; --nx-color-text: var(--nx-capture-foreground);
 }
 .screenshot-state { position: relative; display: grid; place-items: center; color: var(--nx-capture-foreground); }
 .screenshot-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

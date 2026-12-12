@@ -53,7 +53,7 @@ registerMessages({ 实时日志: 'Live log', 前置: 'Pre-hook', 主任务: 'Mai
   justify-content: space-between;
   align-items: center;
   gap: 4px 8px;
-  padding: 5px 9px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
 }
@@ -65,7 +65,7 @@ registerMessages({ 实时日志: 'Live log', 前置: 'Pre-hook', 主任务: 'Mai
 .script-log-live .script-log-footer { display: flex; align-items: center; justify-content: space-between; min-height: 34px; color: var(--muted); font-size: 12px; }
 .script-log-live .script-log-toolbar { min-height: 41px; }
 @media (max-width: 480px) {
-  .script-log-live .script-log-toolbar { padding: 4px 6px; gap: 2px; }
+  .script-log-live .script-log-toolbar { padding: 0 12px; gap: 4px; }
   .script-log-live .script-log-tools, .script-log-live .script-log-roles { gap: 1px; }
   .script-log-live .script-log-roles button { font-size: 11px; padding: 0 3px; }
 }
@@ -76,9 +76,9 @@ registerMessages({ 实时日志: 'Live log', 前置: 'Pre-hook', 主任务: 'Mai
   gap: 4px;
   align-items: center;
 }
-.script-log-footer { border-top: 1px solid var(--border); padding: 3px 9px; }
+.script-log-footer { border-top: 1px solid var(--border); padding: 0 12px; }
 .script-log-roles button {
-  min-height: 26px;
+  min-height: var(--nx-action-height, 26px);
   padding: 1px 6px;
   border-color: transparent;
   border-radius: var(--nx-radius-sm);

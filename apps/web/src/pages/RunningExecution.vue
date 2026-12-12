@@ -132,16 +132,17 @@ registerMessages({
 header { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .run-heading { min-width: 0; flex: 1; }
 .run-heading > strong, .run-meta span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.run-heading > strong { font-size: 17px; line-height: 1.5; }
-.run-meta { display: flex; align-items: center; gap: 9px; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.run-heading > strong { font-size: 18px; line-height: 26px; }
+.run-meta { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 18px; }
 .phase, .progress-value { color: var(--lane-accent, var(--accent)); white-space: nowrap; }
+.phase { font-weight: 600; }
 .phase::before { display: inline-block; content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-inline-end: 5px; }
 .phase[data-tone="warning"] { color: var(--warn); }
 .phase[data-tone="danger"] { color: var(--bad); }
 time, .progress-value { font-variant-numeric: tabular-nums; }
-.progress-value { font-size: 17px; }
-header button { flex: none; min-height: var(--nx-control-height, 40px); padding-inline: 11px; font-size: 12px; box-shadow: none; }
-.run-progress { margin-top: 13px; flex: none; width: 100%; height: 3px; accent-color: var(--lane-accent, var(--accent)); }
+.progress-value { font-size: 18px; line-height: 26px; }
+header button { flex: none; min-height: var(--nx-control-height, 40px); padding-inline: 12px; font-size: 13px; box-shadow: none; }
+.run-progress { margin-top: 12px; flex: none; width: 100%; height: 3px; accent-color: var(--lane-accent, var(--accent)); }
 .run-progress::-webkit-progress-bar { background: var(--border); border-radius: var(--nx-radius-pill); }
 .run-progress::-webkit-progress-value { background: var(--lane-accent, var(--accent)); border-radius: inherit; }
 .run-progress { appearance: none; border: 0; }
@@ -161,16 +162,16 @@ header button { flex: none; min-height: var(--nx-control-height, 40px); padding-
 .running-item[data-split='true'] .running-overview[data-steps='false'] { grid-template-columns: minmax(0,1fr); }
 @media (max-width: 767px) {
   header { gap: 8px; }
-  header button { padding-inline: 8px; }
-  .run-heading > strong, .progress-value { font-size: 15px; }
+  header button { min-height: 44px; }
+  .run-heading > strong, .progress-value { font-size: 15px; line-height: 21px; }
   .run-meta { font-size: 11px; gap: 6px; }
   .run-meta .attempt { display: none; }
   .run-progress { margin-top: 8px; }
-  .running-content { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 10px; margin-top: 10px; }
-  .running-overview { grid-template-rows: clamp(125px, 22vh, 192px) 108px; gap: 10px; }
+  .running-content { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 12px; margin-top: 10px; }
+  .running-overview { grid-template-rows: clamp(104px, 18dvh, 158px) 118px; gap: 12px; }
   .running-overview[data-steps='false'] { grid-template-rows: clamp(155px, 26vh, 220px); }
 }
 @media (max-width: 767px) and (max-height: 710px) {
-  .running-overview { grid-template-rows: 110px 96px; }
+  .running-overview { grid-template-rows: 90px 110px; }
 }
 </style>

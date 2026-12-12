@@ -330,9 +330,9 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .launch-run, .launch-actions { display: flex; align-items: center; gap: 8px; }
-.launch-actions { justify-content: end; flex-wrap: wrap; width: 100%; }
+.launch-actions { gap: var(--nx-action-gap); justify-content: end; flex-wrap: wrap; width: 100%; }
 .target-controls, .target-controls label { display: grid; gap: 8px; min-width: 0; }
 .target-controls { grid-template-columns: minmax(0,1fr); gap: 18px; margin: 0; }
-.target-controls label { font-size: 13px; color: var(--muted); }
+.target-controls label { gap: var(--nx-form-label-gap); font-size: 12px; font-weight: 600; color: var(--muted); }
 .dispatch-hint { font-size: 13px; line-height: 1.6; }
 </style>

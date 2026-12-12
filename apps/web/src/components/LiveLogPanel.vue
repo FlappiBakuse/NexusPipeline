@@ -139,8 +139,8 @@ function scroll(): void {
   const element = panel.value?.viewport;
   if (element) follow.value = element.scrollHeight - element.clientHeight - element.scrollTop <= 24;
 }
-function setFollow(event: Event): void {
-  follow.value = (event.target as HTMLInputElement).checked;
+function setFollow(enabled: boolean): void {
+  follow.value = enabled;
   const element = panel.value?.viewport;
   if (element && follow.value) element.scrollTop = element.scrollHeight;
 }
@@ -167,13 +167,14 @@ onBeforeUnmount(() => {
       <ScriptLogPanel ref="panel" :hide-title="expanded" :title="t('实时日志')" :roles="roles" :selected="selectedRole" live
         @select="selectRole" @scroll="scroll">
         <template #tools>
-          <button type="button" class="log-expand" :aria-label="t('搜索日志')" :aria-pressed="searching" @click="toggleSearch">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <nexus-icon-button class="log-expand" :label="t('搜索日志')" :aria-pressed="searching" @click="toggleSearch">
+            <svg slot="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <circle cx="10" cy="10" r="6.5" /><path d="m15 15 6 6" />
             </svg>
-          </button>
-          <button v-show="!expanded" type="button" class="log-expand" :title="t('放大日志')" :aria-label="t('放大日志')"
-            @click="expanded = true">↗</button>
+          </nexus-icon-button>
+          <nexus-icon-button v-show="!expanded" class="log-expand" :label="t('放大日志')" @click="expanded = true">
+            <span slot="icon" aria-hidden="true">↗</span>
+          </nexus-icon-button>
         </template>
         <template v-if="searching" #search>
           <input ref="searchInput" v-model="query" type="search" :placeholder="t('搜索日志')" :aria-label="t('搜索日志')" @keydown.esc.stop="toggleSearch">
@@ -185,7 +186,7 @@ onBeforeUnmount(() => {
         <pre v-else><span v-if="value.omitted" class="omitted">{{ t('较早日志已折叠') }}</span>{{ matching }}</pre>
         <template #footer>
           <small>{{ lineCount }} {{ t('行日志') }}</small>
-          <label class="follow"><input type="checkbox" :checked="follow" @change="setFollow" />{{ t('跟随最新') }}</label>
+          <nexus-switch-setting class="follow" :title="t('跟随最新')" :value.prop="follow" @nexus-change="setFollow($event.detail.value)" />
         </template>
       </ScriptLogPanel>
     </Teleport>
@@ -196,14 +197,12 @@ onBeforeUnmount(() => {
 .run-log-panel { position: relative; min-width: 0; min-height: 0; }
 .expanded-log { min-width: 0; min-height: 0; }
 .omitted { display: block; color: var(--muted); }
-.follow { display: flex; align-items: center; justify-content: flex-end; gap: 5px; font-size: 11px; cursor: pointer; }
+.follow { min-height: 0; padding: 0; gap: 8px; border: 0; background: transparent; box-shadow: none; cursor: pointer; }
 .log-empty { display: flex; gap: 7px; align-items: center; justify-content: center; height: 100%; color: var(--muted); font-size: 13px; }
-.follow input { display: block; box-sizing: border-box; appearance: none; width: 28px; height: 16px; min-height: 0; margin: 0; border: 0; padding: 2px; border-radius: 12px; background: var(--border-strong); cursor: pointer; }
-.follow input::before { margin: 0; border: 0; transform: none; content: ''; display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--panel); }
-.follow input:checked { background: var(--accent); }
-.follow input:checked::before { transform: translateX(12px); }
-input[type=search] { width: calc(100% - 20px); margin: 4px 10px; min-height: 30px; height: 30px; font-size: 12px; }
-.log-expand {
-  display: grid; place-items: center; min-height: 28px; min-width: 28px; padding: 0; font-size: 13px; border: 0; background: transparent; box-shadow: none;
+input[type=search] { width: calc(100% - 24px); margin: 4px 12px; min-height: var(--nx-action-height, 32px); padding-inline: 12px; font-size: 13px; }
+.log-expand { --size: var(--nx-action-height, 28px); --nx-icon-border: transparent; --nx-surface-shadow: none; }
+.log-expand[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); border-radius: var(--nx-radius-sm); }
+@media (pointer: coarse) {
+  input[type=search] { font-size: 16px; }
 }
 </style>

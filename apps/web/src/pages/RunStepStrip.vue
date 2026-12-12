@@ -80,8 +80,8 @@ watch(() => props.visible, value => { if (!value) expanded.value = false; });
 <style scoped>
 .step-strip { min-width: 0; min-height: 0; }
 .step-card {
-  display: grid; grid-template-rows: auto auto minmax(0, 1fr); align-content: stretch; gap: 3px; width: 100%; height: 100%;
-  min-width: 0; min-height: 0; padding: 8px 10px; border: 0; box-shadow: none; border-radius: 0; color: var(--text); background: transparent; text-align: start;
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr); align-content: stretch; gap: 5px; width: 100%; height: 100%;
+  min-width: 0; min-height: 0; padding: 10px 12px; border: 0; box-shadow: none; border-radius: 0; color: var(--text); background: transparent; text-align: start;
 }
 .step-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; font-size: 12px; line-height: 17px; }
 .step-head span { color: var(--accent); font-variant-numeric: tabular-nums; }
@@ -109,7 +109,6 @@ watch(() => props.visible, value => { if (!value) expanded.value = false; });
   .step-strip[data-summary-limit="3"] .step-neighbors { grid-auto-rows: 26px; gap: 5px; }
 }
 @media (max-width: 767px) {
-  .step-card { padding: 6px 8px; }
   .step-neighbors { grid-auto-rows: minmax(0,1fr); }
   .step-entry { font-size: 11px; gap: 3px; }
 }
@@ -124,7 +123,7 @@ watch(() => props.visible, value => { if (!value) expanded.value = false; });
 }
 .step-timeline li {
   position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center;
-  gap: 8px; min-height: 42px; padding: 5px 8px 5px 6px; border-radius: var(--nx-radius-sm);
+  gap: 10px; min-height: 48px; padding: 6px; border-radius: var(--nx-radius-sm);
 }
 .step-timeline li[aria-current] { background: var(--accent-soft); }
 .timeline-marker {
@@ -144,5 +143,9 @@ watch(() => props.visible, value => { if (!value) expanded.value = false; });
 .timeline-name small { margin-inline-end: 6px; color: var(--muted); }
 .timeline-status, .step-pager { font-size: 12px; color: var(--muted); }
 .step-pager { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; width: 100%; }
-.step-pager > div { display: flex; gap: 6px; margin-inline-start: auto; }
+.step-pager > div { display: flex; gap: var(--nx-action-gap); margin-inline-start: auto; }
+.step-timeline li[aria-current] .timeline-status { color: var(--accent); }
+@media (max-width: 767px), (pointer: coarse) {
+  .step-pager button { min-height: 44px; }
+}
 </style>
