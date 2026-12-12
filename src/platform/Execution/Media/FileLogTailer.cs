@@ -193,18 +193,43 @@ internal sealed class FileLogTailer : IDisposable
             }
         }
         else if (length < file.Offset) throw new IOException("execution_log_offset_unknown");
+        // Keep only the verified overlap. The rest comes from the exact bytes delivered to the recorder.
+        var checkpointStart = Math.Max(0, length - CheckpointBytes);
+        var checkpoint = PrepareCheckpoint(input, expected, file.CheckpointOffset, file.Offset, length);
         input.Position = file.Offset;
         while (file.Offset < length)
         {
             var count = input.Read(buffer, 0, checked((int)Math.Min(8192, length - file.Offset)));
             if (count == 0) throw new IOException("execution_log_read_incomplete");
-            _activity.FileBytes(count); _raw.WriteFile(file.Epoch, file.Offset, buffer.AsSpan(0, count)); file.Offset += count;
+            _activity.FileBytes(count);
+            _raw.WriteFile(file.Epoch, file.Offset, buffer.AsSpan(0, count));
+            var start = Math.Max(file.Offset, checkpointStart);
+            if (start < file.Offset + count)
+                buffer.AsSpan((int)(start - file.Offset), (int)(file.Offset + count - start))
+                    .CopyTo(checkpoint.AsSpan((int)(start - checkpointStart)));
+            file.Offset += count;
         }
-        file.CheckpointOffset = Math.Max(0, file.Offset - CheckpointBytes);
-        var checkpointLength = checked((int)(file.Offset - file.CheckpointOffset));
-        if (file.Checkpoint.Length != checkpointLength) file.Checkpoint = new byte[checkpointLength];
-        input.Position = file.CheckpointOffset; input.ReadExactly(file.Checkpoint);
+        file.CheckpointOffset = checkpointStart;
+        file.Checkpoint = checkpoint;
         file.LastWriteTimeUtc = lastWrite; file.Sampled = true;
+    }
+
+    internal static byte[] PrepareCheckpoint(Stream input, byte[] previous, long previousStart, long verifiedEnd, long length)
+    {
+        var size = (int)Math.Min(length, CheckpointBytes);
+        var start = length - size;
+        var next = previous.Length == size ? previous : new byte[size];
+        var overlap = Math.Max(previousStart, start);
+        if (verifiedEnd > overlap)
+            previous.AsSpan(checked((int)(overlap - previousStart)), (int)(verifiedEnd - overlap))
+                .CopyTo(next.AsSpan((int)(overlap - start)));
+        if (start < previousStart && verifiedEnd > start)
+        {
+            // A truncation moved the window backwards into bytes outside the old checkpoint.
+            input.Position = start;
+            input.ReadExactly(next.AsSpan(0, (int)(Math.Min(previousStart, verifiedEnd) - start)));
+        }
+        return next;
     }
 
     internal async Task FinishAsync(string? stopFailure)

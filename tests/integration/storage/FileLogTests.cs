@@ -16,6 +16,37 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class FileLogTests
 {
+    [Theory]
+    [InlineData(0, 5000)]
+    [InlineData(65536, 65537)]
+    [InlineData(8192, 73728)]
+    [InlineData(100, 120)]
+    [InlineData(65536, 200000)]
+    public void RollsOnlyTheVerifiedLogSuffix(int verified, int length)
+    {
+        var bytes = Enumerable.Range(0, length).Select(i => (byte)(i % 251)).ToArray();
+        var previous = bytes.AsSpan(0, Math.Min(bytes.Length, 65536)).ToArray();
+        previous.AsSpan(verified).Fill(255);
+        using var input = new MemoryStream(bytes);
+        var window = FileLogTailer.PrepareCheckpoint(input, previous, 0, verified, length);
+        Assert.Equal(0, input.Position);
+        var start = length - window.Length;
+        var offset = Math.Max(start, verified);
+        bytes.AsSpan(offset).CopyTo(window.AsSpan(offset - start));
+        Assert.Equal(bytes.AsSpan(start).ToArray(), window);
+    }
+
+    [Fact]
+    public void RebuildsOnlyTheMissingPrefixAfterTruncation()
+    {
+        var original = Enumerable.Range(0, 70000).Select(i => (byte)(i % 251)).ToArray();
+        using var input = new MemoryStream(original, 0, 65000);
+        var previous = original[^65536..];
+        var window = FileLogTailer.PrepareCheckpoint(input, previous, 4464, 65000, 65000);
+        Assert.Equal(4464, input.Position);
+        Assert.Equal(original[..65000], window);
+    }
+
     [Theory(DisplayName = "Real File Selectors Skip Their Own Baselines And Use File Judgement While Preserving Pipe Bytes")]
     [InlineData("append", "logs/events.log", "file")]
     [InlineData("invalid-pipe", "logs/events.log", "file")]
