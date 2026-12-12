@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Threading.Channels;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Control;
@@ -53,7 +55,11 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
         try
         {
-            await SendAsync("tail", subscription.InitialTail);
+            var output = context.Response.BodyWriter;
+            Action authorize = () => request.Require(ControlCapability.LogsRead);
+            authorize();
+            WriteEvent(output, key, "tail", subscription.InitialTail);
+            await output.FlushAsync(deadline.Token);
             var available = subscription.Events.WaitToReadAsync(deadline.Token).AsTask();
             while (!deadline.IsCancellationRequested)
             {
@@ -64,7 +70,11 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
                 {
                     await heartbeat.CancelAsync();
                     if (!await available) return;
-                    while (subscription.Events.TryRead(out var frame)) await SendAsync("frame", frame);
+                    while (WriteReadyFrames(output, key, subscription.Events, authorize) != 0)
+                    {
+                        var flush = await output.FlushAsync(deadline.Token);
+                        if (flush.IsCompleted || flush.IsCanceled) return;
+                    }
                     available = subscription.Events.WaitToReadAsync(deadline.Token).AsTask();
                 }
                 else
@@ -76,15 +86,34 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
         catch (IOException) when (subscription.FailureCode is not null)
-        { await SendAsync("resync", new { reasonCode = subscription.FailureCode }); }
-
-        async Task SendAsync(string kind, object value)
         {
             request.Require(ControlCapability.LogsRead);
-            var message = JsonSerializer.Serialize(new { kind, key, data = value }, NotificationUseCases.Json);
-            await context.Response.WriteAsync("data: " + message + "\n\n", deadline.Token);
-            await context.Response.Body.FlushAsync(deadline.Token);
+            WriteEvent(context.Response.BodyWriter, key, "resync", new { reasonCode = subscription.FailureCode });
+            await context.Response.BodyWriter.FlushAsync(deadline.Token);
         }
+    }
+
+    internal static int WriteReadyFrames(IBufferWriter<byte> output, RunLogKey key, ChannelReader<LiveLogFrame> events, Action authorize)
+    {
+        var count = 0;
+        var bytes = 0;
+        while (count < 8 && bytes < 65536 && events.TryRead(out var frame))
+        {
+            authorize();
+            WriteEvent(output, key, "frame", frame);
+            bytes += frame.Bytes.Length;
+            count++;
+        }
+        return count;
+    }
+
+    private static void WriteEvent(IBufferWriter<byte> output, RunLogKey key, string kind, object value)
+    {
+        output.Write("data: "u8);
+        using var json = new Utf8JsonWriter(output);
+        JsonSerializer.Serialize(json, new { kind, key, data = value }, NotificationUseCases.Json);
+        json.Flush();
+        output.Write("\n\n"u8);
     }
 
     private static async Task StreamArchivedAsync(HttpContext context, AuthenticatedControlRequest request, RunLogKey key,
@@ -96,8 +125,8 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
         var tail = new LiveLogTail(key, frames.Length, log.Description.ObservedBytes, log.Description.IsComplete, log.PrefixOmitted, frames);
         request.Require(ControlCapability.LogsRead);
         context.Response.ContentType = "text/event-stream";
-        var message = JsonSerializer.Serialize(new { kind = "tail", key, data = tail }, NotificationUseCases.Json);
-        await context.Response.WriteAsync("data: " + message + "\n\n", context.RequestAborted);
+        WriteEvent(context.Response.BodyWriter, key, "tail", tail);
+        await context.Response.BodyWriter.FlushAsync(context.RequestAborted);
     }
 
     private static async Task StreamSimulationAsync(HttpContext context, AuthenticatedControlRequest request, RunLogKey key,
@@ -140,9 +169,8 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
         async Task SendAsync(string kind, object value)
         {
             request.Require(ControlCapability.LogsRead);
-            var message = JsonSerializer.Serialize(new { kind, key, data = value }, NotificationUseCases.Json);
-            await context.Response.WriteAsync("data: " + message + "\n\n", deadline.Token);
-            await context.Response.Body.FlushAsync(deadline.Token);
+            WriteEvent(context.Response.BodyWriter, key, kind, value);
+            await context.Response.BodyWriter.FlushAsync(deadline.Token);
         }
     }
 }

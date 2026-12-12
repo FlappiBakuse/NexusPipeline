@@ -15,6 +15,35 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class LiveLogTests
 {
+    [Fact]
+    public void BatchesOnlyReadyAuthorizedFrames()
+    {
+        var key = new RunLogKey(Guid.NewGuid(), Guid.NewGuid(), "test", RunLogRole.Main);
+        var events = System.Threading.Channels.Channel.CreateUnbounded<LiveLogFrame>();
+        var output = new System.Buffers.ArrayBufferWriter<byte>();
+        var checks = 0;
+        int Write() => NexusPipeline.Host.Control.Http.ExecutionReadControl.WriteReadyFrames(output, key, events.Reader,
+            () => { if (++checks > 9) throw new UnauthorizedAccessException(); });
+        Assert.Equal(0, Write());
+        for (var index = 1; index <= 9; index++)
+            Assert.True(events.Writer.TryWrite(new(index, index, "stdout", null, null, [(byte)index], false)));
+        Assert.Equal(8, Write());
+        Assert.Equal(1, Write());
+        Assert.True(events.Writer.TryWrite(new(10, 10, "stdout", null, null, [10], false)));
+        Assert.Throws<UnauthorizedAccessException>(() => Write());
+        var messages = Encoding.UTF8.GetString(output.WrittenSpan).Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(9, messages.Length);
+        for (var index = 0; index < messages.Length; index++)
+        {
+            Assert.StartsWith("data: ", messages[index]);
+            using var json = System.Text.Json.JsonDocument.Parse(messages[index][6..]);
+            var root = json.RootElement;
+            Assert.Equal("frame", root.GetProperty("kind").GetString());
+            Assert.Equal("main", root.GetProperty("key").GetProperty("role").GetString());
+            Assert.Equal(index + 1, root.GetProperty("data").GetProperty("sequence").GetInt32());
+        }
+    }
+
     [Theory(DisplayName = "An Actual Active Hook Tail Cannot Be Read As Main Or Another Attempt")]
     [InlineData(false)]
     [InlineData(true)]
