@@ -114,7 +114,13 @@ function mountEmulators(fixture: ReturnType<typeof emulatorFixture>) {
     root, actions, dispose() { app.unmount(); fixture.store.dispose(); root.remove(); actions.remove(); },
     button: (label: string) => [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!,
     cards: () => [...root.querySelectorAll<HTMLElement>('article.entity-card')],
-    add: async () => { actions.querySelector('button')!.click(); await nextTick(); }
+    add: async () => {
+      const empty = root.querySelector<HTMLButtonElement>('.page-empty button[slot=actions]');
+      const header = actions.querySelector('button');
+      expect([empty, header].filter(Boolean)).toHaveLength(1);
+      (empty ?? header)!.click();
+      await nextTick();
+    }
   };
 }
 function setField(input: HTMLInputElement, value: string): void {

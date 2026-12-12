@@ -114,7 +114,7 @@ test('validates before sending, mounts remote page actions, and returns to the s
     enter('first-token');
     form().requestSubmit();
     await vi.waitFor(() => {
-      expect(root.querySelector('#page-actions button')?.textContent).toContain('添加模拟器');
+      expect(root.querySelector('.emulators-page .page-empty button[slot=actions]')?.textContent).toContain('添加模拟器');
       expect(fixture.backgroundStarted).toBe(true);
       expect(form()).toBeNull();
       expect(fixture.connected).toBe(true);
@@ -130,7 +130,7 @@ test('validates before sending, mounts remote page actions, and returns to the s
     form().requestSubmit();
     await vi.waitFor(() => {
       expect(location.hash).toBe('#/scripts');
-      expect(root.querySelector('#page-actions .page-actions')).toBeTruthy();
+      expect(root.querySelector('.automation-empty button[slot=actions]')?.textContent).toContain('新建脚本实例');
       expect(form()).toBeNull();
     });
     fixture.setCoreOffline(true);
@@ -141,7 +141,7 @@ test('validates before sending, mounts remote page actions, and returns to the s
     reconnect()!.click();
     await vi.waitFor(() => {
       expect(location.hash).toBe('#/emulators');
-      expect(root.querySelector('#page-actions button')?.textContent).toContain('添加模拟器');
+      expect(root.querySelector('.emulators-page .page-empty button[slot=actions]')?.textContent).toContain('添加模拟器');
       expect(form()).toBeNull();
     });
   } finally {
