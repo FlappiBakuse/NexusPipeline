@@ -1,6 +1,7 @@
 {
   "group": "storage-scheduling",
   "classes": [
+    "NexusPipeline.StorageTests.WorkHistoryTests",
     "NexusPipeline.StorageTests.ActionRuntimeTests",
     "NexusPipeline.StorageTests.ScheduleLifetimeTests",
     "NexusPipeline.StorageTests.QueueRuntimeTests"
