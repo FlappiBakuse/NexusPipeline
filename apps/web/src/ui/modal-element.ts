@@ -2,7 +2,13 @@ import { NexusElement, elementAttributes } from './element-base.js';
 import { controlStyles } from './control-styles.js';
 import { ModalSurface, modalStyles, closeIcon } from './modal-surface.js';
 
-const styles = controlStyles + modalStyles;
+const styles = controlStyles + modalStyles + `
+.panel{height:var(--nx-modal-fixed-height,auto)}
+:host(.monitor-dialog) .panel{--_nexus-modal-inline-padding:24px}
+:host(.monitor-dialog) header,:host(.monitor-dialog) footer{padding-block:12px}
+:host(.monitor-dialog) .content{--nx-scroll-padding:0 24px 12px}
+.content{--_nexus-scroll-content-height:var(--nx-modal-content-height,auto)}
+`;
 
 export class NexusModalElement extends NexusElement {
   static readonly observedAttributes = [...elementAttributes('nexus-modal'), 'hidden'];

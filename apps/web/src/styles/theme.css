@@ -1,5 +1,8 @@
 :root {
   color-scheme: dark;
+  --nx-capture-background: #101924;
+  --nx-capture-foreground: #eef4fa;
+  --nx-capture-shadow: #060b12;
   --nx-dock-edge: 16px;
   --nx-dock-gap: 10px;
   --nx-dock-bar-height: 36px;

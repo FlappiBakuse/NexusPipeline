@@ -113,7 +113,9 @@ async function dock(page) {
   const debug = page.locator('#settings-debug');
   const toggle = name => debug.locator('nexus-switch-setting').filter({ has: page.getByText(name, { exact: true }) }).getByRole('switch');
   await debug.locator('.panel-heading').click();
+  await debug.getByRole('tab', { name: '性能调试' }).click();
   await toggle('显示前端性能信息浮标').click();
+  await debug.getByRole('tab', { name: '提示预览' }).click();
   const toastButton = debug.getByRole('button', { name: '触发信息 Toast' });
   const warnings = ['预览「配置诊断异常」提醒', '预览「数据库恢复受限」提醒', '预览「服务需重启」提示条'];
   for (const width of [1280, 820, 360]) {
@@ -186,17 +188,22 @@ async function running(page) {
     expectedSettingsRevision: settings.saved.revision, target: { kind: 'binding', bindingId } };
   const preview = await call('execution/preview', selection);
   assert.equal(preview.hasRunnable, true, JSON.stringify(preview));
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(address + '/#/dispatch');
   await page.locator('.app-shell').waitFor();
   const operation = randomUUID();
   active = { operation, ...await call('execution/start/' + operation, selection) };
   const item = page.locator('.running-item[data-run-id="' + active.runId + '"]');
-  await item.locator('.screenshot-panel').scrollIntoViewIfNeeded();
+  await item.locator('.screenshot-panel').waitFor();
   const measure = () => item.evaluate(element => {
     const log = element.querySelector('.script-log-live').getBoundingClientRect();
     const panel = element.querySelector('.screenshot-panel').getBoundingClientRect();
-    return { topDifference: panel.top - log.top, bottomDifference: panel.bottom - log.bottom, height: log.height,
+    const workspace = element.closest('.workspace');
+    const scroll = workspace.closest('.workspace-scroll').shadowRoot.querySelector('.viewport');
+    const cardBottom = element.closest('.dispatch-running').getBoundingClientRect().bottom;
+    return { outerScroll: scroll.scrollHeight - scroll.clientHeight,
+      bottomGap: workspace.getBoundingClientRect().bottom - parseFloat(getComputedStyle(workspace).paddingBottom) - cardBottom,
+      topDifference: panel.top - log.top, bottomDifference: panel.bottom - log.bottom, height: log.height, bottom: log.bottom,
       overflow: document.documentElement.scrollWidth - innerWidth };
   });
   const initial = await measure();
@@ -205,25 +212,31 @@ async function running(page) {
   const frame = await image.evaluate(element => [element.naturalWidth, element.naturalHeight]);
   assert.equal(frame[0] / frame[1], 16 / 9);
   const loaded = await measure();
-  const handle = item.locator('.log-resize');
-  await handle.scrollIntoViewIfNeeded();
-  const box = await handle.boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down(); await page.mouse.move(box.x + box.width / 2, box.y + 48); await page.mouse.up();
-  const resized = await measure();
-  state.running = { initial, loaded, resized, frame };
-  for (const row of [initial, loaded, resized]) assert.deepEqual([row.topDifference, row.bottomDifference, row.overflow], [0, 0, 0]);
-  assert.ok(resized.height > loaded.height);
+  state.running = { initial, loaded, frame };
+  for (const row of [initial, loaded]) {
+    assert.deepEqual([row.topDifference, row.bottomDifference, row.overflow], [0, 0, 0]);
+    assert.equal(row.outerScroll, 0);
+    assert(Math.abs(row.bottomGap) <= 1);
+    assert(row.bottom <= 720);
+  }
+  assert.equal(initial.height, loaded.height);
+  await item.getByRole('button', { name: '放大日志' }).click();
+  const log = page.getByRole('dialog', { name: '实时日志' });
+  assert.equal((await log.boundingBox()).width, 960);
+  assert.equal((await log.boundingBox()).height, 452);
+  await log.getByRole('button', { name: '关闭' }).last().click();
   await item.getByRole('button', { name: '立即刷新' }).waitFor();
   await item.getByRole('button', { name: '暂停预览' }).waitFor();
   await shot(page, '05-running-log-screenshot-aligned.png');
   await item.getByRole('button', { name: '暂停预览' }).click();
-  await image.waitFor({ state: 'detached' });
+  assert(await image.isVisible());
   const pausedAt = frameRequests;
   await delay(5200);
   assert.equal(frameRequests, pausedAt);
+  const resumed = page.waitForResponse(response => /\/media\/previews\/[^/]+\/frame$/.test(new URL(response.url()).pathname),
+    { timeout: 4000 });
   await item.getByRole('button', { name: '继续预览' }).click();
-  await image.waitFor({ timeout: 4000 });
+  await resumed;
   const refreshed = page.waitForRequest(request => /\/media\/previews\/[^/]+\/frame$/.test(new URL(request.url()).pathname),
     { timeout: 4000 });
   await item.getByRole('button', { name: '立即刷新' }).click();
@@ -250,6 +263,16 @@ try {
   page.setDefaultTimeout(12000);
   observe(page, [403, 409]);
   await dock(page);
+  await page.setViewportSize({ width: 1280, height: 681 });
+  state.headings = {};
+  for (const route of ['dashboard', 'queues', 'scripts', 'users', 'emulators', 'history', 'plugins', 'notifications', 'settings', 'dispatch']) {
+    await page.evaluate(next => { location.hash = '#/' + next; }, route);
+    const heading = page.locator('.workspace-scroll[data-page="' + route + '"] .workspace-header h1');
+    await heading.waitFor();
+    const { x, y } = await heading.boundingBox();
+    state.headings[route] = { x, y };
+    assert.deepEqual(state.headings[route], state.headings.dashboard, route);
+  }
   await running(page);
   assert.deepEqual(state.consoleErrors, []);
   state.status = 'PASS';

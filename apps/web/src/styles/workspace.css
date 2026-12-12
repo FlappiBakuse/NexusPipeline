@@ -1,6 +1,6 @@
 .app-page {
   display: grid;
-  gap: 16px;
+  gap: var(--workspace-card-gap);
   animation: page-enter 220ms var(--nx-motion-ease);
 }
 .app-page[style*='display: none'] {

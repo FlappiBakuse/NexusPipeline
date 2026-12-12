@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { checkRunMonitor } from './run-monitor-layout.mjs';
+import { checkDashboard, dashboardBundle, dashboardToday, fixtureRecords, fixtureSummary, realActivityFixture } from './dashboard-layout-browser.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -6,13 +8,18 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [dist, edge, playwright, output] = process.argv.slice(2);
+const [dist, edge, playwright, output, activityRoot] = process.argv.slice(2);
 assert([dist, edge, playwright, output].every(value => value && path.isAbsolute(value)),
   'Pass absolute Vite output, Edge executable, playwright-core entry, and screenshot directory paths');
 await mkdir(output, { recursive: true });
 const { chromium } = await import(pathToFileURL(playwright).href);
+const activity = activityRoot ? await realActivityFixture(activityRoot) : undefined;
 
 const instanceId = '49e0b5ce-c715-4c9e-b111-ce7f99b20526';
+const genericRunId = '841de55f-0da9-4f0d-8dd6-e5291e34cabf';
+const scriptRunId = '6d103438-a3b1-410c-b348-32bba15934b6';
+const frameId = 'f61ace40-f0bc-4de9-9f31-f42669a0f9b3';
+const framePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQSjvzHwAEVgJUNpk8fQAAAABJRU5ErkJggg==', 'base64');
 const createdAt = '2026-12-07T00:00:00Z';
 const backupSummary = { createdAt, accountCount: 5, scriptCount: 7, bindingCount: 8, historyCount: 35 };
 const values = { autoStart: false, desktop: { mode: 'browser', minimizeToTray: true, openOnStartup: false },
@@ -49,9 +56,9 @@ function runningSimulation(enabled, scene) {
   return enabled ? { enabled, scene, runId: randomUUID() } : { enabled, scene: null, runId: null };
 }
 
-function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = false, warnings = false, frontend = false }) {
+function scenario({ theme, enabled, profile = 'off', locale = 'zh-CN', remote = false, warnings = false, frontend = false, monitor = false, dashboard = false, empty = false }) {
   return { enabled, profile, historyScale: 600, seedMode: 'fixed', remote, warnings, processId: 1100,
-    generation: randomUUID(), operationId: null, restartDelay: 250, frontend,
+    generation: randomUUID(), operationId: null, restartDelay: 250, frontend, monitor, dashboard, empty, frameReady: false,
     sequence: 1, executionRevision: 0, executionSpeed: 'fast', executionOutcome: 'seeded', invalidRunningReceipt: false,
     running: runningSimulation(profile === 'light' || profile === 'heavy', 'mid'), streams: new Set(),
     interface: { revision: 1, operationId: instanceId, values: { theme, locale, dashboardCards: ['status', 'running'],
@@ -81,10 +88,23 @@ function active() {
     tasks: [{ taskId: 'test', title: '示例任务', isSelected: true, isEnabled: true, dependencies: [],
       state: index === 0 || finishing ? 'succeeded' : index === 1 ? 'running' : 'pending' }], logRoles: ['main'] }));
   if (mock.trailingSkip) steps.forEach((step, index) => { step.phase = index === 3 ? 'skipped' : 'restored'; });
-  return { revision: mock.executionRevision, items: [{ operationId: instanceId, runId: mock.running.runId, attemptId: instanceId,
+  if (mock.monitor) {
+    const seed = steps[1];
+    steps.splice(0, steps.length, ...Array.from({ length: 18 }, (_, index) => ({ ...seed, stepId: 'queue-step-' + (index + 1),
+      scriptId: 'script-' + (index + 1), phase: index < 7 ? 'restored' : index === 7 ? 'running' : 'pending',
+      tasks: Array.from({ length: 8 }, (_, task) => ({ ...seed.tasks[0], taskId: 'task-' + (task + 1),
+        title: '任务 ' + (task + 1), state: task < 1 ? 'succeeded' : task === 1 ? 'running' : 'pending' })) })));
+  }
+  const items = [{ operationId: instanceId, runId: mock.running.runId, attemptId: instanceId,
     ordinal: mock.running.scene === 'retry' ? 2 : 1, phase: finishing ? 'collecting' : 'running', canCancel: false,
     cancellationRequested: false, steps, display: { targetKind: 'queue', targetId: 'demo', targetName: '前端验收模拟队列',
-      mode: 'manual', maximumAttempts: 3 } }] };
+      mode: 'manual', maximumAttempts: 3 } }];
+  if (mock.monitor) items.push({ ...items[0], runId: genericRunId,
+    steps: [{ ...steps[7], stepId: 'generic-step', tasks: [], dependsOn: [] }],
+    display: { ...items[0].display, targetKind: 'script', targetName: '通用脚本 · 本地备份' } });
+  if (mock.monitor) items.push({ ...items[0], runId: scriptRunId, steps: [steps[7]],
+    display: { ...items[0].display, targetKind: 'script', targetName: '专项脚本验收' } });
+  return { revision: mock.executionRevision, items };
 }
 
 async function jsonBody(request) {
@@ -95,7 +115,7 @@ async function jsonBody(request) {
 
 function liveLogs(response, route) {
   const [, runId, attemptId, stepId, role] = /^\/control\/v1\/execution\/runs\/([^/]+)\/attempts\/([^/]+)\/logs\/([^/]+)\/([^/]+)\/events$/.exec(route) ?? [];
-  assert.equal(runId, mock.running.runId);
+  assert(runId === mock.running.runId || (mock.monitor && [genericRunId, scriptRunId].includes(runId)));
   assert.equal(attemptId, instanceId);
   const key = { runId, attemptId, stepId, role };
   const bytes = Buffer.from('[debug] ' + mock.running.scene + ': synthetic step update 1\n').toString('base64');
@@ -113,11 +133,38 @@ async function mockControl(request, response, route) {
   if (mock.remote && request.headers.authorization !== 'Bearer fixture-token') return json({ code: 'unauthorized' }, 401);
   if (route.startsWith('/control/v1/execution/runs/')) return liveLogs(response, route);
   const frontendBase = '/control/v1/extensions/' + frontendId + '/frontend/' + mock.generation;
+  if (mock.dashboard && activity) {
+    const base = '/control/v1/extensions/game-activities/frontend/' + mock.generation;
+    if (route === base + '/assets') return json(activity.assets);
+    if (route === base + '/identity') return json({ activationId: mock.generation });
+    if (route === base + '/invoke/read-state') return json(activity.state);
+    if (route === base + '/invoke/read-feed') {
+      const { input } = await jsonBody(request);
+      return json({ revision: 1, feed: activity.feeds.find(feed => feed.id === input.feedId) });
+    }
+    const cover = route.startsWith(base + '/images/') && activity.image[route.split('/').at(-1)];
+    if (cover) {
+      response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': cover.length });
+      return response.end(cover);
+    }
+  }
   if (mock.frontend && route === frontendBase + '/assets') return json({ entry: frontendAsset, styles: [] });
   if (mock.frontend && route === frontendBase + '/identity') return json({ activationId: mock.generation });
   switch (route) {
+    case '/control/v1/media/previews': {
+      const identity = await jsonBody(request);
+      return mock.frameReady && identity.runId !== genericRunId
+        ? json({ previewId: frameId, runId: identity.runId, attemptId: identity.attemptId, source: 'pc_game' })
+        : json({ code: 'media_waiting_for_game' }, 409);
+    }
+    case '/control/v1/media/previews/' + frameId + '/frame':
+      response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': framePng.length, 'X-Captured-At': createdAt });
+      return response.end(framePng);
+    case '/control/v1/media/previews/' + frameId + '/close': return json({});
     case '/control/v1/capabilities': return json({ instanceId, hostVersion: '0.18.0', capabilities: [
-      'settings.read', 'settings.write', 'execution.read', 'automation.read', 'maintenance.restart', 'logs.read'
+      'settings.read', 'settings.write', 'execution.read', 'automation.read', 'maintenance.restart', 'logs.read',
+      ...(mock.empty ? ['records.read', 'extensions.read', 'automation.write'] : []),
+      ...(mock.monitor ? ['media.preview.grant', 'execution.start', 'execution.preview'] : []), ...(mock.dashboard ? ['records.read'] : [])
     ] });
     case '/control/v1/events/snapshot': return json(snapshot());
     case '/control/v1/events': {
@@ -128,7 +175,15 @@ async function mockControl(request, response, route) {
       response.on('close', () => streams.delete(response));
       return;
     }
-    case '/control/v1/automation': return json({ catalogRevision: 1, bundle, roots: [], revisions: [] });
+    case '/control/v1/automation': return json({ catalogRevision: 1, bundle: mock.dashboard ? { ...bundle, ...dashboardBundle } : bundle, roots: [], revisions: [] });
+    case '/control/v1/records/summary/days': return json(mock.empty ? { ...fixtureSummary(request), days: [] } : fixtureSummary(request));
+    case '/control/v1/records/summary/users': return json({ users: [] });
+    case '/control/v1/extensions/clients': return json({ clientId: instanceId,
+      token: '4'.repeat(64), expiresAt: '2026-12-13T00:30:00Z' });
+    case '/control/v1/extensions/clients/retire': return response.writeHead(204).end();
+    case '/control/v1/records': return json(mock.empty ? { items: [] } : fixtureRecords());
+    case '/control/v1/extensions/local': return json({ items: [], notice: null });
+    case '/control/v1/extensions': return json({ items: [], hasReleaseTrust: false });
     case '/control/v1/settings': return json({ saved: { revision: 1, values }, effective: values,
       restartReasons: mock.warnings ? ['service.webPort'] : [] });
     case '/control/v1/settings/interface': return json(mock.interface);
@@ -145,7 +200,8 @@ async function mockControl(request, response, route) {
       storage: mock.warnings ? { mode: 'recovery', localActions: false,
         diagnostics: [{ fileName: 'service.json', line: 4, code: 'fixture' }], database: {} } : undefined });
     case '/control/v1/extensions/frontend': return json({ connectionKind: mock.remote ? 'remote' : 'local',
-      extensions: mock.frontend ? [{ activationId: mock.generation, manifest: frontendManifest }] : [] });
+      extensions: mock.frontend ? [{ activationId: mock.generation, manifest: frontendManifest }] :
+        mock.dashboard && activity ? [{ activationId: mock.generation, manifest: activity.manifest }] : [] });
     case '/control/v1/execution/active': return json(active());
     case '/control/v1/debug/state': return json(mock.enabled ? { debugEnabled: true, activeProfile: mock.profile,
       instanceId, generation: mock.generation, operationId: mock.operationId,
@@ -214,6 +270,7 @@ async function open(browser, input, check) {
   const page = await context.newPage();
   try {
     page.on('pageerror', error => consoleErrors.push(error.message));
+    if (mock.dashboard) await page.clock.setFixedTime(dashboardToday);
     await page.goto('http://127.0.0.1:' + server.address().port + '/#/settings');
     if (mock.remote) {
       await page.getByLabel('远程访问令牌').fill('fixture-token');
@@ -224,6 +281,7 @@ async function open(browser, input, check) {
     await check(page);
     assert.equal(await page.locator('select').count(), 0);
   } catch (error) {
+    await page.screenshot({ path: path.join(output, 'failure.png'), animations: 'disabled' });
     const notices = await page.locator('.debug-reconnecting, nexus-toast').allTextContents();
     console.error({ input, notices, profile: mock.profile, processId: mock.processId, calls: mock.methods.slice(-20), consoleErrors });
     throw error;
@@ -438,6 +496,45 @@ async function checkWarningPill(pill, colorProperty, label) {
 let browser;
 try {
   browser = await chromium.launch({ executablePath: edge, chromiumSandbox: false, downloadsPath: output });
+  await open(browser, { theme: 'dark', enabled: false, dashboard: true, viewport: { width: 1280, height: 1040 } },
+    async page => {
+      await checkDashboard(page, capture, Boolean(activity));
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.locator('a[href="#/history"]').click();
+      const hint = page.locator('.history-prompt nexus-empty-state');
+      await hint.waitFor();
+      assert(await hint.evaluate(el => {
+        const box = el.getBoundingClientRect(), panel = el.parentElement.getBoundingClientRect();
+        return Math.abs(box.top + box.bottom - panel.top - panel.bottom) <= 2;
+      }));
+      await capture(page, 'history-prompt.png');
+    });
+  await open(browser, { theme: 'dark', enabled: true, profile: 'light', monitor: true, viewport: { width: 1280, height: 681 } }, async page => {
+    await checkRunMonitor(page, capture, () => { mock.frameReady = true; });
+  });
+  await open(browser, { theme: 'dark', enabled: false, empty: true, viewport: { width: 1280, height: 720 } }, async page => {
+    for (const [route, selector] of [['history', '.history-filters'], ['plugins', '.plugin-search'],
+      ['scripts', '.entity-card'], ['dispatch', '.running-item']]) {
+      await page.locator('#main-navigation a[href="#/' + route + '"]').click();
+      const workspace = page.locator('.workspace-scroll[data-page=' + route + ']');
+      const blank = workspace.locator('.app-page:visible .page-empty, .app-page:visible .running-empty');
+      await blank.waitFor();
+      const icon = blank.locator('nexus-icon[slot=icon]');
+      await icon.locator('svg').waitFor();
+      assert.deepEqual(await icon.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.borderTopWidth, style.backgroundImage, style.backgroundColor];
+      }), ['0px', 'none', 'rgba(0, 0, 0, 0)']);
+      assert.equal(await workspace.locator(selector + ':visible').count(), 0);
+      const header = await workspace.locator('.workspace-header').boundingBox();
+      assert.equal(header.height, 50);
+      assert.equal(Math.round((await blank.boundingBox()).y - header.y - header.height), 16);
+      await capture(page, 'empty-' + route + '.png');
+    }
+    await page.setViewportSize({ width: 390, height: 820 });
+    await page.locator('.mobile-topbar .menu-toggle').waitFor();
+    await capture(page, 'empty-mobile.png');
+  });
   await open(browser, { theme: 'light', enabled: true, frontend: true }, async page => {
     await page.locator('body[data-restart-probe=active]').waitFor();
     await openDebug(page);
@@ -593,7 +690,7 @@ try {
       await page.locator('.debug-running-step').getByText('重试等待中').waitFor();
       assert.deepEqual(mock.runningWrites, [{ enabled: true, scene: 'retry' }]);
       await page.getByRole('link', { name: '今日概览' }).click();
-      await page.getByRole('region', { name: '今日概览' }).getByText('前端验收模拟队列', { exact: true }).first().waitFor();
+      await page.getByRole('region', { name: '今日概览' }).getByRole('heading', { name: '今日脉冲' }).waitFor();
       if (theme === 'light') {
         await page.setViewportSize({ width: 1280, height: 800 });
         await collapse.first().click();
@@ -613,7 +710,7 @@ try {
       }
       await page.getByRole('link', { name: '运行中心' }).click();
       await page.getByRole('region', { name: '运行中心' }).getByText('前端验收模拟队列', { exact: true }).first().waitFor();
-      const log = page.locator('.run-log-resizable');
+      const log = page.locator('.run-log-panel');
       await log.scrollIntoViewIfNeeded();
       await log.getByText('[debug] retry: synthetic step update 1').waitFor();
       if (theme === 'light') {
@@ -621,7 +718,7 @@ try {
         mock.executionRevision++;
         publish();
         await page.locator('.run-steps [data-phase=skipped]').waitFor();
-        await log.getByText('(暂无日志输出)', { exact: true }).waitFor();
+        await log.getByText('暂无日志输出', { exact: true }).waitFor();
         assert.equal(mock.methods.some(method => method.endsWith('/logs/step-4/main/events')), false);
       }
       await page.locator('a[href="#/settings"]').click();

@@ -1,5 +1,6 @@
-import { locale, t } from '../app/locale';
-import { currentStep, finishedSteps, type ActiveRun } from '../control/execution';
+import { locale, registerMessages, t } from '../app/locale';
+import { currentStep, finishedSteps, type ActiveRun, type RunTask } from '../control/execution';
+import { taskTitle } from '../control/extension-metadata';
 import type { AutomationBundle } from '../control/wire.generated';
 
 const phases: Record<string, string> = {
@@ -20,6 +21,33 @@ const phases: Record<string, string> = {
   stopping: '停止中',
   reconciliationRequired: '需要核对'
 };
+
+const taskLabels: Record<string, string> = {
+  succeeded: '完成', running: '运行中', pending: '等待运行', failed: '失败', partial: '部分完成',
+  skipped: '已跳过', satisfied: '已满足', inapplicable: '不适用', notExecuted: '未执行', unknown: '未确认', unverified: '未核验'
+};
+
+registerMessages({
+  完成: 'Completed', 部分完成: 'Partially completed', 已满足: 'Already satisfied',
+  未确认: 'Unconfirmed', 未核验: 'Unverified', 未执行: 'Not executed'
+});
+
+export interface RunMonitorStep {
+  id: string;
+  title: string;
+  label: string;
+  phase: string;
+  appearance: 'current' | 'done' | 'failed' | 'warning' | 'pending';
+}
+
+export function runMonitorTask(task: RunTask): RunMonitorStep {
+  const phase = !task.isSelected ? 'unverified'
+    : task.completionKind && task.completionKind !== 'completed' ? task.completionKind : task.state;
+  const appearance = phase === 'running' ? 'current'
+    : ['succeeded', 'satisfied', 'skipped'].includes(phase) ? 'done'
+      : phase === 'failed' ? 'failed' : ['partial', 'unknown', 'unverified'].includes(phase) ? 'warning' : 'pending';
+  return { id: task.taskId, title: taskTitle(task, locale.value), label: t(taskLabels[phase] ?? '未执行'), phase, appearance };
+}
 
 export function runPhase(value: string): string {
   return t(phases[value] || value);

@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
-import { currentStep, finishedSteps, type ActiveRun } from '../control/execution';
+import { currentStep, type ActiveRun } from '../control/execution';
 import type { LiveLogs } from '../control/live-logs';
 import LiveLogPanel from '../components/LiveLogPanel.vue';
 import LiveScreenshotPanel from '../components/LiveScreenshotPanel.vue';
 import { readLiveScreenshot } from '../control/live-screenshot';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
-import LiveTaskSteps from './LiveTaskSteps.vue';
+import RunStepStrip from './RunStepStrip.vue';
 import { t, registerMessages } from '../app/locale';
-import { runPhase, runAttempt, runPhaseTone, runProgress, runScriptName, runTitle } from './execution-text';
+import { runPhase, runAttempt, runPhaseTone, runMonitorTask, runProgress, runScriptName, runTitle, type RunMonitorStep } from './execution-text';
 
-const props = defineProps<{ store: AppStore; run: ActiveRun; visible: boolean; cancelling: boolean; cancelBlocked: boolean }>();
+const props = defineProps<{ store: AppStore; run: ActiveRun; visible: boolean; split: boolean; cancelling: boolean; cancelBlocked: boolean }>();
 const emit = defineEmits<{ cancel: [run: ActiveRun] }>();
 const current = computed(() => currentStep(props.run));
 const liveStep = computed(() => {
@@ -27,6 +27,46 @@ function stepLabel(scriptId: string, userId: string | null): string {
   const user = bundle.value?.users.find(item => item.id === userId)?.name;
   return user ? script + ' · ' + user : script;
 }
+const intakeAllowed = computed(() => !!liveStep.value && !stopping.value
+  && props.store.can('media.preview.grant') && ['preparing', 'running'].includes(props.run.phase));
+const queueSteps = computed<RunMonitorStep[]>(() => queue.value ? props.run.steps.map(step => ({
+  id: step.stepId,
+  title: stepLabel(step.scriptId, step.userId ?? null),
+  label: runPhase(step.phase === 'restored' ? 'completed' : step.phase),
+  phase: step.phase,
+  appearance: step.phase === 'restored' || step.phase === 'skipped' ? 'done'
+    : step === liveStep.value ? 'current' : 'pending'
+})) : []);
+const taskSteps = computed(() => current.value?.tasks.filter(task => task.isEnabled).map(runMonitorTask) ?? []);
+const hasBothSteps = computed(() => !!(queueSteps.value.length && taskSteps.value.length));
+const summaryLimit = computed(() => !props.split ? 3 : hasBothSteps.value ? 2 : 5);
+const startedAt = computed(() => {
+  const times = props.run.steps.flatMap(step => step.invocations?.map(item => Date.parse(item.startedAt ?? '')) ?? []);
+  return Math.min(...times.filter(Number.isFinite));
+});
+const clock = ref(Date.now());
+watch([startedAt, () => props.visible], ([start, visible], _, cleanup) => {
+  if (!visible || !Number.isFinite(start)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function tick() {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    clock.value = Date.now();
+    timer = setTimeout(tick, 1000 - Math.max(0, clock.value - start) % 1000);
+  }
+  document.addEventListener('visibilitychange', tick);
+  tick();
+  cleanup(() => {
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', tick);
+  });
+}, { immediate: true });
+const elapsed = computed(() => {
+  if (!Number.isFinite(startedAt.value)) return '';
+  const seconds = Math.max(0, Math.floor((clock.value - startedAt.value) / 1000));
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(n => String(n).padStart(2, '0')).join(':');
+});
 const identity = computed(() =>
   liveStep.value
     ? { runId: props.run.runId, attemptId: props.run.attemptId, stepId: liveStep.value.stepId }
@@ -38,195 +78,99 @@ registerMessages({
   手动: 'Manual',
   自动: 'Automatic',
   取消运行: 'Cancel run',
-  '当前：': 'Current: ',
   第: 'Attempt',
   次: '',
+  查看全部队列步骤: 'View all queue steps', 查看全部任务步骤: 'View all task steps',
+  任务步骤: 'Task steps', 通用脚本: 'General script',
   队列步骤进度: 'Queue step progress',
   '正在停止…': 'Stopping…'
 });
 </script>
 
 <template>
-  <article class="running-item" :data-run-id="run.runId">
+  <article class="running-item" :data-run-id="run.runId" :data-split="split">
     <header>
-      <div class="run-title">
-        <span class="phase-dot" :data-tone="runPhaseTone(run.phase)" aria-hidden="true"></span>
-        <strong>{{ runTitle(run) }}</strong>
-        <nexus-badge :tone="queue ? 'info' : 'neutral'" :label="t(queue ? '调度队列' : '脚本实例')" />
-        <nexus-badge
-          v-if="run.display"
-          tone="neutral"
-          :label="t(run.display.mode === 'auto' ? '自动' : '手动')"
-        />
-        <nexus-badge :tone="runPhaseTone(run.phase)" :label="runPhase(run.phase)" />
+      <div class="run-heading">
+        <strong :title="runTitle(run)">{{ runTitle(run) }}</strong>
+        <div class="run-meta">
+          <b class="phase" :data-tone="runPhaseTone(run.phase)">{{ runPhase(run.phase) }}</b>
+          <span>{{ t(queue ? '调度队列' : taskSteps.length ? '脚本实例' : '通用脚本') }}<template v-if="run.display">
+            · {{ t(run.display.mode === 'auto' ? '自动' : '手动') }}</template></span>
+          <time v-if="elapsed">{{ elapsed }}</time>
+          <span class="attempt">{{ runAttempt(run) }}</span>
+        </div>
       </div>
-      <button
-        v-if="run.phase !== 'reconciliationRequired'"
-        class="danger"
-        type="button"
+      <strong class="progress-value">{{ progress }}%</strong>
+      <button v-if="run.phase !== 'reconciliationRequired'" class="danger" type="button"
         :disabled="cancelBlocked || stopping || !run.canCancel || !store.can('execution.cancel')"
-        @click="emit('cancel', run)"
-      >
-        {{ t(stopping ? '正在停止…' : '取消运行') }}
-      </button>
+        @click="emit('cancel', run)"><span aria-hidden="true">□</span> {{ t(stopping ? '正在停止…' : '取消运行') }}</button>
     </header>
-    <p class="current-step">
-      {{ t('当前：') }}{{ runScriptName(run, bundle?.scripts) }} · {{ runAttempt(run) }}
-    </p>
-    <div
-      class="run-progress"
-      role="progressbar"
-      :aria-label="t('运行进度')"
-      :aria-valuenow="progress"
-      :data-tone="runPhaseTone(run.phase)"
-      aria-valuemin="0"
-      aria-valuemax="100"
-    >
-      <span :style="{ width: progress + '%' }" />
+    <progress class="run-progress" :value="progress" max="100" :aria-label="t('运行进度')" />
+
+    <div class="running-content">
+        <div class="running-overview" :data-steps="!!(queueSteps.length || taskSteps.length)">
+          <div v-if="queueSteps.length || taskSteps.length" class="running-steps" :data-both="hasBothSteps">
+            <RunStepStrip v-if="queueSteps.length" class="run-steps" :title="t('队列步骤进度')" :current-name="runScriptName(run, bundle?.scripts)" :label="t('查看全部队列步骤')"
+              :steps="queueSteps" :visible="visible" :summary-limit="summaryLimit" />
+            <RunStepStrip v-if="taskSteps.length" :title="t('任务步骤')" :label="t('查看全部任务步骤')"
+              :steps="taskSteps" :visible="visible" :summary-limit="summaryLimit" />
+          </div>
+          <LiveScreenshotPanel :key="run.attemptId + '/' + (current?.stepId ?? '') + '/' + (current?.invocationOrdinal ?? 0)"
+            :read="readScreenshot" :visible="visible" :allowed="intakeAllowed" />
+        </div>
+        <LiveLogPanel :key="(current?.stepId || '') + '/' + (current?.invocationOrdinal || 0)"
+          :subscribe="subscribeLog" v-bind="identity && run.phase !== 'reconciliationRequired' ? { identity } : {}"
+          :roles="liveStep?.logRoles || []" :visible="visible" />
     </div>
-    <section v-if="queue && run.steps.length" class="run-steps">
-      <strong>{{ t('队列步骤进度') }} ({{ finishedSteps(run) }}/{{ run.steps.length }})</strong>
-      <nexus-scroll-area direction="horizontal" :label="t('队列步骤进度')">
-        <ol>
-          <li v-for="(step, index) in run.steps" :key="step.stepId"
-            :data-phase="step.phase" :aria-current="step === current && !['restored', 'skipped', 'notExecuted', 'pending'].includes(step.phase) ? 'step' : undefined">
-            <span>{{ index + 1 }}. {{ stepLabel(step.scriptId, step.userId) }}</span>
-            <small>{{ runPhase(step.phase === 'restored' ? 'completed' : step.phase) }}</small>
-          </li>
-        </ol>
-      </nexus-scroll-area>
-    </section>
-    <LiveTaskSteps v-if="current?.tasks.length" :tasks="current.tasks" />
-    <div v-if="run.phase !== 'reconciliationRequired'" class="running-content">
-      <LiveLogPanel :key="(current?.stepId || '') + '/' + (current?.invocationOrdinal || 0)"
-        :subscribe="subscribeLog" v-bind="identity ? { identity } : {}"
-        :roles="liveStep?.logRoles || []" :visible="visible" />
-      <LiveScreenshotPanel
-        v-if="liveStep && !stopping && store.can('media.preview.grant') && ['preparing', 'running'].includes(run.phase)"
-        :key="run.attemptId + '/' + liveStep.stepId"
-        :read="readScreenshot"
-        :visible="visible"
-      />
-    </div>
-    <ExtensionOutlet
-      :store="store"
-      target="execution.running.badges"
-      :visible="visible"
-      :run-id="run.runId"
-      :attempt-id="run.attemptId"
-    />
+    <ExtensionOutlet :store="store" target="execution.running.badges" :visible="visible"
+      :run-id="run.runId" :attempt-id="run.attemptId" />
   </article>
 </template>
 
 <style scoped>
-.running-item {
-  min-width: 0;
-  container: run-detail / inline-size;
+.running-item { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+header { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.run-heading { min-width: 0; flex: 1; }
+.run-heading > strong, .run-meta span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-heading > strong { font-size: 17px; line-height: 1.5; }
+.run-meta { display: flex; align-items: center; gap: 9px; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.phase, .progress-value { color: var(--lane-accent, var(--accent)); white-space: nowrap; }
+.phase::before { display: inline-block; content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-inline-end: 5px; }
+.phase[data-tone="warning"] { color: var(--warn); }
+.phase[data-tone="danger"] { color: var(--bad); }
+time, .progress-value { font-variant-numeric: tabular-nums; }
+.progress-value { font-size: 17px; }
+header button { flex: none; min-height: var(--nx-control-height, 40px); padding-inline: 11px; font-size: 12px; box-shadow: none; }
+.run-progress { margin-top: 13px; flex: none; width: 100%; height: 3px; accent-color: var(--lane-accent, var(--accent)); }
+.run-progress::-webkit-progress-bar { background: var(--border); border-radius: var(--nx-radius-pill); }
+.run-progress::-webkit-progress-value { background: var(--lane-accent, var(--accent)); border-radius: inherit; }
+.run-progress { appearance: none; border: 0; }
+.running-content { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0,1fr) minmax(0,1.06fr); gap: var(--workspace-card-gap); margin-top: 12px; }
+.running-overview { display: grid; grid-template-rows: minmax(0,1fr) 152px; min-width: 0; min-height: 0; gap: var(--workspace-card-gap); }
+.running-overview .screenshot-panel { grid-row: 1; }
+.running-overview[data-steps='false'] { grid-template-rows: minmax(0,1fr); }
+.running-steps { display: grid; grid-auto-rows: minmax(0,1fr); min-width: 0; min-height: 0; border-radius: var(--nx-radius-md); overflow: clip; background: color-mix(in srgb, var(--log-bg) 78%, var(--panel)); }
+.running-item[data-split='false'] .running-steps[data-both='true'] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.running-item[data-split='true'] .running-content { grid-template-columns: minmax(0,1fr); grid-template-rows: 174px minmax(0,1fr); }
+.running-item[data-split='true'] .running-overview { grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+.running-item[data-split='true'] .running-overview .screenshot-panel { grid-column: 1; }
+.running-item[data-split='true'] .running-steps { grid-column: 2; grid-row: 1; }
+.running-item[data-split='true'] .step-strip + .step-strip { border-top: 1px solid var(--border); }
+.running-item[data-split='false'] .running-steps { min-height: 96px; }
+.running-item[data-split='false'] .step-strip + .step-strip { border-inline-start: 1px solid var(--border); }
+.running-item[data-split='true'] .running-overview[data-steps='false'] { grid-template-columns: minmax(0,1fr); }
+@media (max-width: 767px) {
+  header { gap: 8px; }
+  header button { padding-inline: 8px; }
+  .run-heading > strong, .progress-value { font-size: 15px; }
+  .run-meta { font-size: 11px; gap: 6px; }
+  .run-meta .attempt { display: none; }
+  .run-progress { margin-top: 8px; }
+  .running-content { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 10px; margin-top: 10px; }
+  .running-overview { grid-template-rows: clamp(125px, 22vh, 192px) 108px; gap: 10px; }
+  .running-overview[data-steps='false'] { grid-template-rows: clamp(155px, 26vh, 220px); }
 }
-header,
-.run-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-header {
-  align-items: flex-start;
-  gap: 12px;
-  justify-content: space-between;
-  min-height: 30px;
-}
-.run-title {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.run-title strong {
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-header button {
-  flex: none;
-  font-size: 12px;
-  padding-inline: 11px;
-}
-.current-step {
-  margin: 9px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.phase-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.phase-dot[data-tone='warning'],
-.run-progress[data-tone='warning'] > span { background: var(--warn); }
-.phase-dot[data-tone='danger'] { background: var(--bad); }
-.run-steps {
-  display: grid;
-  gap: 4px;
-  margin-top: 12px;
-  font-size: 12px;
-}
-.run-steps ol {
-  display: flex;
-  gap: 6px;
-  margin: 0;
-  padding: 2px 0 6px;
-  list-style: none;
-}
-.run-steps li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-md);
-  background: var(--content-card-soft);
-  box-shadow: var(--nx-surface-shadow);
-}
-.run-steps li[aria-current='step'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.run-steps li[data-phase='restored'] small { color: var(--ok); }
-.run-steps small { color: var(--muted); }
-.run-progress {
-  height: 7px;
-  margin-top: 10px;
-  border-radius: var(--nx-radius-pill);
-  overflow: hidden;
-  background: var(--content-card-soft);
-}
-.run-progress > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent-strong);
-  transition: width 0.4s ease;
-}
-.running-content:has(> .screenshot-panel) {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(195px, 1fr);
-  gap: 10px;
-  align-items: stretch;
-  margin-top: 16px;
-}
-.running-content:has(> .screenshot-panel) :deep(.run-log-resizable) {
-  margin-top: 0;
-}
-@container run-detail (max-width: 520px) {
-  .running-content:has(> .screenshot-panel) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .run-progress > span {
-    transition: none;
-  }
+@media (max-width: 767px) and (max-height: 710px) {
+  .running-overview { grid-template-rows: 110px 96px; }
 }
 </style>

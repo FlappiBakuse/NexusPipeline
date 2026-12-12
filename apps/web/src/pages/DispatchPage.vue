@@ -5,6 +5,8 @@ import { objectValue, arrayValue, ControlFailure } from '../control/client';
 import { recordRow } from '../control/records';
 import { errorMessage, t, registerMessages } from '../app/locale';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
+import { clearInvalidField, markInvalidField, reportInvalidField } from '../components/form-validation';
+import PageActions from '../components/PageActions.vue';
 import DispatchActivity from './DispatchActivity.vue';
 import { executionPreview, executionRun, type ExecutionPreview, type ActiveRun } from '../control/execution';
 import { observationLabel, usePendingObservation } from './pending-observation';
@@ -15,8 +17,8 @@ const props = defineProps<{ store: AppStore; visible: boolean }>();
 const targetKind = ref<PlanTargetKind>('script');
 const targetId = ref('');
 const preview = ref<ExecutionPreview>();
+const launchOpen = ref(false);
 const planOpen = ref(false);
-const planError = ref('');
 const busy = ref(false);
 let planOwner: AbortController | undefined;
 const commands = new ExecutionCommands(props.store);
@@ -38,10 +40,16 @@ const startStatus = computed(() => {
     return t('运行请求已受理，正在等待宿主结果。');
   return '';
 });
-const targetHint = ref('');
+const targetField = ref<HTMLElement>();
+const targetSelect = () => targetField.value?.querySelector<HTMLElement>('nexus-select');
+watch([launchOpen, targetKind], () => {
+  const field = targetSelect();
+  if (field) clearInvalidField(field);
+});
 const readError = ref('');
-const actionError = computed(() => commands.state.error || targetHint.value);
 registerMessages({
+  新建运行: 'New run',
+  选择运行目标: 'Select a run target',
   请选择脚本实例: 'Choose a script instance',
   请选择调度队列: 'Choose a dispatch queue',
   运行目标: 'Run target',
@@ -109,14 +117,15 @@ function selection(): Record<string, unknown> {
 function hasTarget(): boolean {
   if (targetId.value) return true;
   commands.state.error = '';
-  targetHint.value = t(targetKind.value === 'queue' ? '请选择调度队列' : '请选择脚本实例');
-  return false;
+  const field = targetSelect();
+  if (!field) return false;
+  markInvalidField(field);
+  return reportInvalidField(field, t(targetKind.value === 'queue' ? '请选择调度队列' : '请选择脚本实例'));
 }
 async function explain(): Promise<void> {
   if (busy.value || !hasTarget()) return;
-  targetHint.value = commands.state.error = '';
+  commands.state.error = '';
   preview.value = undefined;
-  planError.value = '';
   busy.value = true;
   planOpen.value = true;
   const selected = selection();
@@ -126,7 +135,10 @@ async function explain(): Promise<void> {
     const result = await props.store.client.query('/control/v1/execution/preview', selected, executionPreview, owner.signal);
     if (planOwner === owner && props.visible && JSON.stringify(selected) === JSON.stringify(selection())) preview.value = result;
   } catch (error) {
-    if (planOwner === owner && props.visible) planError.value = error instanceof Error ? error.message : 'request_failed';
+    if (planOwner === owner && props.visible) {
+      closePlan();
+      commands.state.error = error instanceof Error ? error.message : 'request_failed';
+    }
   } finally {
     if (planOwner === owner) {
       planOwner = undefined;
@@ -143,9 +155,9 @@ function closePlan(): void {
 async function runSelected(): Promise<void> {
   if (busy.value || pending.value || !props.visible || !hasTarget()) return;
   const selected = selection();
-  targetHint.value = '';
   planOpen.value = false;
   if (await commands.start(selected)) {
+    launchOpen.value = false;
     if (!props.store.can('records.read')) props.store.state.notice = t('运行请求已受理，正在等待宿主结果。');
     refreshActive();
   }
@@ -158,7 +170,6 @@ async function cancel(): Promise<void> {
     confirmation.value = undefined;
     return;
   }
-  targetHint.value = '';
   if (await commands.cancel(target)) {
     confirmation.value = undefined;
     props.store.state.notice = t('已提交停止请求；请等待宿主确认停止与配置恢复。');
@@ -166,7 +177,6 @@ async function cancel(): Promise<void> {
   }
 }
 async function checkOperation(): Promise<void> {
-  targetHint.value = '';
   const kind = pending.value?.kind;
   if (await commands.inspect()) {
     props.store.state.notice = t(kind === 'start' ? '运行请求已受理，正在等待宿主结果。' : '已提交停止请求；请等待宿主确认停止与配置恢复。');
@@ -225,9 +235,9 @@ watch(() => props.visible, visible => {
   if (visible) refreshActive();
   else {
     closePlan();
+    launchOpen.value = false;
     activeOwner?.abort();
     refreshQueued = false;
-    targetHint.value = '';
     readError.value = '';
   }
 }, { immediate: true });
@@ -239,7 +249,13 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section class="dispatch-targets">
+  <PageActions :visible="visible && !!active.length">
+    <button type="button" class="primary launch-run" :aria-label="t('新建运行')" @click="launchOpen = true">
+      <nexus-icon name="plus" />{{ t('新建运行') }}
+    </button>
+  </PageActions>
+  <nexus-modal :open.prop="visible && launchOpen && !planOpen" :title="t('新建运行')" @nexus-close="launchOpen = false">
+    <section class="dispatch-targets">
     <div class="toolbar target-controls">
       <label>
         {{ t('目标类型') }}
@@ -248,13 +264,16 @@ onBeforeUnmount(() => {
           <option value="queue">{{ t('调度队列') }}</option>
         </FormSelect>
       </label>
-      <label>
+      <label ref="targetField">
         {{ t(targetKind === 'queue' ? '调度队列' : '脚本实例') }}
         <FormSelect v-model="targetId" :aria-label="t(targetKind === 'queue' ? '调度队列' : '脚本实例')">
           <option value="">{{ t(targetKind === 'queue' ? '（选择调度队列）' : '（选择脚本实例）') }}</option>
           <option v-for="item in options" :value="item.id">{{ item.name }}</option>
         </FormSelect>
       </label>
+    </div>
+    </section>
+    <div slot="footer" class="launch-actions">
       <nexus-button
         :label="t('检查运行计划')"
         :disabled.prop="busy || !store.can('execution.preview')"
@@ -268,13 +287,13 @@ onBeforeUnmount(() => {
         @click="runSelected"
       />
     </div>
-  </section>
+  </nexus-modal>
   <template v-if="visible">
-    <nexus-toast v-if="!commands.state.sending && actionError" class="dispatch-hint"
-      :tone="pending ? 'warning' : 'danger'" :message.prop="errorMessage(actionError)"
-      @nexus-close="targetHint = commands.state.error = ''" />
-    <nexus-toast v-else-if="pending && !commands.state.sending" tone="warning" :message.prop="observationLabel(observation)" />
-    <nexus-toast v-else-if="!pending && readError" tone="danger" :message.prop="errorMessage(readError)" />
+    <nexus-toast v-if="!commands.state.sending && commands.state.error" class="dispatch-hint"
+      :tone="pending ? 'warning' : 'danger'" :message.prop="errorMessage(commands.state.error)"
+      @nexus-close="commands.state.error = ''" />
+    <nexus-toast v-else-if="!launchOpen && pending && !commands.state.sending" tone="warning" :message.prop="observationLabel(observation)" />
+    <nexus-toast v-else-if="!launchOpen && !pending && readError" tone="danger" :message.prop="errorMessage(readError)" />
   </template>
   <nexus-modal
     :open.prop="visible && planOpen"
@@ -283,7 +302,6 @@ onBeforeUnmount(() => {
     @nexus-close="closePlan"
   >
     <nexus-spinner v-if="busy" class="plan-feedback" :label="t('正在检查运行计划…')" />
-    <p v-else-if="planError" class="plan-feedback" role="alert">{{ errorMessage(planError) }}</p>
     <ExecutionPlan
       v-else-if="preview"
       :preview="preview"
@@ -294,7 +312,7 @@ onBeforeUnmount(() => {
     />
   </nexus-modal>
   <ExtensionOutlet :store="store" target="execution.cards" :visible="visible" />
-  <DispatchActivity :store="store" :runs="active" :visible="visible" :start-status="startStatus"
+  <DispatchActivity :store="store" :runs="active" :visible="visible" :start-status="startStatus" @launch="launchOpen = true"
     :cancel-blocked="!!pending" :pending-stop="pendingStop" @cancel="confirmation = $event" />
   <nexus-confirm-dialog
     v-if="confirmation"
@@ -311,46 +329,10 @@ onBeforeUnmount(() => {
   />
 </template>
 <style scoped>
-.dispatch-targets {
-  min-width: 0;
-  padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-lg);
-  background: var(--panel);
-  box-shadow: var(--nx-surface-shadow);
-}
-.target-controls > label {
-  color: var(--muted);
-  font-size: 12px;
-}
-.target-controls {
-  align-items: end;
-  margin: 0;
-  row-gap: var(--nx-form-group-gap);
-}
-.target-controls > label {
-  display: grid;
-  gap: var(--nx-form-label-gap);
-  min-width: 0;
-}
-.target-controls > label:first-child {
-  width: 184px;
-}
-.target-controls > label:nth-child(2) {
-  flex: 1;
-}
-.target-controls nexus-button {
-  min-width: 128px;
-}
-.dispatch-hint {
-  font-size: 13px;
-  line-height: 1.6;
-}
-@media (max-width: 700px) {
-  .target-controls > label:first-child,
-  .target-controls > label:nth-child(2) {
-    width: 100%;
-    flex: auto;
-  }
-}
+.launch-run, .launch-actions { display: flex; align-items: center; gap: 8px; }
+.launch-actions { justify-content: end; flex-wrap: wrap; width: 100%; }
+.target-controls, .target-controls label { display: grid; gap: 8px; min-width: 0; }
+.target-controls { grid-template-columns: minmax(0,1fr); gap: 18px; margin: 0; }
+.target-controls label { font-size: 13px; color: var(--muted); }
+.dispatch-hint { font-size: 13px; line-height: 1.6; }
 </style>

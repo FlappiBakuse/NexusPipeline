@@ -14,7 +14,7 @@ const props = defineProps<{
   cancelBlocked: boolean;
   pendingStop: Pick<ActiveRun, 'runId' | 'attemptId'> | undefined;
 }>();
-const emit = defineEmits<{ cancel: [run: ActiveRun] }>();
+const emit = defineEmits<{ cancel: [run: ActiveRun]; launch: [] }>();
 const workspace = ref<HTMLElement>();
 const tablist = ref<HTMLElement>();
 const tabPrefix = useId();
@@ -105,6 +105,7 @@ function leaveTabs(event: FocusEvent): void {
 }
 
 registerMessages({
+  单路: 'Single', 双路: 'Split',
   活动运行: 'Active runs',
   活动详情: 'Active run details',
   对照运行: 'Comparison run',
@@ -133,12 +134,12 @@ registerMessages({
           <span class="tab-dot" :data-tone="runPhaseTone(run.phase)" aria-hidden="true"></span>
           <span class="tab-name">{{ runTitle(run) }}</span>
           <small>{{ runProgress(run) }}%</small>
-          <span v-if="run === secondary" class="tab-secondary-badge">{{ t('右屏') }}</span>
-        </button>
+          </button>
       </div>
-      <button v-if="canCompare" class="dispatch-split" type="button" :aria-pressed="!!secondary" @click="compare = !compare">
-        {{ t(secondary ? '已开启双路分屏' : '开启双路分屏') }}
-      </button>
+      <div v-if="canCompare" class="dispatch-view">
+        <button class="dispatch-split" type="button" :aria-pressed="!secondary" :aria-label="t('单路')" @click="compare = false">{{ t('单路') }}</button>
+        <button class="dispatch-split" type="button" :aria-pressed="!!secondary" :aria-label="t('开启双路分屏')" @click="compare = true">{{ t('双路') }}</button>
+      </div>
     </div>
     <p v-if="primary && startStatus" class="dispatch-status" role="status">{{ startStatus }}</p>
     <div class="dispatch-panes" :data-empty="!primary" :data-split="!!secondary">
@@ -147,19 +148,17 @@ registerMessages({
         :aria-labelledby="hasTabs && run === primary ? tabId(run.runId) : undefined"
         :aria-label="run === secondary ? t('对照运行') + ' · ' + runTitle(run) : !hasTabs ? t('活动详情') : undefined"
         :tabindex="run === primary ? 0 : undefined">
-        <nexus-scroll-area class="dispatch-detail-scroll" direction="vertical" :label="t('活动详情')">
-          <RunningExecution :store="store" :run="run" :visible="visible" :cancel-blocked="cancelBlocked"
-            :cancelling="pendingStop?.runId === run.runId && pendingStop.attemptId === run.attemptId" @cancel="emit('cancel', $event)" />
-        </nexus-scroll-area>
+        <RunningExecution :store="store" :run="run" :visible="visible" :split="!!secondary" :cancel-blocked="cancelBlocked"
+          :cancelling="pendingStop?.runId === run.runId && pendingStop.attemptId === run.attemptId" @cancel="emit('cancel', $event)" />
       </section>
-      <section v-if="!primary" class="dispatch-running pane dispatch-idle" :aria-label="t('活动详情')">
-        <strong>{{ t('运行中') }} (0)</strong>
-        <div role="status">
-          <nexus-empty-state class="running-empty"
-            :title="startStatus || t('当前没有正在运行的任务')"
-            :description="startStatus ? '' : t('选择脚本或队列后，可以在这里查看实时状态。')" />
-        </div>
-      </section>
+      <nexus-empty-state v-if="!primary" class="running-empty" role="status"
+        :title="startStatus || t('当前没有正在运行的任务')"
+        :description="startStatus ? '' : t('选择脚本或队列后，可以在这里查看实时状态。')">
+        <nexus-icon slot="icon" name="dispatch" />
+        <button v-if="!startStatus" slot="actions" class="primary" type="button" @click="emit('launch')">
+          <nexus-icon name="dispatch" />{{ t('选择运行目标') }}
+        </button>
+      </nexus-empty-state>
     </div>
   </div>
 </template>
@@ -169,7 +168,7 @@ registerMessages({
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--workspace-card-gap);
   min-width: 0;
   min-height: 0;
 }
@@ -185,7 +184,6 @@ registerMessages({
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding-bottom: 2px;
   overflow-x: auto;
 }
 .dispatch-tab {
@@ -193,18 +191,20 @@ registerMessages({
   flex: none;
   align-items: center;
   gap: 7px;
-  height: 36px;
+  height: var(--nx-control-height, 40px);
+  min-height: var(--nx-control-height, 40px);
   max-width: min(270px, 88vw);
   padding: 0 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-sm) var(--nx-radius-sm) var(--nx-radius-compact) var(--nx-radius-compact);
-  background: var(--panel);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
   color: var(--muted);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  box-shadow: var(--nx-surface-shadow);
+  box-shadow: none;
 }
 .dispatch-tab:hover {
   color: var(--text);
@@ -212,11 +212,11 @@ registerMessages({
 }
 .dispatch-tab[aria-selected='true'] {
   border-color: var(--accent);
-  background: var(--panel-soft);
+  background: transparent;
   color: var(--text);
 }
 .dispatch-tab-secondary {
-  border-style: dashed;
+  --accent: var(--ok);
   border-color: var(--ok);
   color: var(--text);
 }
@@ -250,57 +250,40 @@ registerMessages({
 @keyframes tab-pulse {
   50% { opacity: 0.55; transform: scale(0.88); }
 }
-.tab-secondary-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding-inline: 5px;
-  border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
-  border-radius: var(--nx-radius-compact);
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-  color: var(--ok);
-  font-size: 10px;
-  font-weight: 650;
+.dispatch-view {
+  display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border);
+  background: var(--content-card); border-radius: var(--nx-radius-md);
+}
+.dispatch-view .dispatch-split {
+  padding: 0 12px; min-height: 32px; height: 32px; font-size: 12px;
+  background: transparent; border-color: transparent; box-shadow: none;
+}
+.dispatch-view .dispatch-split[aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); }
+.dispatch-tabs { border-bottom: 1px solid var(--border); scrollbar-width: none; }
+@media (max-width: 767px) {
+  .dispatch-tab { max-width: 48vw; padding-inline: 6px; }
+  .dispatch-panes .dispatch-running { padding: 13px 12px; }
 }
 .dispatch-tab small { color: var(--muted); font-size: 11px; }
 .dispatch-status { color: var(--muted); font-size: 12px; }
 .dispatch-status { margin: 0; }
-.dispatch-split { flex: none; }
+.dispatch-split { flex: none; min-height: var(--nx-control-height, 40px); }
 .dispatch-panes {
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--workspace-card-gap);
   min-height: 0;
 }
-.dispatch-panes[data-empty='true'] {
-  flex: none;
-  grid-template-rows: auto;
-}
+.dispatch-panes { grid-template-rows: minmax(0,1fr); }
 .dispatch-panes[data-split='true'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dispatch-running {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 12px;
+  padding: 18px;
 }
-.dispatch-idle {
-  gap: 12px;
-  padding: 20px;
-}
-.dispatch-idle .running-empty {
-  border-radius: var(--nx-radius-md);
-}
-.dispatch-idle > strong {
-  font-size: 15px;
-  line-height: 1.35;
-}
-.dispatch-detail-scroll {
-  flex: 1;
-  min-height: 0;
-}
+.dispatch-running:nth-child(2) { --lane-accent: var(--ok); }
 .dispatch-review {
   display: flex;
   flex-wrap: wrap;
