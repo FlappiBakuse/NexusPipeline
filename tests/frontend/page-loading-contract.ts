@@ -24,12 +24,12 @@ export async function pageLoadingContract(fixture: HTMLElement, check: (value: u
     await nextTick();
     check(mount.querySelector('nexus-loading-state')?.shadowRoot?.querySelector('[role=progressbar]'),
       'plugin center shows the shared progress animation while its first catalog is pending');
-    check(!mount.querySelector('.plugin-list nexus-empty-state'), 'pending plugins are not reported as an empty search');
+    check(!mount.querySelector('nexus-empty-state.page-empty'), 'pending plugins are not reported as an empty search');
     for (let i = 0; i < 50 && !paths.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
     respond(Response.json({ hasReleaseTrust: false, items: [] }));
     for (let i = 0; i < 50 && mount.querySelector('nexus-loading-state'); i++)
       await new Promise(resolve => setTimeout(resolve, 10));
-    const empty = mount.querySelector('.plugin-list nexus-empty-state');
+    const empty = mount.querySelector('nexus-empty-state.page-empty');
     check(!mount.querySelector('nexus-loading-state') && empty,
       'a completed empty plugin list replaces the progress animation');
     if (empty) {
@@ -67,8 +67,9 @@ export async function pageLoadingContract(fixture: HTMLElement, check: (value: u
     const badges = (selector: string) => [...mount.querySelectorAll(selector + ' .badges nexus-badge')]
       .map(badge => badge.shadowRoot?.querySelector('span')?.textContent);
     check(JSON.stringify(badges('.plugin-row')) === JSON.stringify([t('通用插件'), t('已损坏')]) &&
-      JSON.stringify(badges('.plugin-row')) === JSON.stringify(badges('.plugin-details')),
-    'the list and detail show the same type and damage badges');
+      [...mount.querySelectorAll('.plugin-facts dd')].some(value => value.textContent === t('通用插件')) &&
+      mount.querySelector('.plugin-details .detail-status')?.shadowRoot?.querySelector('span')?.textContent === t('已损坏'),
+    'the list and detail show the same type and damage status');
     check(![...mount.querySelectorAll('.plugin-facts dt')].some(term => term.textContent === t('来源')),
       'plugin details omit the internal source');
     remove()!.click();

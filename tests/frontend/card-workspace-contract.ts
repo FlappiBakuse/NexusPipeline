@@ -138,9 +138,24 @@ async function inspectWorkspace(component: typeof HistoryPage | typeof PluginsPa
     verify(detail, 'the plugin detail card');
     const headings = [...detail.querySelectorAll('.markdown-document :is(h1,h2)')].map(item => item.textContent);
     check(headings.join(',') === 'Usage,0.5.0', 'embedded plugin documents omit cover headings and retain section and version headings (' + headings.join(', ') + ')');
+    if (innerWidth <= 719) {
+      const more = holder.querySelector<HTMLElement>('.plugin-more')!;
+      more.shadowRoot!.querySelector('button')!.click();
+      await nextTick();
+      const menu = document.querySelector<UiElement<'nexus-menu'>>('body > nexus-menu');
+      const items = menu?.shadowRoot?.querySelectorAll('button');
+      check(menu?.open && items?.length && [...items].every(item => item.disabled), 'read-only plugin actions stay disabled in the mobile menu');
+      const back = holder.querySelector<HTMLElement>('.page-back')!;
+      const bounds = back.getBoundingClientRect();
+      check(bounds.height >= 44 && bounds.width < innerWidth / 2 && !holder.querySelector('.plugin-tab'),
+        'plugin details share the header with a compact return action');
+      back.shadowRoot!.querySelector('button')!.click();
+      await nextTick();
+      check(document.activeElement?.matches('.plugin-row[aria-pressed="true"]'), 'return focuses the selected plugin');
+    }
     holder.querySelectorAll<HTMLButtonElement>('.plugin-tab')[1]!.click();
     await nextTick();
-    const refresh = holder.querySelector<HTMLButtonElement>('.plugin-footer button:not(.primary)')!;
+    const refresh = holder.querySelector<HTMLButtonElement>('nexus-empty-state.page-empty button[slot="actions"]')!;
     const bounds = refresh.getBoundingClientRect();
     check(!holder.querySelector('.plugin-row') && bounds.width > 0 && bounds.height > 0 && bounds.right <= innerWidth,
       'the empty repository keeps its refresh action visible in the list view');

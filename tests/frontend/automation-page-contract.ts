@@ -10,6 +10,7 @@ import BindingEditorDialog from '../../apps/web/src/pages/BindingEditorDialog.vu
 import EmulatorFields from '../../apps/web/src/pages/EmulatorFields.vue';
 import { FrontendRegistry, registryKey } from '../../apps/web/src/extensions/frontend-registry';
 import { clearExtensionIcons, extensionIcon, prepareExtensionIcons } from '../../apps/web/src/control/extension-icons';
+import workspace from '../../apps/web/src/styles/workspace.css?inline';
 import { draftFixture, settle } from './configuration-draft-fixture';
 
 type Check = (value: unknown, name: string) => void;
@@ -28,7 +29,7 @@ function mountPage(parent: HTMLElement, store: Store, kind: 'users' | 'scripts' 
   app.component('PageActions', PageActions).component('FormSelect', FormSelect);
   app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined));
   app.mount(holder);
-  return { holder, actions, dispose: () => { app.unmount(); store.dispose(); holder.remove(); actions.remove(); } };
+  return { holder, dispose: () => { app.unmount(); store.dispose(); holder.remove(); actions.remove(); } };
 }
 
 async function pendingOrder(parent: HTMLElement, check: Check) {
@@ -79,10 +80,10 @@ async function accountSave(parent: HTMLElement, check: Check) {
     refreshed.resolve();
     await finish.promise;
   };
-  const { holder, actions, dispose } = mountPage(parent, store, 'users');
+  const { holder, dispose } = mountPage(parent, store, 'users');
   const dialogTitle = (modal?: Element | null) => modal?.shadowRoot?.querySelector('h2')?.textContent;
   try {
-    actions.querySelector('button')!.click();
+    holder.querySelector<HTMLButtonElement>('nexus-empty-state button[slot="actions"]')!.click();
     await settle();
     const modal = holder.querySelector('nexus-modal')!;
     const nameOnly = () => modal.querySelectorAll('.editor-fields nexus-text-input').length === 1 &&
@@ -121,10 +122,10 @@ async function accountFailure(parent: HTMLElement, check: Check) {
   const store = createStore(new ControlClient(location.origin, () => response.promise));
   store.state.capabilities = { instanceId: 'account-feedback-fixture', hostVersion: '0.18.0', capabilities: ['automation.write'] };
   store.state.automation = { catalogRevision: 1, bundle: emptyBundle, roots: [], revisions: [] };
-  const { holder, actions, dispose } = mountPage(parent, store, 'users');
+  const { holder, dispose } = mountPage(parent, store, 'users');
   const feedback = () => [...holder.querySelectorAll<HTMLElement>('nexus-toast:popover-open')];
   try {
-    actions.querySelector('button')!.click();
+    holder.querySelector<HTMLButtonElement>('nexus-empty-state button[slot="actions"]')!.click();
     await settle();
     const modal = holder.querySelector('nexus-modal')!;
     modal.querySelector('nexus-text-input')!.dispatchEvent(new CustomEvent('nexus-change', { detail: { value: 'Retained account' } }));
@@ -401,10 +402,10 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
     store.state.capabilities = { instanceId: 'script-creation-' + kind, hostVersion: '0.18.0',
       capabilities: ['automation.write', 'automation.declare', 'extensions.read'] };
     store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: emptyBundle };
-    const { holder, actions, dispose } = mountPage(parent, store, 'scripts');
+    const { holder, dispose } = mountPage(parent, store, 'scripts');
     try {
       await settle();
-      actions.querySelector('button')!.click();
+      holder.querySelector<HTMLButtonElement>('nexus-empty-state button[slot="actions"]')!.click();
       await settle();
       const grid = () => holder.querySelector<HTMLElement>('.script-types');
       const chooser = () => grid()?.closest('nexus-modal');
@@ -460,7 +461,10 @@ export async function automationPageContract(parent: HTMLElement, check: Check):
   const record: Check = (value, name) => { if (value) check(value, name); else failures.push(name); };
   await pendingOrder(parent, record);
   await accountSave(parent, record);
-  await scriptCreation(parent, record);
+  const styles = document.createElement('style');
+  styles.textContent = workspace;
+  document.head.append(styles);
+  try { await scriptCreation(parent, record); } finally { styles.remove(); }
   await accountFailure(parent, record);
   await accountDelete(parent, record);
   await bindingEditorFailure(parent, record);

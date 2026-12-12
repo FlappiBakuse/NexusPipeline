@@ -5,7 +5,34 @@ import type { UiElement, UiElementName } from '@nexuspipeline/extension-sdk';
 const create = <N extends UiElementName>(name: N): UiElement<N> =>
   document.createElement(name) as UiElement<N>;
 type Check = (condition: unknown, name: string) => void;
+export function numberLayout(fixture: HTMLElement, touch: boolean, check: Check): void {
+  const control = create('nexus-number-input');
+  control.min = -2;
+  control.max = 2;
+  control.value = 0;
+  control.step = 2;
+  fixture.append(control);
+  const [minus, plus] = control.shadowRoot!.querySelectorAll('button');
+  const a = minus!.getBoundingClientRect(), b = plus!.getBoundingClientRect();
+  const input = control.shadowRoot!.querySelector('input')!.getBoundingClientRect();
+  if (touch) {
+    check(a.width === 48 && b.width === 48 && a.height === 48 && b.height === 48 &&
+      input.left - a.right === 8 && b.left - input.right === 8 && input.width > 0 && b.right <= innerWidth,
+      'touch steppers flank the editable value with separate square targets');
+  } else {
+    check(a.width === 42 && b.width === 42 && a.height === 19 && b.height === 19 && a.top === b.bottom &&
+      b.right <= input.right, 'pointer steppers share the trailing edge of the input');
+  }
+  minus!.click();
+  check(Number(control.value) === -2 && minus!.disabled, 'the decrement respects the negative lower bound');
+  plus!.click();
+  plus!.click();
+  check(Number(control.value) === 2 && plus!.disabled, 'the increment respects the upper bound');
+  control.remove();
+}
+
 export function paintedControls(fixture: HTMLElement, check: Check): void {
+  numberLayout(fixture, false, check);
   compositeRadiusContract(fixture, check);
   fileContract(fixture, check);
   const icon = create('nexus-icon-button');
