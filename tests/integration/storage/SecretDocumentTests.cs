@@ -21,6 +21,23 @@ public sealed class SecretDocumentTests
     private const string Document = "tasks";
 
     [Fact]
+    public void DocumentIdentityAndReplayUseTheCommittedBytes()
+    {
+        using var fixture = new ExtensionCatalogFixture();
+        var bytes = Json(1);
+        var content = new ExtensionDocumentRows.Payload(bytes);
+        var operation = Guid.NewGuid();
+        var identity = ExtensionDocumentRows.Identity(operation, "editor", Extension, Document, 0, content.Sha256);
+        DocumentCommit Save() => fixture.Database.Write((db, tx) =>
+            ExtensionDocumentRows.Write(db, tx, identity, Extension, Document, 0, content), durable: true);
+        var first = Save();
+        Assert.Equal(ExpectedCommit(operation, 1, bytes), first);
+        Assert.False(Save().IsNew);
+        Assert.ThrowsAny<JsonException>(() => new ExtensionDocumentRows.Payload("{"u8.ToArray()));
+        AssertDocument(fixture, Document, 1, bytes);
+    }
+
+    [Fact]
     public async Task IsolatesSameNamedFieldsAndRollsBackFailedDocumentCommit()
     {
         using var fixture = new ExtensionCatalogFixture();

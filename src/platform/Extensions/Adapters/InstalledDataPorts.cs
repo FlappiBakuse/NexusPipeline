@@ -43,17 +43,17 @@ internal sealed class InstalledDocumentPort(NexusStateDatabase database, Resourc
         var bytes = json.ToArray();
         try
         {
-            using var parsed = StrictJson.Parse(bytes);
+            var payload = new ExtensionDocumentRows.Payload(bytes);
             using var use = consumption.Begin();
             var identity = ExtensionDocumentRows.Identity(operationId, consumption.SubjectId, extensionId, name,
-                expectedRevision, ExtensionDocumentRows.Digest(bytes));
+                expectedRevision, payload.Sha256);
             var admission = resources.TryAcquire(operationId, [new("extension-data:" + extensionId, ResourceClaimMode.Mutation)]);
             using var mutation = admission.Lease ?? throw new IOException("extension_document_resource_unavailable");
             var result = database.Write((connection, transaction) =>
             {
                 use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
                 return ExtensionDocumentRows.Write(connection, transaction, identity, extensionId, name,
-                    expectedRevision, bytes, ExtensionDocumentRows.Digest(bytes));
+                    expectedRevision, payload);
             }, durable: true);
             return ValueTask.FromResult(result);
         }
@@ -114,7 +114,7 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
         var bytes = json.ToArray(); var imageBytes = addition?.Content.ToArray();
         try
         {
-            using var parsed = StrictJson.Parse(bytes);
+            var payload = new ExtensionDocumentRows.Payload(bytes);
             var image = imageBytes is null ? null : new ExtensionImageContent(
                 ExtensionImageBytes.Inspect(addition!.ContentType, imageBytes), imageBytes);
             if (image is not null && !ids.Contains(image.Info.Id, StringComparer.Ordinal))
@@ -122,7 +122,7 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
             using var use = consumption.Begin();
             var digest = ExtensionDocumentRows.Digest(JsonSerializer.SerializeToUtf8Bytes(new
             {
-                extensionId, name = documentName, expectedRevision, sha256 = ExtensionDocumentRows.Digest(bytes),
+                extensionId, name = documentName, expectedRevision, sha256 = payload.Sha256,
                 images = ids, addition = image?.Info
             }));
             var identity = new OperationIdentity(operationId, consumption.SubjectId, digest, "extension.document.write");
@@ -132,7 +132,7 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
             {
                 use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
                 return ExtensionImageRows.Write(connection, transaction, identity, extensionId, documentName,
-                    expectedRevision, bytes, ids, image);
+                    expectedRevision, payload, ids, image);
             }, durable: true);
             return ValueTask.FromResult(result);
         }

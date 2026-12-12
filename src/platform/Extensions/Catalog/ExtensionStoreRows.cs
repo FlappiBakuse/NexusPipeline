@@ -97,6 +97,20 @@ internal static class ExtensionDocumentRows
 
     internal static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    // The caller owns this byte array until the transaction has completed.
+    internal sealed class Payload
+    {
+        internal byte[] Bytes { get; }
+        internal string Sha256 { get; }
+
+        internal Payload(byte[] bytes)
+        {
+            using var parsed = StrictJson.Parse(bytes);
+            Bytes = bytes;
+            Sha256 = Digest(bytes);
+        }
+    }
+
     internal static ExtensionDocument? Read(SqliteConnection connection, SqliteTransaction? transaction,
         string extensionId, string name)
     {
@@ -128,16 +142,16 @@ internal static class ExtensionDocumentRows
     }
 
     internal static DocumentCommit Write(SqliteConnection connection, SqliteTransaction transaction,
-        OperationIdentity identity, string extensionId, string name, long expectedRevision, byte[] bytes, string digest)
+        OperationIdentity identity, string extensionId, string name, long expectedRevision, Payload payload)
     {
         var accepted = OperationRows.Accept(connection, transaction, identity, DateTimeOffset.UtcNow);
         if (!accepted.IsNew) return ReadCommit(connection, transaction, identity.OperationId, extensionId, identity.SubjectId)
             ?? throw new IOException("extension_document_commit_missing");
-        return WriteAccepted(connection, transaction, identity, extensionId, name, expectedRevision, bytes, digest);
+        return WriteAccepted(connection, transaction, identity, extensionId, name, expectedRevision, payload);
     }
 
     internal static DocumentCommit WriteAccepted(SqliteConnection connection, SqliteTransaction transaction,
-        OperationIdentity identity, string extensionId, string name, long expectedRevision, byte[] bytes, string digest)
+        OperationIdentity identity, string extensionId, string name, long expectedRevision, Payload payload)
     {
         if (OperationRows.ReadExisting(connection, transaction, identity)?.Status != "accepted")
             throw new IOException("extension_document_acceptance_missing");
@@ -153,8 +167,8 @@ internal static class ExtensionDocumentRows
                 throw new IOException("extension_document_count_limit");
             command.Parameters.Clear();
         }
-        using var parsed = StrictJson.Parse(bytes);
-        if (Digest(bytes) != digest) throw new IOException("extension_document_digest_unbound");
+        var bytes = payload.Bytes;
+        var digest = payload.Sha256;
         var revision = expectedRevision + 1;
         command.CommandText = "INSERT INTO main.extension_documents(extension_id,name,revision,size_bytes,sha256,operation_id,content) " +
             "VALUES($extension,$name,$revision,$size,$sha,$operation,$content) ON CONFLICT(extension_id,name) DO UPDATE SET " +
@@ -226,11 +240,11 @@ internal static class ExtensionImageRows
     }
 
     internal static DocumentCommit Write(SqliteConnection connection, SqliteTransaction transaction,
-        OperationIdentity identity, string extensionId, string name, long expectedRevision, byte[] json,
+        OperationIdentity identity, string extensionId, string name, long expectedRevision, ExtensionDocumentRows.Payload json,
         IReadOnlyList<string> images, ExtensionImageContent? addition)
     {
         var commit = ExtensionDocumentRows.Write(connection, transaction, identity, extensionId, name,
-            expectedRevision, json, ExtensionDocumentRows.Digest(json));
+            expectedRevision, json);
         if (!commit.IsNew) return commit;
         if (addition is not null) Insert(connection, transaction, identity.OperationId, extensionId, addition);
         foreach (var id in images)

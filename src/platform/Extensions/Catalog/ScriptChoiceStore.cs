@@ -51,7 +51,7 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, NexusStateData
         using var choice = StrictJson.Parse(BoundedJson.Serialize(selection, null, 65536));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new Document(Format, 1, source.Script.Id, source.Script.Revision,
             source.Root.Id, source.Script.ExtensionId!, providerId, choice.RootElement));
-        var name = Name(source.Script.Id); var digest = ExtensionDocumentRows.Digest(bytes);
+        var name = Name(source.Script.Id); var payload = new ExtensionDocumentRows.Payload(bytes);
         var identity = Identity(operationId, subject, source.Script.Id, source.Script.Revision, expectedRevision,
             source.Script.ExtensionId!, providerId, choice.RootElement);
         using var root = resources.TryAcquire(operationId, [new("extension-data:" + providerId, ResourceClaimMode.Mutation)]).Lease
@@ -59,7 +59,7 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, NexusStateData
         return database.Write((connection, transaction) =>
         {
             requireCurrent(); source.RequireCurrent();
-            return ExtensionDocumentRows.Write(connection, transaction, identity, providerId, name, expectedRevision, bytes, digest);
+            return ExtensionDocumentRows.Write(connection, transaction, identity, providerId, name, expectedRevision, payload);
         }, durable: true);
     }
 

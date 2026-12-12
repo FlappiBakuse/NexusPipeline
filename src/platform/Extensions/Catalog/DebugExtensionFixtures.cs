@@ -93,10 +93,9 @@ internal static class DebugExtensionFixtures
                 var links = new HashSet<string>(StringComparer.Ordinal);
                 using var buffer = new MemoryStream();
                 using (var writer = new Utf8JsonWriter(buffer)) Transform(document.Content, writer, assets, links);
-                var bytes = buffer.ToArray();
-                var digest = ExtensionDocumentRows.Digest(bytes);
-                var identity = ExtensionDocumentRows.Identity(Guid.NewGuid(), "debug:fixture:" + id, id, document.Name, 0, digest);
-                _ = ExtensionDocumentRows.Write(connection, transaction, identity, id, document.Name, 0, bytes, digest);
+                var payload = new ExtensionDocumentRows.Payload(buffer.ToArray());
+                var identity = ExtensionDocumentRows.Identity(Guid.NewGuid(), "debug:fixture:" + id, id, document.Name, 0, payload.Sha256);
+                _ = ExtensionDocumentRows.Write(connection, transaction, identity, id, document.Name, 0, payload);
                 ExtensionImageRows.SetLinks(connection, transaction, id, document.Name, links);
             }
             return 0;

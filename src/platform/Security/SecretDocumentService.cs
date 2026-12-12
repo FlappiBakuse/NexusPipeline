@@ -36,8 +36,8 @@ internal sealed class SecretDocumentService(RuntimeInstance instance, NexusState
         Core.Extensions.ExtensionIdentifiers.Require(extensionId);
         ExtensionDataNames.Require(name);
         var content = json.ToArray();
-        using var parsed = StrictJson.Parse(content);
-        var reference = BlobReference.Content(ExtensionDocumentRows.Digest(content), content.Length);
+        var documentPayload = new ExtensionDocumentRows.Payload(content);
+        var reference = BlobReference.Content(documentPayload.Sha256, content.Length);
         if (projectChoice is not null) ProjectChoicePublisher.Validate(projectChoice, operationId, name, reference);
         else if (name.StartsWith("project-choice-", StringComparison.Ordinal)) throw SecretDocumentRows.Invalid();
 
@@ -101,7 +101,7 @@ internal sealed class SecretDocumentService(RuntimeInstance instance, NexusState
                 if (new RuntimePayloadStore(instance, contracts).PersistContent(content, cancellation) != reference)
                     throw SecretDocumentRows.Invalid();
                 var result = ExtensionDocumentRows.WriteAccepted(connection, transaction, receipt.Identity, extensionId, name,
-                    expectedRevision, content, reference.Sha256);
+                    expectedRevision, documentPayload);
                 SecretDocumentRows.Insert(connection, transaction, receipt);
                 return result;
             }, durable: true);
