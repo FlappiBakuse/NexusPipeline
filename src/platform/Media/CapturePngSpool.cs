@@ -55,12 +55,18 @@ internal sealed class CapturePngSpool : IDisposable
     {
         if (_readStarted || length < 57 || length > MaximumBytes) throw new IOException("capture_frame_length_invalid");
         _readStarted = true;
-        if (_stream is MemoryStream memory) memory.Capacity = length;
         return ReadPngAsync(output, length, cancellation);
     }
 
     private async Task ReadPngAsync(Stream output, int? length, CancellationToken cancellation)
     {
+        if (_stream is MemoryStream memory && length is { } size)
+        {
+            memory.SetLength(size);
+            await output.ReadExactlyAsync(memory.GetBuffer().AsMemory(0, size), cancellation).ConfigureAwait(false);
+            _complete = true;
+            return;
+        }
         var buffer = new byte[16384];
         var remaining = length;
         while (remaining != 0)
@@ -125,11 +131,11 @@ internal sealed class CapturePngSpool : IDisposable
     {
         var image = VerifyFrame();
         if (_stream is MemoryStream memory)
-            return new(image.Width, image.Height, memory.GetBuffer().AsSpan(0, checked((int)memory.Length)), default);
+            return new(memory.GetBuffer().AsMemory(0, checked((int)memory.Length)), image.Width, image.Height);
         _stream.Position = 0;
         var bytes = new byte[checked((int)_stream.Length)];
         _stream.ReadExactly(bytes);
-        return new(image.Width, image.Height, bytes, default);
+        return new(bytes, image.Width, image.Height);
     }
 
     public void Dispose() { _verified = null; _stream.Dispose(); _directory?.Dispose(); }

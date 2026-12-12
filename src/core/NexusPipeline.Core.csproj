@@ -2,4 +2,7 @@
   <PropertyGroup>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NexusPipeline.Platform" />
+  </ItemGroup>
 </Project>

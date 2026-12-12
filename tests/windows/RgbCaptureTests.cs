@@ -9,7 +9,7 @@ namespace NexusPipeline.WindowsTests;
 public sealed class RgbCaptureTests
 {
     [Fact(DisplayName = "Capture Validation Uses Bounded Memory And Preserves The Original Bytes And Position")]
-    public void StreamsBoundedCapture()
+    public async Task StreamsBoundedCapture()
     {
         const int size = 512;
         using var bytes = new MemoryStream();
@@ -40,6 +40,27 @@ public sealed class RgbCaptureTests
         Assert.Equal(17, input.Position);
         Assert.Equal(original, SHA256.HashData(bytes.ToArray()));
         Assert.True(input.ReadBytes >= bytes.Length);
+        foreach (var sized in new[] { true, false })
+        {
+            bytes.Position = 0;
+            NexusPipeline.Core.Media.PreviewImage frame;
+            using (var spool = new CapturePngSpool(Guid.NewGuid(), null, null))
+            {
+                if (sized) await spool.ReadLengthAsync(bytes, checked((int)bytes.Length), default);
+                else await spool.ReadOutputAsync(bytes, default);
+                spool.VerifyFrame();
+                allocated = GC.GetAllocatedBytesForCurrentThread();
+                frame = spool.ReadLiveFrame();
+                Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - allocated, 0, 65536);
+                await Assert.ThrowsAsync<IOException>(() => spool.ReadLengthAsync(bytes, (int)bytes.Length, default));
+            }
+            Assert.Equal(bytes.Length, frame.SizeBytes);
+            Assert.Equal(original, SHA256.HashData(frame.Png.Span));
+        }
+        var source = bytes.ToArray();
+        var copy = new NexusPipeline.Core.Media.PreviewImage(size, size, source, default);
+        source[0] = 0;
+        Assert.Equal(original, SHA256.HashData(copy.Png.Span));
     }
 
     private static void WriteChunk(Stream output, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
