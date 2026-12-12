@@ -16,8 +16,8 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
 {
     private readonly object _gate = new();
     private readonly CancellationTokenSource _stopping = new();
-    private readonly JudgementSettings _settings = new ExecutionJudgementInputs(instance, contracts)
-        .ReadSettings(total, primary);
+    private readonly JudgementInputBuilder _inputs = new ExecutionJudgementInputs(instance, contracts)
+        .Prepare(total, primary);
     private Task _pending = Task.CompletedTask;
     private JudgementRunner? _runner;
     private Func<(string Text, bool Truncated)>? _readLog;
@@ -33,7 +33,7 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
         lock (_gate)
         {
             if (!_started || _closing || owner.IsCancelled || observedBytes == 0 || !_pending.IsCompleted ||
-                _generation >= _settings.MaximumInvocations - 1 || owner.Decision is not null) return TimeSpan.MaxValue;
+                _generation >= _inputs.Settings.MaximumInvocations - 1 || owner.Decision is not null) return TimeSpan.MaxValue;
             return observedBytes != _lastBytes ? TimeSpan.Zero : TimeSpan.FromSeconds(30) - Stopwatch.GetElapsedTime(_lastInvocation);
         }
     }
@@ -47,7 +47,7 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
     internal void Start()
     {
         if (_started || _readLog is null) throw new IOException("execution_judgement_start_unavailable");
-        _runner = new(_settings, observeProbe);
+        _runner = new(_inputs.Settings, observeProbe);
         _started = true;
     }
 
@@ -56,7 +56,7 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
         lock (_gate)
         {
             if (!_started || _closing || owner.IsCancelled || observedBytes == 0 || !_pending.IsCompleted ||
-                _generation >= _settings.MaximumInvocations - 1 || owner.Decision is not null || stopRequested()) return false;
+                _generation >= _inputs.Settings.MaximumInvocations - 1 || owner.Decision is not null || stopRequested()) return false;
             if (observedBytes == _lastBytes && Stopwatch.GetElapsedTime(_lastInvocation) < TimeSpan.FromSeconds(30)) return false;
             _lastBytes = observedBytes;
             _lastInvocation = Stopwatch.GetTimestamp();
@@ -78,8 +78,8 @@ internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDa
                 if (accepted is not null) _generation = accepted.Generation;
             }
             if (accepted is null) return;
-            var input = new JudgementInputBuilder(instance, database, contracts).Read(total, primary, accepted, _readLog!());
-            var judgement = await _runner!.EvaluateAsync(accepted.Generation, accepted.IsFinal, input, _stopping.Token).ConfigureAwait(false);
+            using var input = _inputs.Read(database, accepted, _readLog!());
+            var judgement = await _runner!.EvaluateAsync(accepted.Generation, accepted.IsFinal, input.RootElement, _stopping.Token).ConfigureAwait(false);
             _fault = judgement.FaultCode;
             if (stopRequested() || _stopping.IsCancellationRequested) owner.Cancel();
             if (judgement.Result is { } result)

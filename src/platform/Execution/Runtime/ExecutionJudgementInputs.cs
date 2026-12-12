@@ -10,14 +10,21 @@ namespace NexusPipeline.Platform.Execution;
 
 internal sealed class ExecutionJudgementInputs(RuntimeInstance instance, ContractReader contracts)
 {
-    internal JudgementSettings ReadSettings(ExecutionPlan total, StepEvidenceBinding primary)
+    internal JudgementInputBuilder Prepare(ExecutionPlan total, StepEvidenceBinding primary)
     {
+        if (total.InstanceId != instance.InstanceId.ToString("D") || total.RunId != primary.RunId.ToString("D"))
+            throw new IOException("execution_judgement_input_unbound");
         var step = total.Steps.Single(item => item.StepId == primary.StepId);
         var settings = step.JudgementWorker ?? throw new IOException("execution_judgement_worker_unbound");
-        var script = ReadBundle(total).Scripts.Single(item => item.Id == step.ScriptId).Judgement;
-        return new(instance.InstanceId, primary.AttemptId, script.Script!, settings.PythonExecutable,
+        var bundle = ReadBundle(total);
+        var script = bundle.Scripts.Single(item => item.Id == step.ScriptId);
+        var worker = new JudgementSettings(instance.InstanceId, primary.AttemptId, script.Judgement.Script!, settings.PythonExecutable,
             step.WorkingDirectory, FileTreeProtocol.FromWire(step.WorkingDirectoryIdentity),
             checked((int)total.Budget.JudgementTimeoutSeconds), checked((int)settings.MaximumInvocations));
+        return new(worker, primary, total.SettingsRevision, step, script,
+            bundle.Users.SingleOrDefault(user => user.Id == step.UserId),
+            bundle.Bindings.SingleOrDefault(binding => binding.Id == step.BindingId),
+            total.ConfigurationSlots.Where(slot => slot.StepId == step.StepId).ToArray());
     }
 
     internal AutomationBundle ReadBundle(ExecutionPlan total)

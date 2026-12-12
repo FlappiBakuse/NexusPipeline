@@ -18,6 +18,25 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class JudgementIntegrationTests
 {
+    [Fact]
+    public void DecodesTheExactUtf8TailAcrossGrowthWrapAndSplitCharacters()
+    {
+        var tail = new JudgementLogTail();
+        Assert.Empty(tail.Text());
+        var source = new System.Text.StringBuilder();
+        foreach (var line in new[] { new string('x', 4095), "开头😀", new string('a', JudgementJson.MaximumLogBytes - 4110),
+            "😀", "界", new string('z', JudgementJson.MaximumLogBytes - 7), "尾", "", new string('界', 1400000) })
+        {
+            source.Append(line).Append('\n');
+            tail.AppendLine(line);
+            var bytes = JudgementJson.Utf8.GetBytes(source.ToString());
+            var first = Math.Max(0, bytes.Length - JudgementJson.MaximumLogBytes);
+            while ((bytes[first] & 0xc0) == 0x80) first++;
+            Assert.Equal(bytes.Length > JudgementJson.MaximumLogBytes, tail.IsTruncated);
+            Assert.Equal(JudgementJson.Utf8.GetString(bytes.AsSpan(first)), tail.Text());
+        }
+    }
+
     [Theory(DisplayName = "A Real Primary Collects One Final Decision Without Changing Its Exit")]
     [InlineData(AutomationJudgementLanguage.JavaScript)]
     [InlineData(AutomationJudgementLanguage.Python)]
