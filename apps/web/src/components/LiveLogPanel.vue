@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount, nextTick } from 'vue';
 import type { LiveLogs, LogIdentity, LogWindow } from '../control/live-logs';
-import { LiveLogTail } from '../control/live-log-tail';
+import { LiveLogSearch, LiveLogTail } from '../control/live-log-tail';
 import { t, registerMessages } from '../app/locale';
 import ScriptLogPanel from './ScriptLogPanel.vue';
 import RunMonitorDialog from './RunMonitorDialog.vue';
@@ -21,12 +21,15 @@ const follow = ref(true);
 const searching = ref(false);
 const searchInput = ref<HTMLInputElement>();
 const query = ref('');
-const matching = computed(() => {
-  const term = query.value.trim().toLowerCase();
-  if (!term) return value.value.text;
-  return value.value.text.split('\n').filter(line => line.toLowerCase().includes(term)).join('\n');
+const search = new LiveLogSearch();
+const matching = computed(() => search.filter(value.value.text, query.value));
+const lineCount = computed(() => {
+  if (!matching.value) return 0;
+  const text = matching.value.trimEnd();
+  let lines = 1;
+  for (let pos = text.indexOf('\n'); pos >= 0; pos = text.indexOf('\n', pos + 1)) lines++;
+  return lines;
 });
-const lineCount = computed(() => matching.value ? (matching.value.trimEnd().match(/\n/g)?.length ?? 0) + 1 : 0);
 function toggleSearch() {
   searching.value = !searching.value;
   query.value = '';
@@ -41,23 +44,30 @@ const roles = computed(() => scriptLogRoles.filter(role => props.roles.includes(
 const selectedRole = computed(() => roleSelection.value !== 'all' && roles.value.includes(roleSelection.value)
   ? roleSelection.value : 'all');
 const windows = new Map<string, LogWindow>();
-function renderWindow(epoch: number): void {
-  renderTimer = undefined;
-  if (epoch !== generation || !props.visible || !inView.value) return;
-  const ordered = (selectedRole.value === 'all' ? roles.value : [selectedRole.value]).map(key => windows.get(key));
+function visibleWindow(): LogWindow {
+  const selected = selectedRole.value;
+  const keys = selected === 'all' ? roles.value : [selected];
+  if (keys.length === 1) return windows.get(keys[0]!) ?? { text: '', sequence: 0, omitted: false, connected: false };
+  const ordered = keys.map(key => windows.get(key));
   const tail = new LiveLogTail();
   for (const item of ordered) {
     if (!item?.text) continue;
     if (needsLogSeparator(tail.text, item.text)) tail.append('\n');
     tail.append(item.text);
   }
-  value.value = {
+  return {
     text: tail.text,
     sequence: Math.max(0, ...ordered.map((item) => item?.sequence || 0)),
     omitted: tail.omitted || ordered.some((item) => item?.omitted),
     connected: ordered.some((item) => item?.connected),
     error: ordered.find((item) => item?.error)?.error
   };
+}
+
+function renderWindow(epoch: number): void {
+  renderTimer = undefined;
+  if (epoch !== generation || !props.visible || !inView.value) return;
+  value.value = visibleWindow();
   if (follow.value) void nextTick(() => {
     if (epoch !== generation || !props.visible || !inView.value) return;
     const element = panel.value?.viewport;
@@ -109,6 +119,7 @@ watch(
           if (!previous.error) return;
           windows.set(role, { ...previous, error: undefined });
         } else windows.set(role, next);
+        if (selectedRole.value !== 'all' && role !== selectedRole.value) return;
         renderTimer ??= setTimeout(() => renderWindow(epoch), 200);
       })
     );

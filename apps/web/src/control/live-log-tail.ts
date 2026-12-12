@@ -35,6 +35,30 @@ export class LiveLogTail {
   }
 }
 
+export class LiveLogSearch {
+  private term = '';
+  private matches = new Map<string, boolean>();
+
+  filter(text: string, query: string): string {
+    const term = query.trim().toLowerCase();
+    if (this.term !== term) {
+      this.matches.clear();
+      this.term = term;
+    }
+    if (!term) return text;
+    // Retain only the current window. Changed partial lines are new keys.
+    const next = new Map<string, boolean>();
+    const result: string[] = [];
+    for (const line of text.split('\n')) {
+      const match = this.matches.get(line) ?? line.toLowerCase().includes(term);
+      next.set(line, match);
+      if (match) result.push(line);
+    }
+    this.matches = next;
+    return result.join('\n');
+  }
+}
+
 export const scriptLogRoles = ['preHook', 'main', 'postHook'] as const;
 export type ScriptLogRole = typeof scriptLogRoles[number];
 export type ScriptLogSelection = 'all' | ScriptLogRole;
