@@ -161,6 +161,9 @@ internal static class ControlRequestValidation
         Require(OrderedKeys(values.DashboardCards, cards) && OrderedKeys(values.PinnedSettings, settings) &&
             OrderedKeys(values.CollapsedSettings, settings) &&
             (values.DashboardAvailableCards is null || OrderedKeys(values.DashboardAvailableCards, cards)));
+        if (values.DashboardSizes is { } sizes)
+            Require(sizes.Count <= 128 && sizes.All(pair => Regex.IsMatch(pair.Key, cards) &&
+                pair.Value is "auto" or "small" or "medium" or "large" or "extra"));
         return body;
     }
 

@@ -193,15 +193,24 @@ class ControlCompositionTests(unittest.TestCase):
         log = f'/control/v1/execution/runs/{accepted["runId"]}/attempts/{accepted["attemptId"]}/logs/{step}/main/events'
         return event, log
 
-    def save_control_preferences(self, address):
+    def test_dashboard_size_preferences(self):
+        _, started = self.host.start(self.host.scope / "runtime")
+        address = started["address"]
         path = "/control/v1/settings/interface"
         before = self.get(address, path)
         values = {key: value for key, value in before["values"].items() if value is not None}
+        values["dashboardSizes"] = {"game-activities": "extra", "quick-memo": "medium"}
         values["theme"] = "light" if values["theme"] == "dark" else "dark"
         status, saved = self.post(address, path + "/change", dict(format="nexus.control.interface-change", version=1,
             operationId=str(uuid.uuid4()), expectedRevision=before["revision"], values=values))
         self.assertEqual(200, status, saved)
         self.assertEqual(before["revision"] + 1, saved["revision"])
+        self.assertEqual(values["dashboardSizes"], saved["values"]["dashboardSizes"])
+        self.assertEqual(saved, self.get(address, path))
+        values["dashboardSizes"]["quick-memo"] = "unbounded"
+        status, _ = self.post(address, path + "/change", dict(format="nexus.control.interface-change", version=1,
+            operationId=str(uuid.uuid4()), expectedRevision=saved["revision"], values=values))
+        self.assertEqual(400, status)
         self.assertEqual(saved, self.get(address, path))
 
 

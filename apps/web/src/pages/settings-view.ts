@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, onMounted, ref, type Ref, computed, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, type Ref, watch } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import type { InterfaceCategory, InterfaceValues } from '../control/interface';
 import type { AppStore } from '../app/store';
@@ -88,28 +88,39 @@ export function useSettingsCategories(root: Ref<HTMLElement | undefined>, ids: I
   return { extensions, choose, toggle, toggleCard, synchronize, order, isExpanded };
 }
 
+const selections = new WeakMap<AppStore, {
+  instance: string; selected: Ref<InterfaceCategory | null>; pinned: Ref<InterfaceCategory[]>;
+}>();
+
 export function useSettingsView(store: AppStore, categories: readonly InterfaceCategory[]) {
   const writer = interfaceSettings(store), state = writer.state;
-  const expanded = computed(() => selectedSettingsCategory(categories, state.values));
-  const pinned = computed(() => state.values.pinnedSettings.filter(id => id === expanded.value));
+  // The initial desktop choice is a seed, never a subscription to another window's navigation.
+  const instance = store.state.capabilities!.instanceId;
+  let selection = selections.get(store);
+  if (selection?.instance !== instance) {
+    const selected = ref(selectedSettingsCategory(categories, state.values));
+    const pinned = ref<InterfaceCategory[]>(state.values.pinnedSettings.filter(id => id === selected.value));
+    selection = { instance, selected, pinned };
+    selections.set(store, selection);
+  }
+  const { selected, pinned } = selection;
   watch(() => store.state.interface, value => { if (value) writer.observe(value); });
-  const patch = (values: Partial<typeof state.values>) => {
-    if (store.can('settings.write')) void writer.patch(values).catch(reason => {
-      if (!store.editors.signal.aborted && !state.error)
-        state.error = reason instanceof Error ? reason.message : '视图设置保存失败。';
-    });
-    else state.values = { ...state.values, ...values };
-  };
-  const isExpanded = (id: InterfaceCategory) => expanded.value === id;
+  const isExpanded = (id: InterfaceCategory) => selected.value === id;
   return { state, pinned, isExpanded,
     choose(id: InterfaceCategory) {
-      const closing = isExpanded(id) && state.values.pinnedSettings[0] === id;
-      patch({ pinnedSettings: closing ? [] : [id], collapsedSettings: categories.filter(item => closing || item !== id) });
+      const closing = isExpanded(id) && pinned.value[0] === id;
+      selected.value = closing ? null : id;
+      pinned.value = closing ? [] : [id];
     },
     toggleCard(id: InterfaceCategory) {
-      const selected = isExpanded(id) ? null : id;
-      patch({ pinnedSettings: [], collapsedSettings: categories.filter(item => item !== selected) });
+      selected.value = isExpanded(id) ? null : id;
+      pinned.value = [];
     },
-    setLocale(value: typeof state.values.locale) { patch({ locale: value }); }
+    setLocale(locale: typeof state.values.locale) {
+      if (store.can('settings.write')) void writer.patch({ locale }).catch(reason => {
+        if (!store.editors.signal.aborted && !state.error)
+          state.error = reason instanceof Error ? reason.message : '视图设置保存失败。';
+      });
+    }
   };
 }

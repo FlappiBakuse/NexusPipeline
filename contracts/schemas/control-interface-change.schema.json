@@ -72,6 +72,22 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9.-]{0,95}$"
           }
+        },
+        "dashboardSizes": {
+          "type": "object",
+          "maxProperties": 128,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9.-]{0,95}$"
+          },
+          "additionalProperties": {
+            "enum": [
+              "auto",
+              "small",
+              "medium",
+              "large",
+              "extra"
+            ]
+          }
         }
       }
     }

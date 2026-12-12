@@ -75,7 +75,7 @@ namespace NexusPipeline.Host.Control.Http
                 {
                     var saved = preferences.Save(operation, request.SubjectId, body.ExpectedRevision,
                         new(values.Theme, values.DashboardCards.ToArray(), values.PinnedSettings.ToArray(),
-                            values.CollapsedSettings.ToArray(), values.Locale, values.DashboardAvailableCards?.ToArray()));
+                            values.CollapsedSettings.ToArray(), values.Locale, values.DashboardAvailableCards?.ToArray(), values.DashboardSizes));
                     return Results.Json(saved, NotificationUseCases.Json);
                 }
                 catch (InterfaceConflictException) { return ControlErrors.Result(409, "interface_revision_conflict", operation); }

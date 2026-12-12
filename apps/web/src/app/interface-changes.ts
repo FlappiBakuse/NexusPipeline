@@ -16,9 +16,56 @@ type State = {
   eventStreamId: string;
   uncertainOperation: string;
   error: string;
+  notice?: string;
 };
 
+// Keep the event revision from the host. Only presentation fields belong to the browser.
+function browserPreferences(instance: string, initial: InterfaceValues, state: State) {
+  const key = 'nexus.appearance/' + instance;
+  let values: InterfaceValues = { ...initial, pinnedSettings: [], collapsedSettings: [] };
+  const cardList = (list: unknown): list is string[] =>
+    Array.isArray(list) && list.length <= 512 && list.every(id => typeof id === 'string' && id.length <= 256);
+  try {
+    const data = localStorage.getItem(key);
+    if (data) {
+      const saved = JSON.parse(data);
+      if (!saved || typeof saved !== 'object') throw new SyntaxError('invalid_browser_preferences');
+      if (saved.theme === 'light' || saved.theme === 'dark' || saved.theme === 'system') values.theme = saved.theme;
+      if (saved.locale === 'zh-CN' || saved.locale === 'en-US') values.locale = saved.locale;
+      if (cardList(saved.dashboardCards) && cardList(saved.dashboardAvailableCards)) {
+        values.dashboardCards = saved.dashboardCards;
+        values.dashboardAvailableCards = saved.dashboardAvailableCards;
+        if (saved.dashboardSizes && typeof saved.dashboardSizes === 'object') {
+          const sizes = Object.entries(saved.dashboardSizes);
+          if (sizes.length <= 128 && sizes.every(([id, size]) => /^[a-z][a-z0-9.-]{0,95}$/.test(id) &&
+            typeof size === 'string' && ['auto', 'small', 'medium', 'large', 'extra'].includes(size)))
+            values.dashboardSizes = saved.dashboardSizes;
+        }
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
+    state.notice = '无法读取此浏览器的界面偏好。';
+  }
+  return {
+    instance,
+    get values() { return values; },
+    save(next: InterfaceValues) {
+      const { theme, locale, dashboardCards, dashboardAvailableCards = [], dashboardSizes } = next;
+      const appearance = { theme, locale, dashboardCards, dashboardAvailableCards, dashboardSizes };
+      values = { ...values, ...appearance };
+      try { localStorage.setItem(key, JSON.stringify(appearance)); }
+      catch (error) {
+        if (!(error instanceof DOMException)) throw error;
+        state.notice = '浏览器存储不可用，界面偏好仅在当前会话生效。';
+      }
+      return values;
+    }
+  };
+}
+
 export class InterfaceChanges {
+  private preferences?: ReturnType<typeof browserPreferences>;
   constructor(
     private readonly client: ControlClient,
     private readonly state: State
@@ -36,6 +83,11 @@ export class InterfaceChanges {
   }
 
   observe(snapshot: InterfaceSnapshot): void {
+    const instance = this.state.capabilities?.instanceId;
+    if (this.client.hasBearer && instance) {
+      if (this.preferences?.instance !== instance) this.preferences = browserPreferences(instance, snapshot.values, this.state);
+      snapshot = { ...snapshot, values: this.preferences.values };
+    }
     if (snapshot.revision >= (this.state.interface?.revision ?? -1)) this.state.interface = snapshot;
     const change = this.current(),
       pending = change.pending;
@@ -51,6 +103,12 @@ export class InterfaceChanges {
       authority = this.client.authoritySignal,
       change = this.current();
     if (!instance || change.pending) throw new ControlFailure(409, 'interface_change_pending', undefined, undefined, false);
+    if (this.client.hasBearer) {
+      if (this.preferences?.instance !== instance) this.preferences = browserPreferences(instance, values, this.state);
+      const saved = { operationId: id, revision: this.state.interface!.revision, values: this.preferences.save(values) };
+      this.state.interface = saved;
+      return saved;
+    }
     const pending: Pending = {
       id,
       revision,
@@ -115,7 +173,7 @@ export class InterfaceChanges {
         throw new Error('event_state_changed');
       this.observe(latest);
       if (change.pending) change.error = '尚无法确认原操作；选择与操作编号已保留。';
-      return latest;
+      return this.state.interface!;
     } finally {
       if (change.pending?.id === pending?.id && change.pending) change.pending.state = 'unknown';
     }

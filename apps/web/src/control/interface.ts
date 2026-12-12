@@ -1,10 +1,13 @@
 export type DashboardCard = string;
+export type DashboardSize = 'auto' | 'small' | 'medium' | 'large' | 'extra';
+export type DashboardSizes = Record<DashboardCard, DashboardSize>;
 export type InterfaceCategory = 'service' | 'remote' | 'proxy' | 'advanced' | 'updates' | 'diagnostics' | 'debug' | `extension:${string}:${string}`;
 export interface InterfaceValues {
   theme: 'dark' | 'light' | 'system';
   locale: 'zh-CN' | 'en-US';
   dashboardCards: DashboardCard[];
   dashboardAvailableCards?: DashboardCard[];
+  dashboardSizes?: DashboardSizes;
   pinnedSettings: InterfaceCategory[];
   collapsedSettings: InterfaceCategory[];
 }
@@ -13,7 +16,7 @@ export interface InterfaceSnapshot {
   values: InterfaceValues;
   operationId: string;
 }
-export const dashboardDefaults = ['orbit-rings', 'rhythm-dial', 'heatmap-90d', 'quick-memo', 'time-saved'] as const;
+export const dashboardDefaults = ['orbit-rings', 'rhythm-dial', 'quick-memo', 'time-saved', 'heatmap-90d'] as const;
 export const dashboardBuiltins = [...dashboardDefaults, 'weekly-wave'] as const;
 export type DashboardBuiltin = typeof dashboardBuiltins[number];
 export const retiredDashboardCards = ['status', 'running', 'history-duration', 'history-counts'];

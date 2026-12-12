@@ -118,7 +118,8 @@ public sealed record ControlInterfaceChange(
 
 public sealed record ControlInterfaceChangeValues(
     string Theme, IReadOnlyList<string> DashboardCards, IReadOnlyList<string> PinnedSettings,
-    IReadOnlyList<string> CollapsedSettings, string Locale, IReadOnlyList<string>? DashboardAvailableCards = null);
+    IReadOnlyList<string> CollapsedSettings, string Locale, IReadOnlyList<string>? DashboardAvailableCards = null,
+    IReadOnlyDictionary<string, string>? DashboardSizes = null);
 
 public sealed record ControlMaintenancePrepare(
     string Format, long Version, string OperationId, ControlMaintenancePrepareFeed Feed, string HostVersion,

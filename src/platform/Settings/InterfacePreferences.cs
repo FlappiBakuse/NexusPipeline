@@ -7,15 +7,11 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Settings;
 
+[method: JsonConstructor]
 public sealed record InterfaceValues(string Theme, IReadOnlyList<string> DashboardCards,
     IReadOnlyList<string> PinnedSettings, IReadOnlyList<string> CollapsedSettings, string Locale,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DashboardAvailableCards)
-{
-    [JsonConstructor]
-    private InterfaceValues(string theme, IReadOnlyList<string> dashboardCards, IReadOnlyList<string> pinnedSettings,
-        IReadOnlyList<string> collapsedSettings, string locale)
-        : this(theme, dashboardCards, pinnedSettings, collapsedSettings, locale, null) { }
-}
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DashboardAvailableCards = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, string>? DashboardSizes = null);
 public sealed record InterfaceSnapshot(long Revision, InterfaceValues Values, Guid OperationId);
 public sealed class InterfaceConflictException() : Exception("interface_revision_conflict");
 
@@ -26,7 +22,7 @@ public sealed class InterfacePreferences
         Guid OperationId, string Subject, string RequestSha256);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
-    private static readonly InterfaceValues Default = new("dark", ["orbit-rings", "rhythm-dial", "heatmap-90d", "quick-memo", "time-saved"],
+    private static readonly InterfaceValues Default = new("dark", ["orbit-rings", "rhythm-dial", "quick-memo", "time-saved", "heatmap-90d"],
         [], ["remote", "proxy", "updates", "diagnostics"], "zh-CN", null);
     private readonly InstanceLease _owner;
     private readonly ResourceLeaseManager _resources;
@@ -68,7 +64,8 @@ public sealed class InterfacePreferences
         if (operationId == Guid.Empty || string.IsNullOrWhiteSpace(subject) || subject.Length > 256 || expectedRevision < 0)
             throw new ArgumentException("interface_request_invalid");
         Validate(values);
-        values = values with { DashboardCards = Array.AsReadOnly(values.DashboardCards.ToArray()),
+        values = values with { DashboardSizes = FreezeSizes(values.DashboardSizes),
+            DashboardCards = Array.AsReadOnly(values.DashboardCards.ToArray()),
             DashboardAvailableCards = values.DashboardAvailableCards is null ? null : Array.AsReadOnly(values.DashboardAvailableCards.ToArray()),
             PinnedSettings = Array.AsReadOnly(values.PinnedSettings.ToArray()), CollapsedSettings = Array.AsReadOnly(values.CollapsedSettings.ToArray()) };
         var digest = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { expectedRevision, values }, Json)));
@@ -140,25 +137,35 @@ public sealed class InterfacePreferences
 
     private static InterfaceSnapshot Snapshot(Saved saved) => new(saved.Revision, saved.Values with
     {
+        DashboardSizes = FreezeSizes(saved.Values.DashboardSizes),
         DashboardCards = Array.AsReadOnly(saved.Values.DashboardCards.ToArray()),
         DashboardAvailableCards = saved.Values.DashboardAvailableCards is null ? null : Array.AsReadOnly(saved.Values.DashboardAvailableCards.ToArray()),
         PinnedSettings = Array.AsReadOnly(saved.Values.PinnedSettings.ToArray()),
         CollapsedSettings = Array.AsReadOnly(saved.Values.CollapsedSettings.ToArray())
     }, saved.OperationId);
+    private static IReadOnlyDictionary<string, string>? FreezeSizes(IReadOnlyDictionary<string, string>? sizes) =>
+        sizes is null ? null : new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>(sizes, StringComparer.Ordinal));
+
     private static void Validate(InterfaceValues values)
     {
         if (values is null || values.Theme is not ("dark" or "light" or "system") || values.Locale is not ("zh-CN" or "en-US"))
             throw new ArgumentException("interface_values_invalid");
         CheckCards(values.DashboardCards);
         if (values.DashboardAvailableCards is not null) CheckCards(values.DashboardAvailableCards);
+        if (values.DashboardSizes is { } sizes)
+        {
+            if (sizes.Count > 128 || sizes.Values.Any(size => size is not ("auto" or "small" or "medium" or "large" or "extra")))
+                throw new ArgumentException("interface_values_invalid");
+            CheckCards(sizes.Keys.ToArray(), 128);
+        }
         Check(values.PinnedSettings, ["service", "remote", "proxy", "advanced", "updates", "diagnostics", "debug"], settings: true);
         Check(values.CollapsedSettings, ["service", "remote", "proxy", "advanced", "updates", "diagnostics", "debug"], settings: true);
     }
-    private static void CheckCards(IReadOnlyList<string> cards)
+    private static void CheckCards(IReadOnlyList<string> cards, int limit = 64)
     {
-        if (cards is null || cards.Count > 64 || cards.Distinct(StringComparer.Ordinal).Count() != cards.Count ||
+        if (cards is null || cards.Count > limit || cards.Distinct(StringComparer.Ordinal).Count() != cards.Count ||
             cards.Any(value => value is null || !System.Text.RegularExpressions.Regex.IsMatch(value,
-                "^[a-z][a-z0-9.-]{0,95}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))))
+                @"\A[a-z][a-z0-9.-]{0,95}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))))
             throw new ArgumentException("interface_values_invalid");
     }
     private static void Check(IReadOnlyList<string> values, string[] allowed, bool settings)
