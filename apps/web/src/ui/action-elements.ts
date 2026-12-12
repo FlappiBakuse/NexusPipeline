@@ -9,9 +9,12 @@ const panelStyle =
   controlStyles + dropdownMotion +
   `
 .panel{z-index:100;min-width:160px;max-width:min(360px,calc(100vw - 16px));max-height:min(420px,calc(100vh - 16px));overflow:hidden;
-padding:0;border:0;background:transparent;outline:0;
-  box-shadow: none;}
-.panel[hidden]{display:none}button{text-align:left}button[data-tone=danger]{color:var(--nx-color-danger,#ef7070)}
+outline:0;background:var(--content-card);border:1px solid var(--nx-color-border);border-radius:var(--nx-radius-md);padding:6px;box-shadow:var(--nx-surface-shadow)}
+.panel[hidden]{display:none}
+button{display:block;width:100%;text-align:left;padding:8px 14px;background:transparent;border:0;box-shadow:none}
+button[data-tone=danger]{color:var(--nx-color-danger,#ef7070)}
+hr{border:0;border-top:1px solid var(--nx-color-border);margin:4px 8px}
+@media(pointer:coarse){button{min-height:46px}}
 `;
 
 export class IconButton extends NexusElement {
@@ -131,7 +134,7 @@ export class NexusButtonElement extends NexusElement {
     super(
       'nexus-button',
       controlStyles +
-        `button{width:100%;min-width:0;padding:var(--nx-button-padding,0 15px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--nx-button-fill,transparent)}
+        `button{width:100%;min-width:0;padding:var(--nx-button-padding,0 15px);white-space:normal;overflow-wrap:anywhere;line-height:1.4;background:var(--nx-button-fill,transparent)}
       button[data-tone=danger]{background:var(--bad-soft,transparent)}
     `,
       '<button><slot name="icon"></slot><slot></slot></button>'

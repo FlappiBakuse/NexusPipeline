@@ -406,7 +406,9 @@ onBeforeUnmount(() => {
     transition: opacity 250ms ease;
   box-shadow: none;
   }
+  .sidebar.expanded :is(a, button) { min-height: 44px; }
   .drawer-scrim.active {
+    background: var(--mask);
     opacity: 1;
     pointer-events: auto;
   }
@@ -427,11 +429,11 @@ onBeforeUnmount(() => {
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
     min-height: 48px;
     padding: 0;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
     text-decoration: none;
     box-shadow: none;
@@ -439,8 +441,14 @@ onBeforeUnmount(() => {
     background: transparent;
   }
   .mobile-topbar nexus-icon { font-size: 16px; }
-  .mobile-topbar a[aria-current], .mobile-topbar:not(:has(a[aria-current])) .menu-toggle { color: var(--accent); }
-  .mobile-topbar .theme-toggle { width: 40px; padding: 0; display: grid; place-items: center; }
+  .mobile-topbar a[aria-current], .mobile-topbar:not(:has(a[aria-current])) .menu-toggle,
+  .mobile-topbar .menu-toggle[aria-expanded='true'] {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: var(--nx-radius-sm);
+  }
+  .theme-toggle { min-width: 44px; }
+  .mobile-topbar .theme-toggle { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; }
   .topbar-simulation { color: var(--warning); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 8em; }
   .mobile-topbar .debug-simulation { margin: 0; }
 }

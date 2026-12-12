@@ -30,6 +30,7 @@ export class NexusTooltipElement extends FloatingElement {
       border:0;border-radius:50%;background:transparent;color:var(--nx-color-muted);cursor:pointer;
   box-shadow: none;}
       button::after{content:"";position:absolute;inset:-2px}
+      @media(pointer:coarse){button{width:36px;height:28px;margin:0}button::after{inset:-6px -2px}}
       .glyph{display:grid;place-content:center;box-sizing:border-box;width:15px;height:15px;border-radius:50%;
       border:1px solid var(--nx-color-border);pointer-events:none;
   box-shadow: var(--nx-surface-shadow);}

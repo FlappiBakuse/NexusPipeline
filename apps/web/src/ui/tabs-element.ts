@@ -16,11 +16,21 @@ export class NexusTabsElement extends NexusElement {
         `
       :host{display:block}.tabs{display:flex;flex-wrap:wrap;gap:8px}button{background:transparent}
       [aria-selected=true]{background:var(--accent-strong,var(--nx-color-accent));border-color:var(--accent-strong,var(--nx-color-accent));color:white}
+      .strip{display:contents}.strip slot{display:none}
+      :host(.segmented) .strip{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+      :host(.segmented) .strip slot{display:contents}
+      :host(.segmented) .tabs{width:fit-content;max-width:100%;gap:2px;
+        background:var(--hover-bg);border:1px solid var(--border);padding:3px;border-radius:10px}
+      :host(.segmented) button{min-height:32px;padding:5px 10px;color:var(--muted);border-color:transparent;box-shadow:none}
+      :host(.segmented) [aria-selected=true]{background:var(--accent-soft);color:var(--accent);
+        border-color:color-mix(in srgb,var(--accent) 36%,transparent)}
+      :host(.segmented) button:hover{background:var(--accent-soft)}
+      @media(max-width:820px),(pointer:coarse){:host(.segmented) button{min-height:44px}}
     `,
-      '<div class="tabs" role="tablist"></div><slot name="panels"></slot>'
+      '<div class="strip"><slot></slot><div class="tabs" role="tablist"></div></div><slot name="panels"></slot>'
     );
     this.tablist = this.root.querySelector('.tabs')!;
-    this.panels = this.root.querySelector('slot')!;
+    this.panels = this.root.querySelector('slot[name="panels"]')!;
   }
 
   protected connect(signal: AbortSignal): void {
@@ -64,6 +74,7 @@ export class NexusTabsElement extends NexusElement {
   protected render(): void {
     const items = this.values.items as readonly TabItem[];
     const selected = String(this.values.selectedId) || items.find((item) => !item.disabled)?.id || '';
+    const tabStop = items.find(item => !item.disabled && item.id === selected) ?? items.find(item => !item.disabled);
     const focused =
       this.root.activeElement instanceof HTMLButtonElement ? this.root.activeElement.dataset.id : undefined;
     this.tablist.replaceChildren(
@@ -76,7 +87,7 @@ export class NexusTabsElement extends NexusElement {
         button.setAttribute('aria-selected', String(item.id === selected));
         button.setAttribute('aria-controls', this.identity + '-panel-' + index);
         button.disabled = Boolean(item.disabled);
-        button.tabIndex = !item.disabled && (item.id === selected || (!selected && index === 0)) ? 0 : -1;
+        button.tabIndex = item === tabStop ? 0 : -1;
         button.textContent = item.label + (item.badge ? ' ' + item.badge : '');
         return button;
       })

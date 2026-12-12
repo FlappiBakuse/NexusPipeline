@@ -104,12 +104,12 @@ export class EmptyState extends NexusElement {
     super(
       'nexus-empty-state',
       tones +
-        `:host{box-sizing:border-box;display:grid;justify-items:center;align-content:center;gap:8px;min-height:147px;padding:24px 16px;text-align:center;border:1px solid var(--content-card-border,var(--nx-color-border));border-radius:var(--nx-radius-lg);background:var(--content-embedded-fill,var(--content-card,var(--nx-color-surface)));box-shadow:var(--nx-surface-shadow)}
+        `:host{box-sizing:border-box;display:grid;justify-items:center;align-content:center;gap:4px;min-height:147px;padding:24px 16px;text-align:center;border:1px solid var(--content-card-border,var(--nx-color-border));border-radius:var(--nx-radius-lg);background:var(--content-embedded-fill,var(--content-card,var(--nx-color-surface)));box-shadow:var(--nx-surface-shadow)}
       :host([hidden]){display:none}
       h3{margin:0;font-size:15px;line-height:1.45;font-weight:650;color:var(--tone,var(--nx-color-text))}
       p{margin:0;font-size:13px;line-height:21px;max-width:370px;color:var(--nx-color-muted);overflow-wrap:anywhere;text-wrap:balance}
       p:empty{display:none}
-      ::slotted([slot=icon]){width:48px;height:48px;margin-bottom:8px;color:var(--tone,var(--nx-color-accent))}
+      ::slotted([slot=icon]){width:40px;height:40px;margin-bottom:8px;color:var(--tone,var(--nx-color-accent))}
       :host(:has([slot=icon])) h3{font-size:18px}
       ::slotted([slot=actions]){margin-top:12px}
       @media(max-width:767px){p{max-width:255px}::slotted([slot=actions]){min-height:44px}}
@@ -212,6 +212,10 @@ export const iconPaths: Record<string, string> = {
   arrowLeft: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
   grip: '<path d="M8 6h.01M16 6h.01M8 12h.01M16 12h.01M8 18h.01M16 18h.01" stroke-width="3"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/>',
+  wifi: '<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>',
+  shield: '<path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5z"/>',
+  shieldCheck: '<path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 11l3 3 5-5"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="m15 5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/>',

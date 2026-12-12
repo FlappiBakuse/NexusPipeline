@@ -14,15 +14,25 @@ export class NumberInput extends NexusElement {
     super(
       'nexus-number-input',
       fieldStyles +
-        `:host{width:100%;position:relative;--_step-inset:1px}
+        `:host{width:100%;--_step-inset:1px}
+        .number-field{width:100%;position:relative;min-width:0}
         input{padding-inline-end:48px}
         .step{position:absolute;inset-inline-end:var(--_step-inset);width:42px;min-height:19px;height:19px;padding:0;
         border-radius:0;border:0;border-inline-start:1px solid var(--nx-color-border);font-size:14px;background:transparent;
   box-shadow: none;}
         .step:first-of-type{inset-block-end:var(--_step-inset);border-end-end-radius:max(0px,calc(var(--nx-radius-sm) - var(--_step-inset)))}
         .step:last-of-type{inset-block-start:var(--_step-inset);border-block-end:1px solid var(--nx-color-border);
-        border-start-end-radius:max(0px,calc(var(--nx-radius-sm) - var(--_step-inset)))}`,
-      '<button class="step" type="button" aria-label="Decrease">−</button><input type="number"><button class="step" type="button" aria-label="Increase">+</button>'
+        border-start-end-radius:max(0px,calc(var(--nx-radius-sm) - var(--_step-inset)))}
+        @media(pointer:coarse){
+          .number-field{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;gap:8px}
+          .number-field .step{position:static;width:48px;height:48px;font-size:21px;font-weight:500;
+            border:1px solid var(--nx-color-border);border-radius:var(--nx-radius-md);color:var(--nx-color-accent);background:var(--accent-soft)}
+          input{min-width:0;height:48px;font-size:16px;font-variant-numeric:tabular-nums;text-align:center;padding:10px 12px;border-radius:var(--nx-radius-md)}
+          :host(:focus-within){outline:none}
+          :host([aria-invalid=true]) input{border-color:var(--nx-color-danger)}
+          input:focus{outline:2px solid var(--nx-color-accent);outline-offset:-2px}
+        }`,
+      '<div class="number-field"><button class="step" type="button" aria-label="Decrease">−</button><input type="number"><button class="step" type="button" aria-label="Increase">+</button></div>'
     );
     this.field = this.root.querySelector('input')!;
   }
@@ -305,7 +315,7 @@ const styles =
   controlStyles +
   `
 :host,button{border-radius:var(--nx-radius-pill)}
-button{display:grid;place-items:center;width:52px;height:40px;min-height:40px;padding:0;border:0;box-shadow: none;}
+button{display:grid;place-items:center;width:52px;height:var(--nx-control-height);min-height:40px;padding:0;border:0;box-shadow: none;}
 button,button:hover{background:transparent}
 .track{display:block;position:relative;width:100%;height:30px;overflow:hidden;border-radius:inherit;
 background:var(--border-strong,#465066);transition:background .18s ease,filter .18s ease}

@@ -23,10 +23,12 @@ const styles =
   min-height: 0;
   max-height: inherit;
   overflow: auto;
+  scroll-padding-block-end: var(--_nexus-scroll-obstruction, 0px);
   overscroll-behavior: contain;
   scrollbar-width: none;
   outline: none;
 }
+.inside::after { content: ""; display: block; block-size: var(--_nexus-scroll-tail, 0px); }
 .viewport::-webkit-scrollbar { display: none; }
 .inside { min-width: 100%; min-height: 100%; block-size: var(--_nexus-scroll-content-height); box-sizing: border-box; padding: var(--nx-scroll-padding,0); }
 

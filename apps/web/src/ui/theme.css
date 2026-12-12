@@ -13,10 +13,22 @@
   --nx-form-label-gap: 6px;
   --nx-form-group-gap: 18px;
   --nx-control-height: 40px;
+  --nx-action-gap: 12px;
   --nx-motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --nx-motion-duration-fast: 160ms;
   --nx-motion-duration-normal: 200ms;
   --nx-motion-duration-page: 220ms;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  :root {
+    --nx-action-gap: 10px;
+    --nx-action-height: 44px;
+    --nx-drag-size: 44px;
+  }
+}
+@media (pointer: coarse) {
+  :root { --nx-control-height: 44px; }
 }
 
 body {

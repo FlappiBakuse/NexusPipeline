@@ -5,6 +5,7 @@ import './schedule-card-fields.css';
 
 const layout = `
 :host{display:block;min-width:0;padding-block:8px 14px;--nx-drag-size:32px}
+@media(max-width:600px),(pointer:coarse){:host{--nx-drag-size:44px}}
 .schedule-heading{display:flex;align-items:center;gap:8px}
 .schedule-heading>button{display:flex;gap:6px;align-items:center;flex:1;text-align:start;padding:8px 0;border:0;background:transparent;box-shadow:none}
 .schedule-heading>button:hover{background:transparent}

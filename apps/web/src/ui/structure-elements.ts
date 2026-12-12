@@ -89,6 +89,7 @@ export class CollapsibleCard extends NexusElement {
       button:hover{background:transparent}.heading{display:grid;gap:4px}.title{font-size:15px;line-height:1.45}.description{font-size:12px;color:var(--nx-color-muted);line-height:1.5}.description:empty{display:none}
       nexus-icon{color:var(--nx-color-accent)}.reveal{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows var(--nx-motion-duration-page,220ms) ease,opacity var(--nx-motion-duration-page,220ms) ease,visibility 0s var(--nx-motion-duration-page,220ms)}
       .reveal[data-expanded=true]{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}.clip{min-height:0;overflow:hidden}.body{margin:0;border-top:1px solid var(--nx-color-border);padding:24px}
+      @media(max-width:719px){button{padding-inline:16px}.body{padding:16px}}
       @media(prefers-reduced-motion:reduce){.reveal{transition:none}}`,
       '<button type="button"><span class="heading"><strong class="title"></strong><span class="description"></span></span><nexus-icon aria-hidden="true"></nexus-icon></button><slot name="actions"></slot><div class="reveal"><div class="clip"><div class="body"><slot></slot></div></div></div>'
     );

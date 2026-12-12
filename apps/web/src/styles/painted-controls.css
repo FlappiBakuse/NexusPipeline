@@ -199,6 +199,7 @@ nexus-tooltip[data-field-help] {
   justify-self: end;
 }
 button.primary {
+  font-size: 14px;
   background: var(--accent-strong);
   border-color: var(--accent-strong);
   color: white;
