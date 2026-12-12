@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import type { MenuItem } from '@nexuspipeline/extension-sdk';
 import type { AppStore } from '../app/store';
 import { confirmAction } from './plugin-operations';
 import { locale, registerMessages, t } from '../app/locale';
@@ -40,6 +41,7 @@ const {
   catalog
 } = browser;
 registerMessages({
+  更多插件操作: 'More plugin actions',
   尚未安装插件: 'No plugins installed',
   '在插件仓库中查找游戏适配和扩展功能。': 'Explore game integrations and extensions in the plugin store.',
   浏览插件仓库: 'Browse plugin store',
@@ -64,7 +66,44 @@ const { history, historyNext, historyBusy, loadHistory } = usePluginHistory(
   () => session.pending,
   localRevision
 );
+const narrowScreen = matchMedia('(max-width: 719px)');
+const narrow = ref(narrowScreen.matches);
+const inDetail = computed(() => narrow.value && mobileDetail.value && !!selected.value && !emptyCatalog.value);
+function syncLayout(): void {
+  narrow.value = narrowScreen.matches;
+}
+const actionAnchor = ref<HTMLElement>();
+const menuOpen = ref(false);
+const secondary = computed<MenuItem[]>(() => {
+  const row = selected.value;
+  if (!row) return [];
+  if (row.local) return row.local.canReject && canEnable.value ? [{
+    id: 'reject', label: t('拒绝本地插件'), disabled: locked.value || local.busy.value, tone: 'danger'
+  }] : [];
+  const disabled = locked.value || !canManage.value;
+  const actions: MenuItem[] = [];
+  if (view.value === 'installed') actions.push({
+    id: 'setting', label: t(activeButton('setting') ? '正在应用…' : row.installed?.desiredEnabled ? '禁用插件' : '启用插件'),
+    disabled: disabled || !props.store.can('settings.write'), tone: 'neutral'
+  });
+  if (canUninstall(row)) actions.push({
+    id: 'remove', label: t(activeButton('remove') ? '正在卸载…' : '卸载插件'),
+    disabled, tone: 'danger', separatorBefore: !!actions.length
+  });
+  return inDetail.value ? actions : actions.reverse();
+});
+function runSecondary(id: string): void {
+  menuOpen.value = false;
+  const row = selected.value;
+  if (!row || !secondary.value.some(item => item.id === id && !item.disabled)) return;
+  if (id === 'setting') void enable(row);
+  if (id === 'remove') void apply(row, 'remove');
+  if (id === 'reject') void enableLocal(row, true);
+}
+watch([inDetail, selectedId, locked, () => props.visible], () => { menuOpen.value = false; });
+onUnmounted(() => narrowScreen.removeEventListener('change', syncLayout));
 onMounted(() => {
+  narrowScreen.addEventListener('change', syncLayout);
   descriptionTarget.value = document.getElementById('page-description-override');
 });
 const compatible = (row: PluginRow) =>
@@ -186,7 +225,7 @@ watch(view, () => {
 async function select(id: string): Promise<void> {
   mobileDetail.value = true;
   void browser.select(id);
-  if (matchMedia('(max-width: 719px)').matches) {
+  if (narrow.value) {
     await nextTick();
     detailColumn.value?.querySelector<HTMLElement>('h3')?.focus();
   }
@@ -198,8 +237,8 @@ async function backToList(): Promise<void> {
 }
 </script>
 <template>
-  <PageActions :visible="visible">
-    <button
+  <PageActions :visible="visible" :back-label="inDetail ? t('返回插件列表') : undefined" @back="backToList">
+    <button v-if="!inDetail" type="button"
       class="plugin-tab"
       :class="{ primary: view === 'installed' }"
       :aria-pressed="view === 'installed'"
@@ -207,7 +246,7 @@ async function backToList(): Promise<void> {
     >
       {{ t('本地插件') }}
     </button>
-    <button
+    <button v-if="!inDetail" type="button"
       class="plugin-tab"
       :class="{ primary: view === 'store' }"
       :aria-pressed="view === 'store'"
@@ -237,7 +276,7 @@ async function backToList(): Promise<void> {
     <button v-if="view === 'store'" slot="actions" :disabled="locked || !canManage"
       @click="browser.load(true)">{{ t('刷新仓库') }}</button>
   </nexus-empty-state>
-  <div v-else class="plugin-workspace" :class="{ store: view === 'store', detail: mobileDetail, 'footer-actions': hasFooterActions }">
+  <div v-else class="plugin-workspace" :class="{ store: view === 'store', detail: inDetail, 'footer-actions': hasFooterActions }">
     <div ref="listColumn" class="plugin-list-column">
       <div v-if="browser.rows.value.length" class="plugin-search">
         <nexus-text-input
@@ -292,7 +331,6 @@ async function backToList(): Promise<void> {
       </nexus-scroll-area>
     </div>
     <div ref="detailColumn" class="plugin-detail-column">
-      <button class="plugin-back" type="button" @click="backToList">{{ t('返回插件列表') }}</button>
       <PluginDetails
         v-if="selected"
         :key="view + '/' + pluginRowId(selected)"
@@ -305,47 +343,34 @@ async function backToList(): Promise<void> {
         :has-history="selectedHistory.length > 0"
       >
         <template #actions>
-          <template v-if="selected.local">
-            <button v-if="selected.local.canReject && canEnable" type="button"
-              :disabled="locked || local.busy.value" @click="enableLocal(selected, true)">
-              {{ t('拒绝本地插件') }}
+          <template v-if="!inDetail">
+            <button v-for="item in secondary" :key="item.id" type="button"
+              :disabled="item.disabled" :aria-busy="activeButton(item.id)" @click="runSecondary(item.id)">
+              {{ item.label }}
             </button>
+          </template>
+          <template v-if="selected.local">
             <button v-if="(selected.local.state === 'pendingApproval' || selected.local.state === 'pendingUpdate') && canEnable"
               class="primary" type="button" :disabled="locked || local.busy.value" :aria-busy="activeButton('local')" @click="enableLocal(selected)">
               {{ t(activeButton('local') ? '正在应用…' : selected.local.state === 'pendingUpdate' ? '更新插件' : '启用插件') }}
             </button>
           </template>
-          <template v-else-if="view === 'installed'">
-            <button
-              v-if="canUninstall(selected)"
-              :disabled="locked || !canManage"
-              :aria-busy="activeButton('remove')" @click="apply(selected, 'remove')"
-            >
-              {{ t(activeButton('remove') ? '正在卸载…' : '卸载插件') }}
-            </button>
-            <button
-              :disabled="locked || !canManage || !store.can('settings.write')"
-              :aria-busy="activeButton('setting')" @click="enable(selected)"
-            >
-              {{ t(activeButton('setting') ? '正在应用…' : selected.installed?.desiredEnabled ? '禁用插件' : '启用插件') }}
-            </button>
-          </template>
-          <template v-else>
-            <button
-              v-if="canUninstall(selected)"
-              :disabled="locked || !canManage"
-              :aria-busy="activeButton('remove')" @click="apply(selected, 'remove')"
-            >
-              {{ t(activeButton('remove') ? '正在卸载…' : '卸载插件') }}
-            </button>
-            <button
-              v-if="!selected.installed || selected.update"
-              class="primary"
-              :disabled="locked || !canManage || !compatible(selected)"
-              :aria-busy="activeButton(selected.installed ? 'upgrade' : 'install')" @click="apply(selected, selected.installed ? 'upgrade' : 'install')"
-            >
-              {{ t(activeButton('upgrade') ? '正在更新…' : activeButton('install') ? '正在安装…' : selected.installed ? '更新插件' : '安装插件') }}
-            </button>
+          <button v-else-if="view === 'store' && (!selected.installed || selected.update)" class="primary" type="button"
+            :disabled="locked || !canManage || !compatible(selected)"
+            :aria-busy="activeButton(selected.installed ? 'upgrade' : 'install')" @click="apply(selected, selected.installed ? 'upgrade' : 'install')">
+            {{ t(activeButton('upgrade') ? '正在更新…' : activeButton('install') ? '正在安装…' : selected.installed ? '更新插件' : '安装插件') }}
+          </button>
+          <template v-if="inDetail && secondary.length">
+            <nexus-icon-button ref="actionAnchor" class="plugin-more" :label="t('更多插件操作')"
+              :expanded.prop="menuOpen" :disabled.prop="locked" @click="menuOpen = !menuOpen">
+              <svg slot="icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                <circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" />
+              </svg>
+            </nexus-icon-button>
+            <Teleport to="body">
+              <nexus-menu :anchor.prop="actionAnchor || null" :open.prop="menuOpen" :items.prop="secondary"
+                @nexus-close="menuOpen = false" @nexus-action="runSecondary($event.detail.actionId)" />
+            </Teleport>
           </template>
         </template>
         <template #history>
@@ -367,7 +392,7 @@ async function backToList(): Promise<void> {
           <nexus-icon slot="icon" name="plugins" />
         </nexus-empty-state>
       </div>
-      <footer v-if="hasFooterActions" class="plugin-footer">
+      <footer v-if="hasFooterActions && !inDetail" class="plugin-footer">
         <small v-if="view === 'store'">{{ t('目录更新时间') }}：{{ catalog?.publishedAt || t('未提供') }}</small>
         <div>
           <template v-if="view === 'store'">
@@ -393,7 +418,7 @@ async function backToList(): Promise<void> {
   flex: 1;
   grid-template-columns: minmax(280px, 0.5625fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  gap: 18px;
+  gap: var(--workspace-card-gap);
   align-items: stretch;
   min-height: 0;
 }
@@ -438,10 +463,10 @@ async function backToList(): Promise<void> {
   flex: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
+  gap: 4px;
   width: 100%;
   min-height: 86px;
-  padding: 8px 14px;
+  padding: 10px 12px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -455,11 +480,11 @@ async function backToList(): Promise<void> {
 }
 .plugin-row.selected {
   border-radius: var(--nx-radius-compact);
-  background: var(--accent-soft);
+  background: var(--selected-fill);
   box-shadow: inset 3px 0 var(--accent);
 }
 .plugin-row > strong {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   overflow: hidden;
   white-space: nowrap;
@@ -522,13 +547,7 @@ async function backToList(): Promise<void> {
 .plugin-tab {
   min-width: 84px !important;
 }
-.plugin-back {
-  display: none;
-  flex: none;
-  width: 100%;
-  color: var(--muted);
-  background: var(--content-control);
-}
+.plugin-more { --size: 44px; }
 .plugin-outcome {
   display: flex;
   align-items: center;
@@ -590,16 +609,15 @@ async function backToList(): Promise<void> {
   .plugin-workspace.footer-actions:not(.detail) .plugin-detail-column > :not(.plugin-footer) {
     display: none;
   }
-  .plugin-back {
-    display: block;
-  }
+  .plugin-list { padding: 12px; }
+  .plugin-row { padding: 14px 16px; gap: 6px; }
+  .plugin-search, .plugin-footer > div { gap: var(--nx-action-gap); }
   .plugin-footer {
     flex-wrap: wrap;
   }
 }
 @media (max-width: 600px) {
-  .plugin-tab,
-  .plugin-back {
+  .plugin-tab {
     min-height: 44px;
   }
 }

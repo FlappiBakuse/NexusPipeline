@@ -137,9 +137,9 @@ nexus-icon {
   box-shadow: var(--nx-surface-shadow);
 }
 .plugin-filter-panel p {
-  margin: 2px 8px 4px;
+  margin: 2px 8px 6px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
 }
 .plugin-filter-panel .separator {
@@ -184,5 +184,10 @@ nexus-icon {
 }
 .directions > button + button {
   margin: 0;
+}
+@media (max-width: 719px) {
+  .plugin-filter-panel { width: min(288px, 100vw - 40px); padding: 16px; }
+  .plugin-filter-panel button { min-height: 44px; padding: 10px 12px; font-size: 13px; line-height: 20px; }
+  .plugin-filter-panel button.active { background: var(--accent-soft); border-color: transparent; }
 }
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue';
+import { computed, nextTick, ref, watch, onBeforeUnmount, onMounted } from 'vue';
 import type { RecordsStore } from '../app/store';
 import { recordPage } from '../control/models';
 import type { RecordPage, RecordRow } from '../control/models';
@@ -180,11 +180,15 @@ function chooseUser(date: string, id: string, total: number | null): void {
   clearSelection();
   void load(1, true);
 }
-function backToDates(): void {
+const historyLeft = ref<HTMLElement>();
+async function backToDates(): Promise<void> {
+  const source = historyLeft.value?.querySelector<HTMLElement>('.history-user[aria-pressed="true"]');
   chosenUser.value = '';
   selectedTotal.value = null;
   page.value = undefined;
   clearSelection();
+  await nextTick();
+  source?.focus({ preventScroll: true });
 }
 const link = new HistoryLink(
   props.store,
@@ -240,6 +244,7 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
+  <PageActions v-if="chosenUser" :visible="visible" :back-label="t('返回用户列表')" @back="backToDates" />
   <Teleport :to="descriptionTarget || 'body'" :disabled="!descriptionTarget">
     <span v-if="visible && !noRecords">{{ dateDescription }}</span>
   </Teleport>
@@ -249,7 +254,7 @@ onBeforeUnmount(() => {
     <a slot="actions" class="history-start" href="#/dispatch">{{ t('前往运行中心') }} ↗</a>
   </nexus-empty-state>
   <div v-else class="history-layout" :data-selected="!!chosenUser">
-    <div class="history-left">
+    <div ref="historyLeft" class="history-left">
       <div class="history-filters">
         <nexus-date-range-picker
           :aria-label="t('日期范围')"
@@ -294,7 +299,6 @@ onBeforeUnmount(() => {
       :loading="loading"
       :error="recordError"
       :link-error="deepLinkError"
-      @back="backToDates"
       @retry="load(pageNumber, false)"
       @select="select"
       @page="load($event, false)"
@@ -317,12 +321,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   padding: 0 16px;
-  min-height: var(--nx-control-height, 40px);
-  background: var(--nx-color-accent);
-  color: var(--nx-color-surface);
-  border-radius: var(--nx-radius-md);
+  min-height: var(--nx-action-height, 40px);
+  background: var(--accent-strong);
+  color: white;
+  border-radius: var(--nx-radius-sm);
   text-decoration: none;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .history-layout {
@@ -330,14 +334,14 @@ onBeforeUnmount(() => {
   flex: 1;
   grid-template-columns: minmax(220px, 0.36fr) minmax(0, 0.64fr);
   grid-template-rows: minmax(0, 1fr);
-  gap: 18px;
+  gap: var(--workspace-card-gap);
   min-height: 0;
 }
 .history-left {
   display: grid;
   min-height: 0;
   min-width: 0;
-  grid-template-rows: 40px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 12px;
 }
 .history-filters {

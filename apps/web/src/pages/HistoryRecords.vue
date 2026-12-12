@@ -18,7 +18,7 @@ const props = defineProps<{
   error: string;
   linkError: string;
 }>();
-const emit = defineEmits<{ back: []; retry: []; select: [row: RecordRow]; page: [number: number] }>();
+const emit = defineEmits<{ retry: []; select: [row: RecordRow]; page: [number: number] }>();
 const recordRows = computed(() =>
   (props.page?.items || []).map((record) => ({ record, view: historyRow(record) }))
 );
@@ -32,7 +32,6 @@ const recordRows = computed(() =>
     </nexus-empty-state>
   </div>
   <nexus-scroll-area v-else class="history-records" :label="t('运行历史')">
-    <button class="back-history" @click="emit('back')">‹ {{ t('返回用户列表') }}</button>
     <header>
       <strong>{{ t(selectedName) }}</strong>
       <nexus-badge :label="(page?.items.length || 0) + ' ' + t('条记录')" />
@@ -109,9 +108,6 @@ const recordRows = computed(() =>
   background: transparent;
   box-shadow: none;
 }
-.back-history {
-  display: none;
-}
 .record-card {
   border: 1px solid var(--border);
   border-radius: var(--nx-radius-md);
@@ -124,7 +120,7 @@ const recordRows = computed(() =>
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 12px 16px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -142,13 +138,17 @@ const recordRows = computed(() =>
   gap: 8px;
 }
 .record-main strong {
+  font-size: 15px;
+  font-weight: 650;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .record-main small {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   line-height: 18px;
 }
 .record-open > nexus-icon {
@@ -157,13 +157,13 @@ const recordRows = computed(() =>
   width: 16px;
 }
 @media (max-width: 767px) {
-  .back-history {
-    display: block;
-    width: 100%;
-    text-align: left;
-    margin-bottom: 8px;
-  }
+  .history-records { padding: 12px; }
+  .history-records > header { min-height: 44px; margin-bottom: 8px; padding: 0 6px; }
+  .history-records > header strong { overflow-wrap: anywhere; }
+  .record-card { margin-bottom: 10px; }
+  .record-main { gap: 6px; }
   .record-open {
+    padding-block: 14px;
     flex-wrap: wrap;
   }
 }

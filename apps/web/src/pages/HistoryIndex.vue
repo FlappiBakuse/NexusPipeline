@@ -276,7 +276,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   width: 100%;
   min-height: 48px;
-  padding: 12px 14px;
+  padding: 12px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -296,7 +296,7 @@ nexus-icon {
   min-height: 40px;
   align-items: center;
   gap: 10px;
-  padding: 8px 16px;
+  padding: 8px 12px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -309,7 +309,10 @@ nexus-icon {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.history-user[aria-pressed='true'],
+.history-user[aria-pressed='true'] {
+  background: var(--selected-fill);
+  box-shadow: inset 3px 0 var(--accent);
+}
 .history-user:hover {
   background: var(--content-card-soft);
   color: var(--accent);
@@ -321,5 +324,9 @@ nexus-icon {
   display: flex;
   justify-content: end;
   gap: 8px;
+}
+@media (max-width: 767px) {
+  .history-user, .date-heading { min-height: 44px; padding-inline: 14px; }
+  .date-users { padding-bottom: 4px; }
 }
 </style>

@@ -67,7 +67,11 @@ const facts = computed(() => props.row.local ? [
     :aria-busy="loading"
   >
     <header>
-      <div class="detail-actions"><slot name="actions" /></div>
+      <div class="detail-actions">
+        <nexus-badge v-for="badge in badges.slice(1)" :key="badge.label" class="detail-status"
+          :tone="badge.tone" :label="t(badge.label)" />
+        <slot name="actions" />
+      </div>
       <h3 tabindex="-1">{{ row.name }}</h3>
     </header>
     <p v-if="row.summary" class="plugin-summary">{{ row.summary }}</p>
@@ -102,7 +106,7 @@ const facts = computed(() => props.row.local ? [
 .plugin-details {
   min-height: 0;
   overflow: hidden;
-  padding: clamp(18px, 2.5vw, 28px);
+  padding: 20px;
   border: 1px solid var(--border);
   border-radius: var(--nx-radius-lg);
   background: var(--content-card);
@@ -111,22 +115,26 @@ const facts = computed(() => props.row.local ? [
 header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+  align-items: center;
   gap: 10px 12px;
 }
 .detail-actions {
   grid-column: 2;
   grid-row: 1;
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+@media (min-width: 720px) {
+  .detail-status:not([tone="warning"], [tone="danger"]) { display: none; }
 }
 h3 {
   grid-column: 1;
   grid-row: 1;
   margin: 0;
-  font-size: clamp(20px, 2.3vw, 28px);
-  line-height: 1.35;
-  font-weight: 700;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 650;
   overflow-wrap: anywhere;
 }
 .plugin-summary {
@@ -138,34 +146,35 @@ h3 {
 .plugin-facts {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  column-gap: 18px;
-  margin: 24px 0 16px;
+  column-gap: 16px;
+  margin: 16px 0 0;
   border-top: 1px solid var(--border);
 }
 .plugin-facts > div {
-  min-height: 63px;
-  padding: 11px 0 10px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 dt {
-  margin-bottom: 3px;
-  color: var(--faint);
-  font-size: 11px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
 }
 dd {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 .plugin-document h4 {
-  margin: 16px 0 10px;
-  font-size: 14px;
+  margin: 16px 0 4px;
+  font-size: 15px;
   line-height: 1.5;
   font-weight: 700;
 }
 .plugin-changelog {
-  margin-top: 20px;
+  margin-top: 16px;
 }
 .empty-document {
   margin: 0;
@@ -183,9 +192,20 @@ dd {
   font-size: 12px;
 }
 @media (max-width: 719px) {
-  header {
-    gap: 6px 12px;
+  .plugin-details { padding: 16px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; }
+  h3 { flex: 1 1 8em; }
+  .detail-actions { order: 1; margin-inline-start: auto; gap: var(--nx-action-gap); flex-wrap: wrap; }
+  .plugin-facts > div {
+    display: grid;
+    grid-template-columns: minmax(82px, 35%) minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    padding: 12px 2px;
   }
+  dt { font-size: 13px; margin: 0; }
+  dd { text-align: end; }
+  .plugin-document h4 { margin: 20px 0 6px; }
   .plugin-facts {
     grid-template-columns: minmax(0, 1fr);
   }
