@@ -97,6 +97,19 @@ async function runControls({ root, modules, browser, runtime, output, chromium, 
         fixture.remove(); return checks;
       });
       addChecks('painted-controls', result);
+      const touch = await launched.newPage({ viewport: { width: 320, height: 780 }, hasTouch: true });
+      touch.on('pageerror', error => errors.push(String(error)));
+      await touch.goto(page.url());
+      const touchChecks = await touch.evaluate(async () => {
+        const { registerElements } = await import('/apps/web/src/ui/register-elements.ts');
+        registerElements(customElements);
+        const { numberLayout } = await import('/tests/frontend/painted-controls-contract.ts');
+        const checks = [];
+        numberLayout(document.body, true, (condition, name) => { if (!condition) throw Error(name); checks.push(name); });
+        return checks;
+      });
+      addChecks('touch-number-input', touchChecks);
+      await touch.close();
     } else {
       addChecks('element-owners-and-painted-controls', await call('structural'));
       for (const width of [1280, 480]) {
