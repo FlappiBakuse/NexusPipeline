@@ -14,14 +14,14 @@ export const dashboardBundle = {
   }))
 };
 
-export function fixtureSummary(request) {
+export function fixtureSummary(request, density = 'normal') {
   const query = new URL(request.url, 'http://localhost').searchParams;
   const count = (Date.parse(query.get('endedUntilExclusive')) - Date.parse(query.get('endedFromInclusive'))) / day;
   assert([7, 28, 30, 252].includes(count));
   const days = Array.from({ length: count }, (_, index) => {
     const date = new Date(dashboardToday - index * day).toISOString().slice(0, 10);
     const seed = index * 37 % 19;
-    const runs = seed === 4 ? 0 : index === 0 ? 16 : 2 + seed;
+    const runs = density === 'empty' ? 0 : density === 'single' ? Number(index === 0) : seed === 4 ? 0 : index === 0 ? 16 : 2 + seed;
     const failed = runs && index % 11 === 0 ? 1 : 0;
     return { date, totals: { runs, succeeded: runs - failed, failed, cancelled: 0, unverified: 0,
       measuredCount: runs, measuredMilliseconds: runs * (155000 + seed * 10000), lowerBoundCount: 0, unknownDurationCount: 0 } };
@@ -110,237 +110,184 @@ async function squareHeat(grid) {
     const box = node.closest('.dashboard-heat-plot').getBoundingClientRect();
     const squares = [...node.children].map(el => el.getBoundingClientRect());
     const gap = parseFloat(getComputedStyle(node).columnGap);
-    const expected = Math.min(36, Math.ceil((box.width + gap) / Math.min(20, (box.height + gap) / 7)));
+    const expected = Math.min(36, Math.ceil((box.width + gap) / Math.min(32, (box.height + gap) / 7)));
     return { count: squares.length, expected, fits: squares.every(r => r.width > 0 && Math.abs(r.width - r.height) < .02 &&
       r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1) };
   });
   assert.equal(result.count, result.expected * 7);
   assert(result.fits);
+  assert(await grid.locator('.dashboard-heat .dashboard-kpis b').evaluateAll(values => values.every(value => {
+    const column = value.closest('.dashboard-kpis').getBoundingClientRect();
+    const number = value.getBoundingClientRect();
+    return Math.abs(number.left + number.right - column.left - column.right) <= 2;
+  })));
   assert.equal(await grid.locator('.dashboard-weeks').count(), 0);
-}
-
-async function stackedTime(dashboard, span) {
-  const card = dashboard.locator('[data-card=' + time + ']');
-  await card.locator('.dashboard-share').waitFor();
-  assert.equal(await card.evaluate(element => element.style.gridColumn), 'span ' + span);
-  const pageWidth = dashboard.page().viewportSize().width;
-  const geometry = await card.evaluate(element => {
-    const plot = element.querySelector('.dashboard-duration-plot').getBoundingClientRect();
-    const share = element.querySelector('.dashboard-share').getBoundingClientRect();
-    const legend = getComputedStyle(element.querySelector('.dashboard-share-legend')).gridTemplateColumns;
-    return { stacked: share.top >= plot.bottom && Math.abs(plot.left - share.left) <= 1 &&
-      Math.abs(plot.width - share.width) <= 1, legendColumns: legend.split(' ').length };
-  });
-  assert.deepEqual(geometry, { stacked: true, legendColumns: span >= 7 && pageWidth >= 1150 ? 4 : 2 });
 }
 
 export async function checkDashboard(page, capture, realPlugin) {
   await page.locator('a[href="#/dashboard"]').click();
-  await page.getByText('16', { exact: true }).first().waitFor();
-  const defaults = realPlugin ? [[activity, pulse], [rhythm, heat], [memo, time]] : [[pulse, rhythm], [heat, memo, time]];
-  await rows(page, defaults);
+  const defaults = [...(realPlugin ? [[activity, pulse]] : [[pulse]]), [rhythm], [memo, time], [heat]];
   const dashboard = page.locator('.dashboard-grid:visible');
-  const plugin = dashboard.locator('[data-card=game-activities]');
-  if (realPlugin) {
-    await plugin.locator('img').first().waitFor();
-    assert.equal(await dashboard.locator(':scope > [data-card]').first().getAttribute('data-card'), 'game-activities');
-    const before = await plugin.boundingBox();
-    assert(before.y === (await dashboard.locator('[data-card=orbit-rings]').boundingBox()).y);
-  }
-  await squareHeat(dashboard);
-  assert.equal(await dashboard.locator('.dashboard-pipe-node.finished').count(), 2);
-  assert.match(await dashboard.locator('.dashboard-pipe-readout small').textContent(), /13:00/);
-  const track = dashboard.locator('.dashboard-pipe-track');
-  assert.match(await track.getAttribute('d'), /^M\d+ \d+H\d+A\d+ \d+ 0 0 1 \d+ \d+H\d+$/);
-  const aligned = await dashboard.locator('.dashboard-pipe-progress').evaluate(path => {
-    const tip = path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM());
-    const dot = path.closest('.dashboard-pipe').querySelector('.dashboard-pipe-now').getBoundingClientRect();
-    return Math.hypot(tip.x - dot.left - dot.width / 2, tip.y - dot.top - dot.height / 2) < 1;
-  });
-  assert.ok(aligned);
-  assert.deepEqual(await dashboard.locator('.pipe-tick').allTextContents(), ['00:00', '06:00', '12:00', '18:00', '24:00']);
-  const offsets = await dashboard.locator('.dashboard-metrics button').evaluateAll(buttons => {
-    function center(element) {
-      const { y, height } = element.getBoundingClientRect();
-      return y + height / 2;
-    }
-    return buttons.map(button => Math.max(...[...button.children].map(el => Math.abs(center(button) - center(el)))));
-  });
-  assert.equal(offsets.length, 3);
-  assert.ok(offsets.every(offset => offset <= 1), JSON.stringify(offsets));
-  await stackedTime(dashboard, realPlugin ? 7 : 4);
-  const empty = dashboard.getByText('暂无备忘', { exact: true });
-  assert(await empty.evaluate(label => {
-    const outer = label.parentElement.getBoundingClientRect(), inner = label.getBoundingClientRect();
-    return Math.abs(outer.left + outer.width / 2 - inner.left - inner.width / 2) <= 1;
-  }));
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await capture(page, 'overview-720p-empty.png', 9999);
-  const cluster = dashboard.locator('.dashboard-pipe-node').filter({ hasText: /^3$/ });
-  await cluster.click();
-  const details = dashboard.getByRole('region', { name: '时段明细' });
-  assert.deepEqual(await details.locator('time').allTextContents(), ['04:10', '04:10', '04:20']);
-  assert.deepEqual(await details.locator('li span').allTextContents(), ['晚间巡检队列', '已结束运行', '晚间巡检队列']);
-  await capture(page, 'overview-pipe-detail.png', 9999);
-  await page.keyboard.press('Escape');
-  await details.waitFor({ state: 'hidden' });
-  assert(await cluster.evaluate(element => element === document.activeElement));
-  await page.setViewportSize({ width: 1280, height: 1120 });
-  await dashboard.getByRole('button', { name: /94%/ }).click();
-  assert.equal(await dashboard.locator('.dashboard-ring-readout strong').textContent(), '94%');
-  await dashboard.getByRole('button', { name: /16.*今日运行/ }).click();
-  const note = dashboard.getByRole('textbox', { name: '备忘录' }).first();
-  for (const text of ['检查新账号的绑定', '星铁活动前更新脚本', '鸣潮活动今晚截止，优先刷']) {
-    await dashboard.getByRole('button', { name: '新建备忘' }).click();
-    assert(await note.evaluate(input => input.matches(':focus') && !input.value));
-    await note.fill(text);
-    await note.press('Enter');
-  }
-  await dashboard.getByRole('checkbox', { name: '检查新账号的绑定' }).check();
-  await dashboard.getByRole('button', { name: '切换色标 · 蓝色' }).first().click();
-  await page.reload();
-  await note.waitFor();
-  assert.equal(await note.inputValue(), '鸣潮活动今晚截止，优先刷');
-  const check = await dashboard.getByRole('checkbox').first().boundingBox();
-  assert.equal(check.width, check.height);
-  assert(await dashboard.getByRole('checkbox', { name: '检查新账号的绑定' }).isChecked());
-  await capture(page, 'overview-5cards.png');
-  await page.setViewportSize({ width: 1280, height: 720 });
-  assert.ok(await dashboard.locator('.dashboard-ring-readout span').evaluate(el =>
-    el.clientHeight >= parseFloat(getComputedStyle(el).fontSize) && el.scrollHeight <= el.clientHeight + 1));
-  await capture(page, 'overview-720p.png');
-  if (realPlugin) {
-    const banner = plugin.locator('.activity-carousel');
-    const compact = await banner.boundingBox();
-    const full = await dashboard.boundingBox();
-    const resize = async (name, size) => {
-      await page.emulateMedia({ reducedMotion: 'no-preference' });
-      const metrics = await banner.getByRole('button', { name, exact: true }).evaluate(async button => {
-        const el = button.closest('.activity-carousel');
-        button.click();
-        await new Promise(resolve => requestAnimationFrame(resolve));
-        const animation = el.getAnimations()[0];
-        if (!animation) throw new Error('Missing card transition ' + getComputedStyle(el).getPropertyValue('--nx-motion-duration-normal'));
-        animation.pause();
-        animation.currentTime = 120;
-        const mid = el.getBoundingClientRect();
-        const img = el.querySelector('img');
-        const cover = img.getBoundingClientRect();
-        animation.finish();
-        await animation.finished;
-        return { size: el.dataset.size, width: mid.width, height: mid.height, fit: getComputedStyle(img).objectFit,
-          aligned: Math.abs(cover.width - mid.width) <= 3 && Math.abs(cover.height - mid.height) <= 3 };
-      });
-      assert.equal(metrics.size, size);
-      assert.equal(metrics.fit, 'cover');
-      assert(metrics.aligned);
-      return metrics;
-    };
-    const expanding = await resize('放大至整行', 'wide');
-    const wide = await banner.boundingBox();
-    assert(expanding.width > compact.width && expanding.width < wide.width && Math.abs(wide.width - full.width) < 1);
-    await capture(page, 'overview-wide.png');
-    const growing = await resize('整行加高', 'tall');
-    const tall = await banner.boundingBox();
-    assert(growing.height > wide.height && growing.height < tall.height);
-    await capture(page, 'overview-tall.png');
-    const shrinking = await resize('缩为小卡片', 'compact');
-    assert(shrinking.width < tall.width && shrinking.width > compact.width);
-    assert.deepEqual(await banner.boundingBox(), compact);
-    const interrupted = await banner.evaluate(async el => {
-      const button = el.querySelector('.activity-tool');
-      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-      button.click();
-      await frame();
-      const first = el.getAnimations()[0];
-      first.pause();
-      first.currentTime = 90;
-      const width = el.getBoundingClientRect().width;
-      button.click();
-      await frame();
-      const second = el.getAnimations()[0];
-      second.pause();
-      second.currentTime = 0;
-      const delta = Math.abs(el.getBoundingClientRect().width - width);
-      second.finish();
-      return delta;
-    });
-    assert(interrupted < 1);
-    await resize('缩为小卡片', 'compact');
-    await rows(page, defaults);
-  }
-  await page.setViewportSize({ width: 1280, height: 1120 });
+  const active = id => dashboard.locator('[data-card=' + id + ']');
+  const plugin = active(activity);
   const edit = () => page.getByRole('button', { name: '编辑页面布局', exact: true }).click();
   const modal = page.locator('nexus-modal:has(.layout-fields)');
-  const action = (id, name) => modal.locator('article[data-item-id=' + id + ']').getByRole('button', { name, exact: true }).click();
-  const active = id => dashboard.locator('[data-card=' + id + ']');
+  const row = id => modal.locator('article[data-item-id=' + id + ']');
+  const action = (id, name) => row(id).getByRole('button', { name, exact: true }).click();
+  const tab = (id, name) => row(id).getByRole('tab', { name, exact: true });
   const close = name => modal.getByRole('button', { name, exact: true }).click();
+  await rows(page, defaults);
+  assert.equal(await page.locator('.dashboard-date').count(), 0);
+  if (realPlugin) {
+    await plugin.locator('img').first().waitFor();
+    assert.equal(await plugin.locator('.activity-tools button').count(), 3);
+  }
+  await squareHeat(dashboard);
+  await active(rhythm).locator('.way.ended').first().waitFor();
+  assert.equal(await active(rhythm).locator('.way.ended').count(), 2);
+  assert.equal(await active(rhythm).locator('.way.soon .routeText b').textContent(), '13:00');
+  assert.equal(await active(rhythm).locator('.clockrail i').count(), 24);
+  const cluster = active(rhythm).locator('.way').filter({ hasText: /^3/ });
+  await cluster.click();
+  const details = page.locator('nexus-modal:has(.slot)');
+  await details.waitFor();
+  assert.deepEqual(await details.locator('time').allTextContents(), ['04:10', '04:10', '04:20']);
+  assert.deepEqual(await details.locator('.slot span').allTextContents(), ['晚间巡检队列', '已结束运行', '晚间巡检队列']);
+  await capture(page, 'overview-slot-detail.png');
+  await page.keyboard.press('Escape');
+  assert(await details.isVisible());
+  await details.getByRole('button', { name: '关闭', exact: true }).click();
+  await details.waitFor({ state: 'hidden' });
+  assert(await cluster.evaluate(element => element === document.activeElement));
+  await active(pulse).getByRole('button', { name: /94%/ }).click();
+  assert.equal(await active(pulse).getByRole('button', { pressed: true }).count(), 1);
+  const note = active(memo).locator('textarea');
+  await note.first().fill('检查新账号的绑定');
+  await note.first().press('End');
+  await note.first().press('Enter');
+  await note.nth(1).fill('星铁活动前更新脚本');
+  await active(memo).getByRole('button', { name: '添加或取消当前行复选框' }).click();
+  await active(memo).getByRole('checkbox').check();
+  await active(memo).getByRole('button', { name: '切换纸张颜色' }).click();
+  for (const text of ['今晚换队\n调整日程', '鸣潮活动今晚截止']) {
+    await active(memo).getByRole('button', { name: '新便签' }).click();
+    await note.last().fill(text);
+  }
+  assert.equal(await active(memo).getByRole('button', { name: '新便签' }).count(), 0);
+  await page.reload();
+  await note.first().waitFor();
+  assert.equal(await note.first().inputValue(), '检查新账号的绑定');
+  assert.equal(await note.nth(2).inputValue(), '今晚换队\n调整日程');
+  assert(await active(memo).getByRole('checkbox').isChecked());
+  const check = await active(memo).getByRole('checkbox').boundingBox();
+  assert.equal(check.width, check.height);
+  await capture(page, 'overview-default.png');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await capture(page, 'overview-720p.png');
+  await page.setViewportSize({ width: 1280, height: 1040 });
   await edit();
-  const handle = modal.locator('article[data-item-id=' + pulse + '] nexus-drag-handle').getByRole('button');
+  const handle = row(pulse).locator('nexus-drag-handle').getByRole('button');
   await handle.press('ArrowDown');
-  await rows(page, realPlugin ? [[activity, rhythm], [pulse, heat], [memo, time]] : [[rhythm, pulse], [heat, memo, time]]);
+  assert.deepEqual((await dashboard.locator(':scope > [data-card]').evaluateAll(cards => cards.map(el => el.dataset.card))).slice(-5), [rhythm, pulse, memo, time, heat]);
   await handle.press('ArrowUp');
   await rows(page, defaults);
   await action(wave, '添加');
-  await rows(page, realPlugin ? [[activity, pulse], [rhythm, heat], [memo, time, wave]] : [[pulse, rhythm], [heat, memo], [time, wave]]);
-  await stackedTime(dashboard, realPlugin ? 4 : 7);
-  assert.equal(await active(wave).locator('.dashboard-wave-bars > div:visible').count(), realPlugin ? 14 : 18);
-  await close('保存');
-  await modal.waitFor({ state: 'hidden' });
-  await capture(page, 'overview-6cards.png');
-  await edit();
-  await action(memo, '移除');
-  await action(time, '移除');
-  if (realPlugin) await action('game-activities', '移除');
-  await rows(page, [[pulse, rhythm], [heat, wave]]);
-  await squareHeat(dashboard);
-  assert.equal(await active(wave).locator('.dashboard-wave-bars > div:visible').count(), 18);
+  await tab(memo, '大').click();
+  await tab(heat, '中').click();
+  await tab(time, '大').click();
+  await tab(pulse, '大').click();
+  if (realPlugin) await tab(activity, '超大').click();
+  await capture(page, 'overview-editor.png');
   await close('保存');
   await modal.waitFor({ state: 'hidden' });
   await page.reload();
-  await rows(page, [[pulse, rhythm], [heat, wave]]);
-  assert.equal(await plugin.count(), 0);
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await capture(page, 'overview-4cards.png');
+  const expanded = [...(realPlugin ? [[activity]] : []), [pulse], [rhythm], [memo], [time], [heat, wave]];
+  await rows(page, expanded);
+  assert.equal(await active(memo).locator('.sticky').count(), 3);
+  if (realPlugin) assert.equal(await plugin.getAttribute('data-size'), 'extra');
+  assert.equal(await active(wave).locator('.bars > div').count(), 14);
+  await squareHeat(dashboard);
+  await capture(page, 'overview-expanded.png', 9999);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await rows(page, expanded.flat().map(id => [id]));
+  await squareHeat(dashboard);
+  assert.equal(await active(memo).locator('.sticky').count(), 1);
+  await active(memo).getByRole('button', { name: '下一张便签' }).click();
+  assert.equal(await note.first().inputValue(), '今晚换队\n调整日程');
+  await capture(page, 'overview-mobile.png');
+  await capture(page, 'overview-mobile-heat.png', 9999);
   await edit();
-  for (const id of [pulse, rhythm, heat]) await action(id, '移除');
-  await rows(page, [[wave]]);
-  await active(wave).locator('.dashboard-wave-bars').waitFor();
-  assert.equal(await active(wave).locator('.dashboard-wave-bars > div:visible').count(), 28);
+  assert(await tab(memo, '大').isDisabled());
+  assert(await tab(memo, '中').isDisabled());
+  assert(await tab(memo, '小').isEnabled());
+  if (realPlugin) assert(await tab(activity, '中').isDisabled());
+  assert(await modal.locator('article:has(nexus-tabs)').evaluateAll(rows => rows.every(row => {
+    const controls = row.querySelector('nexus-tabs');
+    return controls.clientWidth > 100 && controls.scrollWidth <= controls.clientWidth + 1 &&
+      controls.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+  })));
+  await capture(page, 'overview-editor-mobile.png');
   await close('取消');
   await modal.waitFor({ state: 'hidden' });
-  await rows(page, [[pulse, rhythm], [heat, wave]]);
+  await page.setViewportSize({ width: 1280, height: 1040 });
+  await rows(page, expanded);
+  await edit();
+  for (const id of [pulse, rhythm, memo, heat, time]) await action(id, '移除');
+  if (realPlugin) await action(activity, '移除');
+  await rows(page, [[wave]]);
+  await active(wave).locator('.bars').first().waitFor();
+  assert.equal(await active(wave).locator('.bars > div').count(), 28);
+  await close('取消');
+  await modal.waitFor({ state: 'hidden' });
+  await rows(page, expanded);
   await edit();
   await close('恢复默认');
   await close('保存');
   await modal.waitFor({ state: 'hidden' });
   await rows(page, defaults);
-  await dashboard.getByRole('button', { name: '删除 · 检查新账号的绑定' }).click();
-  assert.equal(await dashboard.getByRole('checkbox', { name: '检查新账号的绑定' }).count(), 0);
-  await page.setViewportSize({ width: 390, height: 820 });
-  await rows(page, [...(realPlugin ? [[activity]] : []), [pulse], [rhythm], [heat], [memo], [time]]);
-  await squareHeat(dashboard);
-  await stackedTime(dashboard, 12);
-  await capture(page, 'overview-mobile.png');
-  if (realPlugin) {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await plugin.getByRole('button', { name: '整行加高' }).click();
-    const banner = plugin.locator('.activity-carousel');
-    assert.equal((await banner.boundingBox()).height, 310);
-    assert.equal(await banner.evaluate(el => el.getAnimations().length), 0);
-    await capture(page, 'overview-mobile-tall.png');
-    await plugin.getByRole('button', { name: '恢复整行' }).click();
-    assert.equal((await banner.boundingBox()).height, 204);
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await active(memo).getByRole('button', { name: '删除便签' }).first().click();
+  await active(memo).getByRole('button', { name: '确认删除' }).click();
+  assert.equal(await active(memo).getByRole('checkbox').count(), 0);
+}
+
+// Cover every supported slot with the built cards and the optional activity bundle.
+export async function checkCardStates(page, output, mock, instanceId, realPlugin) {
+  const ids = [activity, pulse, rhythm, heat, memo, time, wave];
+  const records = [
+    { id: 'one', text: '今晚 21:00 换队', done: null, color: 0 },
+    { id: 'two', text: '检查活动材料', done: false, color: 0 },
+    { id: 'three', text: '明日计划', done: null, color: 1, start: true },
+    { id: 'four', text: '复查脚本更新', done: true, color: 1 },
+    { id: 'five', text: '活动提醒', done: null, color: 2, start: true },
+    { id: 'six', text: '周日领取奖励', done: null, color: 2 }
+  ];
+  mock.interface.values.dashboardCards = realPlugin ? ids : ids.slice(1);
+  for (const [phase, density] of ['normal', 'single', 'empty'].entries()) {
+    mock.density = density;
+    await page.evaluate(([id, lines]) => localStorage.setItem('nexus.dashboard.memo.' + id, JSON.stringify(lines)),
+      [instanceId, records.slice(0, [6, 2, 0][phase])]);
+    for (const size of [1, 2, 3]) {
+      const sizes = Object.fromEntries(mock.interface.values.dashboardCards.map(id =>
+        [id, (id === activity ? ['medium', 'large', 'extra'] : ['small', 'medium', 'large'])[size - 1]]));
+      mock.interface.values.dashboardSizes = sizes;
+      await page.reload();
+      await page.locator('a[href="#/dashboard"]').click();
+      await squareHeat(page);
+      if (realPlugin) await page.locator(phase === 2 ? '.activity-empty' : '.activity-cover').first().waitFor();
+      await page.locator(phase === 2 ? '.trail .rest' : '.way').first().waitFor();
+      await page.mouse.move(0, 0);
+      for (const id of mock.interface.values.dashboardCards) {
+        const card = page.locator('.dashboard-grid > [data-card="' + id + '"]');
+        const name = 'actual-' + phase + '-' + ids.indexOf(id) + '-' + size;
+        await card.screenshot({ path: path.join(output, name + '.png'), animations: 'disabled' });
+        assert.equal(await card.getAttribute('data-size'), sizes[id]);
+        assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), name);
+      }
+      assert.equal(await page.locator('.sticky').count(), phase ? 1 : size);
+      if (realPlugin) assert.equal(await page.locator('.activity-next:visible').count(), Number(!phase));
+      assert.equal(await page.locator('.dashboard-spark').count(), Number(!phase));
+      assert.equal(await page.locator('.dashboard-placeholder').count(), [0, 2, 3][phase]);
+      assert.equal(await page.locator('.way').count(), [5, 2, 0][phase]);
+    }
   }
-  await capture(page, 'overview-mobile-heat.png', 9999);
-  await page.setViewportSize({ width: 1280, height: 820 });
-  await edit();
-  for (const id of [pulse, rhythm, heat, memo]) await action(id, '移除');
-  if (realPlugin) await action('game-activities', '移除');
-  await rows(page, [[time]]);
-  await close('保存');
-  await modal.waitFor({ state: 'hidden' });
-  await stackedTime(dashboard, 12);
-  await capture(page, 'overview-time-full-span.png');
 }

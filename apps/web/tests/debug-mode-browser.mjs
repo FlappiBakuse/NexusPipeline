@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { checkRunMonitor } from './run-monitor-layout.mjs';
-import { checkDashboard, dashboardBundle, dashboardToday, fixtureRecords, fixtureSummary, realActivityFixture } from './dashboard-layout-browser.mjs';
+import { checkCardStates, checkDashboard, dashboardBundle, dashboardToday, fixtureRecords, fixtureSummary, realActivityFixture } from './dashboard-layout-browser.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -137,7 +137,10 @@ async function mockControl(request, response, route) {
     const base = '/control/v1/extensions/game-activities/frontend/' + mock.generation;
     if (route === base + '/assets') return json(activity.assets);
     if (route === base + '/identity') return json({ activationId: mock.generation });
-    if (route === base + '/invoke/read-state') return json(activity.state);
+    if (route === base + '/invoke/read-state') {
+      const feeds = activity.feeds.slice(0, mock.density === 'empty' ? 0 : mock.density === 'single' ? 1 : undefined);
+      return json({ ...activity.state, feeds, selectedFeedIds: feeds.map(feed => feed.id) });
+    }
     if (route === base + '/invoke/read-feed') {
       const { input } = await jsonBody(request);
       return json({ revision: 1, feed: activity.feeds.find(feed => feed.id === input.feedId) });
@@ -175,13 +178,15 @@ async function mockControl(request, response, route) {
       response.on('close', () => streams.delete(response));
       return;
     }
-    case '/control/v1/automation': return json({ catalogRevision: 1, bundle: mock.dashboard ? { ...bundle, ...dashboardBundle } : bundle, roots: [], revisions: [] });
-    case '/control/v1/records/summary/days': return json(mock.empty ? { ...fixtureSummary(request), days: [] } : fixtureSummary(request));
+    case '/control/v1/automation': return json({ catalogRevision: 1, bundle: mock.dashboard ? { ...bundle, ...dashboardBundle,
+      schedules: dashboardBundle.schedules.slice(0, mock.density === 'empty' ? 0 : mock.density === 'single' ? 1 : undefined) } : bundle, roots: [], revisions: [] });
+    case '/control/v1/records/summary/days': return json(mock.empty ? { ...fixtureSummary(request), days: [] } : fixtureSummary(request, mock.density));
     case '/control/v1/records/summary/users': return json({ users: [] });
     case '/control/v1/extensions/clients': return json({ clientId: instanceId,
       token: '4'.repeat(64), expiresAt: '2026-12-13T00:30:00Z' });
     case '/control/v1/extensions/clients/retire': return response.writeHead(204).end();
-    case '/control/v1/records': return json(mock.empty ? { items: [] } : fixtureRecords());
+    case '/control/v1/records': return json({ items: fixtureRecords().items.slice(0,
+      mock.empty || mock.density === 'empty' ? 0 : mock.density === 'single' ? 1 : undefined) });
     case '/control/v1/extensions/local': return json({ items: [], notice: null });
     case '/control/v1/extensions': return json({ items: [], hasReleaseTrust: false });
     case '/control/v1/settings': return json({ saved: { revision: 1, values }, effective: values,
@@ -402,7 +407,7 @@ async function dockGeometry(page, collapsed) {
     if (!reservation) return false;
     const gap = parseFloat(style.getPropertyValue('--nx-dock-gap'));
     const reserved = CSSNumericValue.parse(reservation).to('px').value;
-    if (Math.abs(reserved - bounds.height - gap) > 1) return false;
+    if (Math.abs(reserved - bounds.height - gap - (innerHeight - bounds.bottom - 16)) > 1) return false;
     return {
       width: innerWidth, hudBottom: innerHeight - hud.bottom, dockBottom: innerHeight - bounds.bottom,
       bottomDelta: Math.abs(hud.bottom - bounds.bottom), hudHeight: hud.height, pillHeight: pill?.height,
@@ -417,12 +422,20 @@ async function dockGeometry(page, collapsed) {
   const geometry = await settled.jsonValue();
   await settled.dispose();
   console.log('Dock geometry ' + JSON.stringify(geometry));
+  if (geometry.width <= 820) {
+    assert.ok(geometry.dockBottom >= 44);
+    assert.ok(geometry.pillHeight >= 44);
+    assert.equal(geometry.cards, 0);
+    assert.equal(geometry.scrollableHeight, 0);
+    return;
+  }
   assert.equal(geometry.hudBottom, 16);
   assert.equal(geometry.dockBottom, 16);
   assert.ok(geometry.bottomDelta <= 1 && geometry.horizontalGap >= 0);
-  assert.equal(geometry.overflow, 'visible');
+  assert.equal(geometry.overflow, 'auto');
   assert.equal(geometry.scrollableHeight, 0);
-  assert.equal(geometry.cards, collapsed ? 0 : 3);
+  assert.equal(geometry.cards, collapsed ? 0 : 1);
+  assert.equal(await page.locator('.restart-notice .diagnostic').count(), collapsed ? 0 : 2);
   assert.ok(geometry.reserved > geometry.height);
   if (collapsed) assert.equal(geometry.hudHeight, geometry.pillHeight);
 }
@@ -438,7 +451,7 @@ function toggle(page, title) {
 
 async function apply(page, profile, duringRestart) {
   await page.locator('label[for=debug-profile-' + profile + ']').click();
-  await page.getByRole('button', { name: '应用所选档位（安全重启）' }).click();
+  await page.getByRole('button', { name: '应用所选档位' }).click();
   await page.locator('.debug-reconnecting').waitFor();
   await duringRestart?.();
   await page.locator('.debug-reconnecting').waitFor({ state: 'detached' });
@@ -509,6 +522,8 @@ try {
       }));
       await capture(page, 'history-prompt.png');
     });
+  await open(browser, { theme: 'dark', enabled: false, dashboard: true, viewport: { width: 1280, height: 1024 } },
+    page => checkCardStates(page, output, mock, instanceId, Boolean(activity)));
   await open(browser, { theme: 'dark', enabled: true, profile: 'light', monitor: true, viewport: { width: 1280, height: 681 } }, async page => {
     await checkRunMonitor(page, capture, () => { mock.frameReady = true; });
   });
@@ -527,7 +542,7 @@ try {
       }), ['0px', 'none', 'rgba(0, 0, 0, 0)']);
       assert.equal(await workspace.locator(selector + ':visible').count(), 0);
       const header = await workspace.locator('.workspace-header').boundingBox();
-      assert.equal(header.height, 50);
+      assert.equal(header.height, 56);
       assert.equal(Math.round((await blank.boundingBox()).y - header.y - header.height), 16);
       await capture(page, 'empty-' + route + '.png');
     }
@@ -550,7 +565,7 @@ try {
     await openDebug(page);
     mock.invalidProfileReceipt = true;
     await page.locator('label[for=debug-profile-light]').click();
-    const apply = page.getByRole('button', { name: '应用所选档位（安全重启）' });
+    const apply = page.getByRole('button', { name: '应用所选档位' });
     await apply.click();
     const retry = page.locator('#settings-debug').getByRole('button', { name: '重新检查连接' });
     await retry.waitFor();
@@ -577,7 +592,7 @@ try {
     assert.equal(await page.locator('#debug-execution-outcome').getAttribute('aria-disabled'), 'true');
     await checkCoverage(page, 'neutral', '切换模拟档位后生效');
     await debugTab(page, 'data');
-    assert(await page.getByRole('button', { name: '应用所选档位（安全重启）' }).isDisabled());
+    assert(await page.getByRole('button', { name: '应用所选档位' }).isDisabled());
     await capture(page, '02-settings-debug-real-light.png');
     const before = await contentTop(page);
     const documentStarted = await page.evaluate(() => performance.timeOrigin);
@@ -600,7 +615,7 @@ try {
     assert.deepEqual(mock.profiles, [{ profile: 'light', historyScale: 600, seedMode: 'fixed', regenerate: false }]);
     mock.restartDelay = 250;
     await page.locator('label[for=debug-profile-off]').click();
-    await page.getByRole('button', { name: '应用所选档位（安全重启）' }).click();
+    await page.getByRole('button', { name: '应用所选档位' }).click();
     const confirmation = page.getByRole('dialog', { name: '关闭模拟并复原真实数据？' });
     const cancel = confirmation.getByRole('button', { name: '取消' });
     await cancel.waitFor();
@@ -646,7 +661,7 @@ try {
       assert.equal(await contentTop(page), before);
       assert.equal(await page.locator('.workspace .app-debug-notices').count(), 0);
       assert.equal(await page.locator('.settings-status-dot').count(), 2);
-      const configuration = page.locator('.debug-warning[data-warning=configuration]');
+      const configuration = dock.locator('[data-warning=configuration]');
       await page.getByRole('button', { name: '触发警告 Toast' }).click();
       await page.evaluate(() => {
         const toast = document.createElement('nexus-toast');
@@ -680,7 +695,7 @@ try {
       await page.locator('.debug-perf').waitFor();
       await page.locator('.sidebar-simulation').getByText('模拟少量数据').waitFor();
       assert(await configuration.getByRole('button', { name: '打开配置目录' }).isDisabled());
-      assert(await page.locator('.debug-warning[data-warning=recovery]').getByRole('button', { name: '查看系统诊断' }).isDisabled());
+      assert(await dock.locator('[data-warning=recovery]').getByRole('button', { name: '查看系统诊断' }).isDisabled());
       const restartButtons = await page.locator('.restart-notice[data-preview=true]').getByRole('button', { name: '重启服务' }).all();
       assert.equal(restartButtons.length, 1);
       for (const restart of restartButtons) assert(await restart.isDisabled());
@@ -764,10 +779,10 @@ try {
     assert.equal(await page.locator('[data-preview=true]').count(), 0);
     const dock = page.locator('.app-debug-notices');
     assert.equal(await dock.locator('[data-warning=configuration][data-preview=false], [data-warning=recovery][data-preview=false]').count(), 2);
-    await dock.getByRole('button', { name: 'Restart service now', exact: true }).waitFor();
+    await dock.getByRole('button', { name: 'Restart now', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Show error toast', exact: true }).click();
     await page.locator('.debug-preview-toast').getByText('This is an error toast preview.').waitFor();
-    await dock.locator('.debug-warning[data-warning=recovery]').getByRole('button', { name: 'View system diagnostics' }).click();
+    await dock.locator('[data-warning=recovery]').getByRole('button', { name: 'View system diagnostics' }).click();
     await page.locator('#settings-diagnostics .disclosure-reveal[data-expanded=true]').waitFor();
     assert.equal(await page.locator('#settings-diagnostics .diagnostic-finding[data-preview=true]').count(), 0);
   });

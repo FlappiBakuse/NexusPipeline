@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { SurfaceContribution } from '@nexuspipeline/extension-sdk';
 import type { AppStore } from '../app/store';
-import { locale, t } from '../app/locale';
+import { t } from '../app/locale';
 import type { DashboardCard } from '../control/interface';
 import ModalTransition from '../components/ModalTransition.vue';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
@@ -11,7 +11,7 @@ import DashboardLayout from './DashboardLayout.vue';
 import DashboardMemo from './DashboardMemo.vue';
 import DashboardMetricCard from './DashboardMetricCard.vue';
 import DashboardRhythm from './DashboardRhythm.vue';
-import { dashboardColumns, dashboardGridFit, dashboardSpans, useDashboardLayout } from './dashboard-layout';
+import { dashboardColumns, dashboardGridFit, dashboardPlacements, useDashboardLayout } from './dashboard-layout';
 import { dashboardBeats, useDashboardData } from './dashboard-data';
 import './dashboard-messages';
 import './dashboard-cards.css';
@@ -30,7 +30,7 @@ const catalog = computed<{ id: DashboardCard; title: string; description?: strin
 ]);
 const {
   layout, layoutCards, layoutAvailableCards, layoutOpen, layoutBusy, layoutSaving, layoutError,
-  cards, readLayout, beginLayout, cancelLayout, saveLayout, changeLayout, changeAvailableLayout, resetLayout
+  cards, sizes, resize, readLayout, beginLayout, cancelLayout, saveLayout, changeLayout, changeAvailableLayout, resetLayout
 } = useDashboardLayout(props.store, () => [...extensions.value.values()].map(item => item.dashboard!)
   .filter(item => item.defaultVisible).sort((a, b) => a.order - b.order).map(item => item.key),
   () => catalog.value.map(item => item.id));
@@ -39,33 +39,14 @@ const { now, range, summary, finished, error, timelineError } = useDashboardData
 const beats = computed(() => visibleCards.value.includes('rhythm-dial')
   ? dashboardBeats(props.store.state.automation?.bundle, finished.value ?? [], now.value)
   : []);
-const todayLabel = computed(() => new Intl.DateTimeFormat(locale.value, {
-  month: 'long', day: 'numeric', weekday: 'short'
-}).format(now.value));
 const grid = ref<HTMLElement>();
-const gridFit = ref({ columns: 3, weightedPair: true });
-const banners = computed(() => new Set(extensions.value.keys()));
-const fullRows = ref(new Set<DashboardCard>());
-const normal = computed(() => dashboardSpans(visibleCards.value, gridFit.value, banners.value));
-const spans = computed(() => fullRows.value.size
-  ? dashboardSpans(visibleCards.value, gridFit.value, banners.value, fullRows.value)
-  : normal.value);
-function resizeCard(card: DashboardCard, event: Event) {
-  if (!(event instanceof CustomEvent)) return;
-  if (event.detail === true) fullRows.value.add(card);
-  if (event.detail === false) fullRows.value.delete(card);
-}
-watch(visibleCards, cards => {
-  for (const card of fullRows.value) if (!cards.includes(card)) fullRows.value.delete(card);
-});
-const twoRows = computed(() => gridFit.value.columns > 1 &&
-  [...spans.value.values()].reduce((sum, span) => sum + span, 0) === 2 * dashboardColumns);
+const columns = ref(3);
+const cells = computed(() => dashboardPlacements(visibleCards.value, columns.value, new Set(extensions.value.keys()), sizes.value));
 watch(grid, (element, _, cleanup) => {
   if (!element) return;
   const observer = new ResizeObserver(([entry]) => {
     if (!entry?.contentRect.width) return;
-    const fit = dashboardGridFit(entry.contentRect.width, parseFloat(getComputedStyle(element).columnGap));
-    if (fit.columns !== gridFit.value.columns || fit.weightedPair !== gridFit.value.weightedPair) gridFit.value = fit;
+    columns.value = dashboardGridFit(entry.contentRect.width, parseFloat(getComputedStyle(element).columnGap));
   });
   observer.observe(element);
   cleanup(() => observer.disconnect());
@@ -95,7 +76,6 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', armLayo
 <template>
   <div class="dashboard">
     <PageActions :visible="visible">
-      <span class="dashboard-date">{{ todayLabel }}</span>
       <button v-if="!layout || visibleCards.length" class="dashboard-edit" :aria-label="t('编辑页面布局')" type="button" :disabled="layoutBusy || !layout || !store.can('settings.write')" @click="beginLayout">
         <nexus-icon aria-hidden="true" name="settings" /> {{ t('编辑页面布局') }}
       </button>
@@ -104,17 +84,16 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', armLayo
     <nexus-toast v-if="visible && layoutError" tone="danger" :message.prop="t(layoutError)" />
     <CompletionNotice :store="store" :visible="visible" />
     <nexus-spinner v-if="!layout && layoutBusy" :label="t('正在读取卡片布局…')" />
-    <div v-if="layout" ref="grid" class="dashboard-grid" :class="{ 'two-rows': twoRows }">
+    <div v-if="layout" ref="grid" class="dashboard-grid" :data-columns="columns">
       <template v-for="card in visibleCards" :key="card">
         <ExtensionOutlet v-if="extensions.has(card)" class="dashboard-extension" :data-card="card"
-          :style="{ gridColumn: 'span ' + spans.get(card), '--nx-dashboard-compact': normal.get(card) === dashboardColumns ? 0 : 1 }"
-          @nexus-dashboard-full-row="resizeCard(card, $event)"
+          :data-size="cells.get(card)!.size" :style="{ gridColumn: 'span ' + cells.get(card)!.span }"
           target="overview.cards" :entry="extensions.get(card)!" :store="store" :visible="visible" />
-        <article v-else class="dashboard-card" :data-card="card" :style="{ gridColumn: 'span ' + spans.get(card) }">
-          <DashboardMemo v-if="card === 'quick-memo'" :instance-id="store.state.capabilities!.instanceId" />
-          <DashboardRhythm v-else-if="card === 'rhythm-dial'" :now="now" :beats="beats" :unavailable="timelineError || !store.can('records.read')" />
+        <article v-else class="dashboard-card" :data-card="card" :data-size="cells.get(card)!.size" :style="{ gridColumn: 'span ' + cells.get(card)!.span }">
+          <DashboardMemo :size="cells.get(card)!.size" v-if="card === 'quick-memo'" :instance-id="store.state.capabilities!.instanceId" />
+          <DashboardRhythm v-else-if="card === 'rhythm-dial'" :size="cells.get(card)!.size" :now="now" :beats="beats" :loading="finished === undefined" :unavailable="timelineError || !store.can('records.read')" />
           <DashboardMetricCard v-else-if="card === 'orbit-rings' || card === 'heatmap-90d' || card === 'time-saved' || card === 'weekly-wave'"
-            :card="card" :summary="summary" :dates="range.dates" :unavailable="error || !store.can('records.read')" />
+            :size="cells.get(card)!.size" :card="card" :summary="summary" :dates="range.dates" :unavailable="error || !store.can('records.read')" />
         </article>
       </template>
       <ExtensionOutlet class="dashboard-extension" target="overview.after-running" :store="store" :visible="visible" />
@@ -129,7 +108,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', armLayo
     <ModalTransition>
       <nexus-modal v-if="layoutOpen" :open.prop="visible" :title="t('编辑页面布局')" size="wide" surface="secondary" @nexus-close="cancelLayout">
         <DashboardLayout v-if="layoutCards" :cards="layoutCards" :available="layoutAvailableCards" :catalog="catalog"
-          :locked="layoutBusy" @change="changeLayout" @reorder-available="changeAvailableLayout" />
+          :cells="cells" :columns="columns" @resize="resize" :locked="layoutBusy" @change="changeLayout" @reorder-available="changeAvailableLayout" />
         <div slot="footer" class="layout-footer">
           <button type="button" :disabled="layoutBusy" @click="resetLayout">{{ t('恢复默认') }}</button>
           <button type="button" :disabled="layoutBusy" @click="cancelLayout">{{ t('取消') }}</button>
@@ -144,12 +123,16 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', armLayo
 </template>
 
 <style scoped>
-.dashboard-date { color: var(--muted); font-size: 12px; margin-inline-end: 8px; }
 .dashboard-edit { display: inline-flex; align-items: center; gap: 7px; }
-@media (max-width: 767px) { .dashboard-date { display: none; } }
 .dashboard, .dashboard-grid { display: grid; gap: var(--workspace-card-gap, 16px); }
 .dashboard-grid { grid-template-columns: repeat(v-bind(dashboardColumns), minmax(0, 1fr)); }
 .dashboard-extension { grid-column: 1 / -1; min-width: 0; }
+.dashboard-extension[data-size="medium"] { --nx-dashboard-height: 256px; }
+.dashboard-extension[data-size="large"] { --nx-dashboard-aspect: 2.7; }
+.dashboard-extension[data-size="extra"] { --nx-dashboard-aspect: 16 / 9; }
+.dashboard-extension:is([data-size="large"], [data-size="extra"]) { --nx-dashboard-min-height: 300px; }
+.dashboard-grid[data-columns="1"] .dashboard-extension[data-size="large"] { --nx-dashboard-height: 204px; --nx-dashboard-min-height: 0px; }
+.dashboard-grid[data-columns="1"] .dashboard-extension[data-size="extra"] { --nx-dashboard-height: 310px; --nx-dashboard-min-height: 0px; }
 .layout-footer { display: flex; justify-content: end; gap: 12px; flex-wrap: wrap; }
 .layout-footer > button { min-width: 80px; }
 </style>

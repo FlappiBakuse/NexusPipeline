@@ -1,42 +1,52 @@
 import { computed, reactive, shallowRef, toRefs, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { interfaceSettings } from '../app/settings-writes';
-import { dashboardCards, dashboardDefaults, dashboardSelection, type DashboardCard } from '../control/interface';
+import { dashboardCards, dashboardDefaults, dashboardSelection, type DashboardCard, type DashboardSize, type DashboardSizes } from '../control/interface';
 
-type Layout = { dashboardCards: DashboardCard[]; dashboardAvailableCards: DashboardCard[] };
+type Layout = { dashboardCards: DashboardCard[]; dashboardAvailableCards: DashboardCard[]; dashboardSizes: DashboardSizes };
 
 export const dashboardColumns = 12;
-const minimumCardWidth = 260;
+const ordinary = ['auto', 'small', 'medium', 'large'] as const;
+const banners = ['medium', 'large', 'extra'] as const;
+const labels = { auto: '自动', small: '小', medium: '中', large: '大', extra: '超大' };
+const defaults: DashboardSizes = { 'quick-memo': 'medium', 'rhythm-dial': 'large' };
 export function dashboardGridFit(width: number, gap: number) {
-  const column = (width - (dashboardColumns - 1) * gap) / dashboardColumns;
-  const fits = (span: number) => span * column + (span - 1) * gap >= minimumCardWidth;
-  return { columns: fits(4) ? 3 : fits(6) ? 2 : 1, weightedPair: fits(5) };
+  return Math.max(1, Math.min(3, Math.floor((width + gap) / (260 + gap))));
 }
 
-export function dashboardSpans(cards: readonly DashboardCard[], { columns, weightedPair }: ReturnType<typeof dashboardGridFit>,
-  banners: ReadonlySet<DashboardCard>, full: ReadonlySet<DashboardCard> = new Set()) {
-  const spans = new Map<DashboardCard, number>();
-  for (let index = 0; index < cards.length;) {
-    const first = cards[index]!, next = cards[index + 1];
-    if (!next || columns === 1 || full.has(first) || full.has(next)) {
-      spans.set(first, 12);
-      index++;
-    } else if (columns === 3 && (index + 3 === cards.length || full.has(cards[index + 3]!)) &&
-      !cards.slice(index, index + 3).some(id => banners.has(id))) {
-      for (const id of cards.slice(index, index + 3)) spans.set(id, 4);
-      index += 3;
-    } else {
-      const banner = banners.has(first) || banners.has(next);
-      const wideFirst = first === 'heatmap-90d' || first === 'time-saved' || first === 'weekly-wave';
-      const span = banner && columns === 3 ? (banners.has(first) ? 8 : 4) :
-        !weightedPair ? 6 : wideFirst ? 7 : 5;
-      spans.set(first, span);
-      spans.set(next, dashboardColumns - span);
-      index += 2;
+export function dashboardPlacements(cards: readonly string[], columns: number, extensions: ReadonlySet<string>, sizes: DashboardSizes) {
+  const cells = new Map<string, { span: number; size: DashboardSize; preferred: DashboardSize;
+    options: { id: DashboardSize; label: string; disabled: boolean }[] }>();
+  let free = columns, expand = '';
+  function finishRow() {
+    const cell = cells.get(expand);
+    if (cell && free) {
+      cell.size = ordinary[free + 1]!;
+      cell.span += free * dashboardColumns / columns;
     }
+    free = columns;
+    expand = '';
   }
-  return spans;
+  for (const id of cards) {
+    const banner = extensions.has(id);
+    const choices: readonly DashboardSize[] = banner ? banners : ordinary;
+    const requested = Object.hasOwn(sizes, id) ? sizes[id]! : undefined;
+    const preferred = requested && choices.includes(requested) ? requested :
+      banner ? 'medium' : defaults[id] ?? 'auto';
+    const units = banner ? (preferred === 'medium' && columns > 1 ? columns - 1 : columns) :
+      Math.min(columns, Math.max(1, choices.indexOf(preferred)));
+    if (units > free) finishRow();
+    if (preferred === 'auto') expand = id;
+    const size = banner ? (columns === 1 && preferred === 'medium' ? 'large' : preferred) : ordinary[units]!;
+    cells.set(id, { span: units * dashboardColumns / columns, size, preferred,
+      options: choices.map((key, index) => ({ id: key, label: labels[key],
+        disabled: banner ? key === 'medium' && columns === 1 : index > columns })) });
+    free -= units;
+  }
+  finishRow();
+  return cells;
 }
+export type DashboardCells = ReturnType<typeof dashboardPlacements>;
 
 export function useDashboardLayout(store: AppStore, contributions: () => DashboardCard[],
   catalog: (() => DashboardCard[]) | undefined) {
@@ -60,15 +70,16 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     if (!snapshot) return defaults();
     return dashboardSelection(commands().state.values, contributions());
   };
+  const sizes = () => preview.value?.dashboardSizes ?? owner.value?.state.values.dashboardSizes ?? {};
   const available = () => preview.value?.dashboardAvailableCards ?? dashboardCards([
     ...(commands().state.values.dashboardAvailableCards ?? []), ...availableCatalog()
   ]).filter(id => !selected().includes(id));
   watch(() => store.state.interface, value => { if (value) commands().observe(value); }, { immediate: true });
   const close = () => { state.editing = false; preview.value = undefined; };
-  function change(cards: DashboardCard[], availableCards: string[]): void {
+  function change(cards: DashboardCard[], availableCards: string[], dashboardSizes = sizes()): void {
     if (!state.editing || state.saving || !store.can('settings.write')) return;
     preview.value = { dashboardCards: dashboardCards(cards),
-      dashboardAvailableCards: dashboardCards([...availableCards, ...selected()]).filter(id => !cards.includes(id)) };
+      dashboardAvailableCards: dashboardCards([...availableCards, ...selected()]).filter(id => !cards.includes(id)), dashboardSizes };
   }
   async function begin(): Promise<void> {
     if (!store.state.interface) {
@@ -76,7 +87,7 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     }
     const writer = commands(); writer.observe(store.state.interface!);
     if (writer.state.pending) { await writer.resume(); if (writer.state.pending) return; }
-    preview.value = { dashboardCards: [...selected()], dashboardAvailableCards: [...available()] };
+    preview.value = { dashboardCards: [...selected()], dashboardAvailableCards: [...available()], dashboardSizes: { ...sizes() } };
     state.editing = true;
   }
   async function save(): Promise<void> {
@@ -97,6 +108,8 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     layoutAvailableCards: computed(() => state.editing ? available() : []),
     layoutOpen: editing, layoutSaving: toRefs(state).saving, layoutBusy: computed(() => state.saving || owner.value?.state.unknown || false),
     layoutError: computed(() => owner.value?.state.error || ''),
+    sizes: computed(sizes),
+    resize: (id: string, size: DashboardSize) => change(selected(), available(), { ...sizes(), [id]: size }),
     cards: computed(selected), beginLayout: begin, cancelLayout: close, saveLayout: save,
     readLayout: async () => { try { const latest = await store.inspectInterface(); commands().observe(latest); } catch (reason) { store.report(reason); } },
     changeLayout: (cards: DashboardCard[]) => change(cards, available()),
@@ -105,6 +118,6 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
       if (cards.length === ids.length && new Set(cards).size === cards.length && cards.every(id => ids.includes(id)))
         change(selected(), cards);
     },
-    resetLayout: () => change(defaults(), availableCatalog())
+    resetLayout: () => change(defaults(), availableCatalog(), {})
   };
 }
