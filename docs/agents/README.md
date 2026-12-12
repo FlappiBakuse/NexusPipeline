@@ -11,7 +11,7 @@
 | 日程、通知与完成动作 | [调度](../reference/scheduling.md) | `src/platform/Scheduling`、`src/platform/Notifications` | occurrence 去重、Unknown 只读核对与授权效果 |
 | HTTP、CLI 与 MCP | [控制面](../reference/control-http.md) | [Program.cs](../../apps/host/Program.cs)、[ApplicationHost.cs](../../apps/host/Composition/ApplicationHost.cs)、[ControlCapabilityPolicy.cs](../../src/core/Control/ControlCapabilityPolicy.cs) | 共享用例、权限策略、错误码与 operation 身份 |
 | 页面、草稿与即时设置 | [前端](../architecture/frontend.md)、[Web 状态](../reference/frontend-state.md) | `apps/web/src/app`、`pages`、`control`、`components` | 真实表单、原操作结算、可见性与资源释放 |
-| 公共控件与插件 UI | [前端 ABI](../reference/frontend-abi.md)、[扩展前端](../reference/extension-frontend.md) | `apps/web/src/ui`、`sdk/frontend` | AST/类型边界与实际插件调用方 |
+| 公共控件与插件 UI | [组件复用与布局检查](../architecture/frontend.md#组件复用与布局检查)、[前端 ABI](../reference/frontend-abi.md)、[扩展前端](../reference/extension-frontend.md) | `apps/web/src/ui`、`sdk/frontend` | AST/类型边界与实际插件调用方 |
 | GUI、托盘、退出与重启 | [桌面启动](../architecture/desktop-startup.md)、[桌面授权](../reference/desktop-authorization.md) | `apps/host/Desktop`、`apps/desktop` | 同源原生入口、失败处理与超时释放 |
 | 安装、更新与卸载 | [维护](../operations/installation.md) | `apps/installer`、`apps/maintenance`、`apps/uninstaller` | 受影响的实际成品事务 |
 | 插件目录与激活 | [扩展](../reference/extensions.md) | `src/platform/Extensions` | 初始化、撤销、离线恢复与目录变更 |

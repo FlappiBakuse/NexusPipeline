@@ -4,6 +4,8 @@
 
 本页维护验证职责划分、范围选择原则与当前命令；通用开发顺序见 [CONTRIBUTING](../../CONTRIBUTING.md)。以下命令均按本次改动按需选用，不要求整页逐条执行。
 
+设置专项 `storage-settings` 需要维护程序夹具（构建入口自动加入）以及包含 maa-framework 的快构插件清单目录，运行前将 `NEXUS_FAST_PLUGIN_ROOT` 指向该目录。只验证监听器时可用 `--method` 选择 `ControlListenerTests` 中的具体方法。
+
 ## 四类结果
 
 | 类别 | 回答的问题 | 应包含 | 不计入这里 |

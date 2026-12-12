@@ -107,3 +107,13 @@ node tooling/web_browser.mjs --root <源码根> --modules <上述modules> --brow
 `desktop-native` 与 `desktop-browser` 使用 `desktop-bundle` 生成的实际 Electron 夹具：`--runtime` 指向该 bundle 目录，`--browser` 必须为该 bundle 内的 `NexusPipeline.Desktop.exe`。其中的 HTTP 与菜单均为夹具模拟，完整 Host 桌面仍需另行验收；纯窗口位置逻辑测试无需 Electron。
 
 任何场景出现零 case、缺报告、崩溃、超时、非零退出或源码变更均直接判失败且不自动重试，首个失败保留原始日志。系统没有 `web` 或 `e2e` 测试分组，请勿写成 `nexus test --group web`。完成定向回归后，仍需在同源完整软件上执行原生 DPI、多屏、恢复、真实上游与人工视觉验收。
+
+## 设置双客户端与截图验收
+
+在已构建的 Test Host 上运行以下入口，使用独立临时 runtime，不操作交付实例。
+
+```powershell
+node tests/frontend/settings-clients-browser.mjs <TestHost绝对路径> <包含playwright-core的node_modules> <Edge绝对路径> <新报告目录>
+```
+
+用例在四种视口采集已保存、已生效、阻止、授权前预览、折叠、关闭和端口模式等状态。画面使用模拟诊断，只验证修复弹窗及取消，不提交 Windows 授权。双客户端部分使用同一个隔离宿主和两个独立浏览器上下文，模拟移动端首次令牌挑战，核对分类与主题不产生宿主偏好写入、MCP 保存后两端各自的提醒、末项滚动避让以及同端口服务重启后两端各自的设置分类。独立核验实际局域网访问时仍需使用另一台设备。
