@@ -12,23 +12,29 @@ public sealed record NetworkAccessAddresses(IReadOnlyList<string> Lan, IReadOnly
         var addresses = new List<IPAddress>();
         try
         {
-            foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (network.OperationalStatus != OperationalStatus.Up || network.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                foreach (var unicast in network.GetIPProperties().UnicastAddresses)
-                {
-                    addresses.Add(unicast.Address);
-                }
-            }
+            foreach (var item in Interfaces()) addresses.Add(item.Address.Address);
         }
         catch (NetworkInformationException) { }
         return Project(addresses, port);
     }
 
+    internal static IEnumerable<(NetworkInterface Network, UnicastIPAddressInformation Address)> Interfaces() =>
+        NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .Select(n => (Network: n, Properties: n.GetIPProperties()))
+            .OrderByDescending(item => IsLanAdapter(item.Network) && item.Properties.GatewayAddresses.Count > 0)
+            .ThenByDescending(item => IsLanAdapter(item.Network))
+            .SelectMany(item => item.Properties.UnicastAddresses
+                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                .Select(a => (item.Network, a)));
+
+    internal static bool IsLanAdapter(NetworkInterface network) =>
+        network.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet;
+
     public static NetworkAccessAddresses Project(IEnumerable<IPAddress> addresses, int port)
     {
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
-        var lan = new SortedSet<string>(StringComparer.Ordinal);
+        var lan = new List<string>();
         var publicAddresses = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var address in addresses)
         {
@@ -38,10 +44,10 @@ public sealed record NetworkAccessAddresses(IReadOnlyList<string> Lan, IReadOnly
             var privateAddress = bytes[0] == 10 || bytes[0] == 172 && bytes[1] is >= 16 and <= 31 ||
                 bytes[0] == 192 && bytes[1] == 168 || bytes[0] == 100 && bytes[1] is >= 64 and <= 127;
             if (!privateAddress && !IsPublic(address)) continue;
-            var target = privateAddress ? lan : publicAddresses;
+            ICollection<string> target = privateAddress ? lan : publicAddresses;
             if (target.Count < 32) target.Add(new UriBuilder("http", address.ToString(), port).Uri.GetLeftPart(UriPartial.Authority));
         }
-        return new(lan.ToArray(), publicAddresses.ToArray());
+        return new(lan.Distinct(StringComparer.Ordinal).ToArray(), publicAddresses.ToArray());
     }
 
     internal static bool IsPublic(IPAddress address)

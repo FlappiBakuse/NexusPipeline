@@ -292,6 +292,10 @@ internal static class ApplicationHost
             () => notificationCatalog.Read().Tasks.Select(task => task.Id)).Map(app);
         new ServiceSettingsControl(controlAuthority, settingsService, contracts).Map(app);
         new HostSettingsControl(controlAuthority, new NexusPipeline.Host.Control.Settings.SettingsUseCases(settingsService), contracts).Map(app);
+        var firewall = new NexusPipeline.Platform.Networking.LanFirewall(port,
+            () => controlStartup.AllowRemoteAccess && settingsService.ReadControlSettings().Values.Service.AllowRemoteAccess,
+            new NexusPipeline.Platform.Windows.LocalConfirmationDialog());
+        new LanAccessControl(controlAuthority, firewall).Map(app);
         var interfacePreferences = new InterfacePreferences(instanceLease, resources, configuration);
         new InterfaceControl(controlAuthority, interfacePreferences, contracts).Map(app);
         var exchange = new NexusPipeline.Host.Control.Automation.ExchangeUseCases(definitions, automationImports, new AutomationBundleCodec(contracts));

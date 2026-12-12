@@ -8,6 +8,7 @@ namespace NexusPipeline.Host.Composition;
 
 internal sealed class ControlListener : IDisposable
 {
+    internal const int PreferredWebPort = 58731;
     private Socket? reserved;
     private Socket? reservedMcp;
     private readonly IPEndPoint endpoint;
@@ -22,7 +23,7 @@ internal sealed class ControlListener : IDisposable
         if (mcpEndpoint is not null) reservedMcp = reservation?.TakeMcp() ?? Bind(mcpEndpoint, "mcp");
         try
         {
-            reserved = reservation?.TakeWeb() ?? Bind(new IPEndPoint(address, port), "web");
+            reserved = reservation?.TakeWeb() ?? BindWeb(address, port == 0 ? Preferred(mcpPort) : port, port == 0);
             endpoint = (IPEndPoint)reserved.LocalEndPoint!;
         }
         catch { Dispose(); throw; }
@@ -35,7 +36,8 @@ internal sealed class ControlListener : IDisposable
     {
         var address = saved.AllowRemoteAccess ? IPAddress.Any : IPAddress.Loopback;
         int? mcp = saved.McpEnabled ? saved.McpPort : null;
-        var web = saved.WebPort == 0 && currentWeb != mcp ? currentWeb : saved.WebPort;
+        var automatic = saved.WebPort == 0;
+        var web = automatic ? Preferred(mcp) : saved.WebPort;
         var reservedMcp = mcp is { } value && value != currentWeb && value != currentMcp
             ? Bind(new IPEndPoint(IPAddress.Loopback, value), "mcp") : null;
         try
@@ -43,13 +45,29 @@ internal sealed class ControlListener : IDisposable
             if (saved.AllowRemoteAccess && (web == currentWeb && !currentRemote || web == currentMcp))
             {
                 try { (checkRemoteInterfaces ?? CheckRemoteInterfaces)(web); }
-                catch (Win32Exception) when (saved.WebPort == 0) { web = 0; }
+                catch (Win32Exception error) when (automatic && Occupied(error, web)) { web = 0; }
             }
-            var reservedWeb = web != currentWeb && web != currentMcp ? Bind(new IPEndPoint(address, web), "web") : null;
+            var reservedWeb = web != currentWeb && web != currentMcp ? BindWeb(address, web, automatic) : null;
             return new RestartReservation(reservedWeb is null ? web : ((IPEndPoint)reservedWeb.LocalEndPoint!).Port,
                 reservedWeb, reservedMcp);
         }
         catch { reservedMcp?.Dispose(); throw; }
+    }
+
+    private static int Preferred(int? mcp) => mcp == PreferredWebPort ? 0 : PreferredWebPort;
+
+    private static bool Occupied(Win32Exception error, int port) =>
+        error.NativeErrorCode == (int)SocketError.AddressAlreadyInUse ||
+        error.NativeErrorCode == (int)SocketError.AccessDenied &&
+        IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port);
+
+    private static Socket BindWeb(IPAddress address, int port, bool automatic)
+    {
+        try { return Bind(new IPEndPoint(address, port), "web"); }
+        catch (Win32Exception error) when (automatic && port == PreferredWebPort && Occupied(error, port))
+        {
+            return Bind(new IPEndPoint(address, 0), "web");
+        }
     }
 
     private static void CheckRemoteInterfaces(int port)
