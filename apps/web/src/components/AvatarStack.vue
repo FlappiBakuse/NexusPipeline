@@ -66,15 +66,15 @@ const names = computed(() => props.items.map(item => item.dimmed ? `${item.name}
   background: var(--content-control);
   border: 1px solid var(--border);
 }
-.named-pill.dimmed { opacity: .55; border-style: dashed; }
+.named-pill.dimmed { color: var(--muted); background: var(--hover-bg); border-style: dashed; }
 .script-stack-avatar, .overflow-count { display: grid; place-items: center; flex: none; font-size: 10px; font-weight: 750; }
 .script-stack-avatar { overflow: hidden; background: var(--accent-soft); color: var(--accent); }
 .script-stack-avatar img { width: 100%; height: 100%; object-fit: contain; }
 .pill-avatar { width: 26px; height: 26px; border-radius: 7px; }
 .pill-copy { min-width: 0; flex: 1; }
-.pill-copy strong { display: block; font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pill-copy small { display: block; font-size: 10px; line-height: 1; color: var(--muted); white-space: nowrap; }
-.pill-tag { flex: none; padding: 2px 6px; border-radius: 999px; background: var(--content-control); color: var(--muted); font-size: 10px; font-weight: 600; }
+.pill-copy strong { display: block; font-size: 13px; line-height: 17px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-copy small { display: block; font-size: 11px; line-height: 13px; color: var(--muted); white-space: nowrap; }
+.pill-tag { flex: none; padding: 2px 6px; border-radius: 6px; background: var(--hover-bg); color: var(--muted); font-size: 12px; font-weight: 600; }
 .pill-tag.ready { background: var(--ok-soft); color: var(--ok); }
 .stack-band {
   display: flex;

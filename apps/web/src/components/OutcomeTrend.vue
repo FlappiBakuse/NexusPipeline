@@ -114,6 +114,7 @@ function hover(event: PointerEvent): void {
 <style scoped>
 .outcome-trend {
   display: grid;
+  grid-template-rows: 16px 34px 14px;
   align-content: center;
   gap: 2px;
   min-width: 0;
@@ -122,23 +123,24 @@ function hover(event: PointerEvent): void {
   border-radius: var(--nx-radius-md);
   background: var(--content-control);
 }
-.trend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; white-space: nowrap; }
+.trend-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 16px; white-space: nowrap; }
+.outcome-trend > .trend-label { grid-row: 1 / -1; align-self: center; }
 .trend-head > .trend-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.trend-label, .trend-axis { color: var(--muted); font-size: 11px; }
+.trend-label, .trend-axis { color: var(--muted); font-size: 12px; line-height: 16px; }
 .trend-legend { display: flex; gap: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .trend-success { color: var(--ok); }
-.trend-failure { color: var(--bad); }
+.trend-failure { color: var(--trend-failure); }
 .trend-wrap { position: relative; }
-.trend-wrap svg { display: block; width: 100%; height: 36px; overflow: visible; }
+.trend-wrap svg { display: block; width: 100%; height: 34px; overflow: visible; }
 .trend-wrap polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .trend-guide { stroke: var(--border); }
 .trend-success-line { stroke: var(--ok); stroke-width: 2; }
-.trend-failure-line { stroke: var(--bad); stroke-width: 1.6; }
+.trend-failure-line { stroke: var(--trend-failure); stroke-width: 1.6; }
 .trend-success-dot { fill: var(--ok); }
-.trend-failure-dot { fill: var(--bad); }
+.trend-failure-dot { fill: var(--trend-failure); }
 .trend-active circle { stroke: var(--panel); stroke-width: 1; }
 .trend-cursor { stroke: var(--muted); stroke-width: .8; }
 .trend-empty-pill { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
-.trend-empty-pill span { padding-inline: 6px; background: var(--content-control); color: var(--muted); font-size: 11px; }
-.trend-axis { display: flex; justify-content: space-between; font-size: 10px; opacity: .8; margin-top: -2px; }
+.trend-empty-pill span { padding-inline: 6px; background: var(--content-control); color: var(--muted); font-size: 12px; line-height: 16px; }
+.trend-axis { display: flex; justify-content: space-between; font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
 </style>

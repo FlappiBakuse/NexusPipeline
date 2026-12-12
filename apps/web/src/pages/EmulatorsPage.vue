@@ -331,7 +331,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
         :size="mode === 'choose' ? 'normal' : 'wide'"
         :title="t(mode === 'choose' ? '添加模拟器' : mode === 'edit' ? '编辑模拟器' : editing ? '添加实例' : '手动添加模拟器')"
         @nexus-close="close">
-        <div v-if="mode === 'choose'" class="channel-choices">
+        <div v-if="mode === 'choose'" class="channel-choices choice-cards">
           <button type="button" :disabled="scanning || busy || !canRegister" :aria-busy="scanning" @click="scan('merge')">
             <strong>{{ t('自动发现模拟器') }}</strong>
             <nexus-spinner v-if="scanning" :label="t('正在发现模拟器…')" />
@@ -402,7 +402,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 .edit-fields label { gap: var(--nx-form-label-gap); color: var(--muted); font-size: 12px; font-weight: 600; }
 .edit-fields em { color: var(--bad); font-style: normal; }
 .registered-instance, .instance-header, .dialog-actions { display: flex; align-items: center; gap: 8px; }
-.dialog-actions { justify-content: flex-end; }
+.dialog-actions { justify-content: flex-end; gap: var(--nx-action-gap); flex-wrap: wrap; }
 .dialog-actions > button { min-width: 80px; }
 .instance-header { justify-content: space-between; margin-block: 18px 10px; padding-top: 18px; border-top: 1px solid var(--border); }
 .instance-header h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }

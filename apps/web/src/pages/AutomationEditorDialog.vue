@@ -321,8 +321,7 @@ onBeforeUnmount(() => {
         </fieldset>
       </form>
     </div>
-    <div v-if="!choosing && !bindingId" slot="footer" class="editor-actions"
-      :class="{ 'account-actions': activeKind === 'users' && existing }">
+    <div v-if="!choosing && !bindingId" slot="footer" class="editor-actions">
       <button type="button" :disabled="saving || !!pending || exchangePending" @click="model.discard()">{{ t('取消') }}</button>
       <button v-if="pending?.sourceRejected" type="button" :disabled="saving || !store.can('automation.write')"
         @click="emit('editSource')">{{ t('调整所选配置') }}</button>
@@ -346,7 +345,7 @@ onBeforeUnmount(() => {
 .editor-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 12px;
+  gap: var(--nx-action-gap);
   flex-wrap: wrap;
 }
 .editor-actions button {
@@ -354,9 +353,6 @@ onBeforeUnmount(() => {
 }
 .editor-actions button:not(.primary) {
   color: var(--muted);
-}
-.account-actions .primary {
-  order: -1;
 }
 .editor-fields {
   display: grid;

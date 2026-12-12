@@ -197,6 +197,6 @@ header { display: flex; align-items: center; justify-content: space-between; fle
 h4 { margin: 0; font-size: 13px; }
 .repair-result { display: grid; gap: 9px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 label { display: grid; gap: var(--nx-form-label-gap); min-width: 0; color: var(--muted); font-size: 12px; }
-.repair-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 7px; }
+.repair-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--nx-action-gap); }
 p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 </style>

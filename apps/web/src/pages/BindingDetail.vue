@@ -72,7 +72,8 @@ function discardConfiguration(): void {
   display: grid;
   place-content: center;
   gap: 4px;
-  min-height: 120px;
+  min-height: 76px;
+  padding: 14px 16px;
   background: var(--content-control);
   width: 100%;
   min-width: 0;
@@ -81,5 +82,7 @@ function discardConfiguration(): void {
 small {
   color: var(--muted);
   font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
 }
 </style>

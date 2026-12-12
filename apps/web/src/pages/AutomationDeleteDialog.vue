@@ -48,6 +48,6 @@ const matches = computed(() => props.kind !== 'users' || !!props.target && input
 .account-confirmation { gap: var(--nx-form-group-gap); overflow-wrap: anywhere; }
 label { gap: var(--nx-form-label-gap); }
 p { margin: 0; }
-.confirmation-actions { display: flex; gap: 12px; }
+.confirmation-actions { display: flex; flex-wrap: wrap; gap: var(--nx-action-gap); }
 .confirmation-actions > button { min-width: 80px; }
 </style>

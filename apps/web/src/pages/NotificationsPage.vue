@@ -396,7 +396,7 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
         :locked.prop="!!editorView?.busy" @nexus-close="closeEditor()">
         <ModalStepHeading v-if="choosing && editor" ref="stepHeading" slot="title" :title="dialogTitle" back
           :locked="!!editorView?.busy || !!editorView?.pending" @back="returnToChannels" />
-        <div v-if="choosing" v-show="selecting" ref="chooser" :inert="!selecting" class="channel-choices">
+        <div v-if="choosing" v-show="selecting" ref="chooser" :inert="!selecting" class="channel-choices choice-cards">
           <button type="button" aria-label="SMTP" :disabled="!catalog" @click="openNew('smtp')">
             <strong>SMTP</strong>
             <span>{{ t('通过邮件服务器发送通知。') }}</span>

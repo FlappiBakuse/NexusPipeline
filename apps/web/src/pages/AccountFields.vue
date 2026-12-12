@@ -148,14 +148,14 @@ label > nexus-text-area {
 }
 .bindings-section {
   border-top: 1px solid var(--border);
-  padding-top: 20px;
+  padding-top: 16px;
 }
 header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 header > button { flex: none; white-space: nowrap; }
 h3 {
@@ -164,16 +164,16 @@ h3 {
 }
 .add-binding {
   width: 100%;
-  height: 120px;
+  min-height: 64px;
   border-style: dashed;
 }
 .binding-grid,
 .choice-grid {
   display: grid;
   align-items: start;
-  margin-top: 16px;
+  margin-top: 12px;
 }
-.binding-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.binding-grid,
 .choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .binding {
   display: flex;
@@ -235,5 +235,8 @@ h3 {
 @media (max-width: 600px) {
   .binding-grid,
   .choice-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 719px) {
+  .add-binding { min-height: 56px; }
 }
 </style>

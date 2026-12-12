@@ -258,4 +258,8 @@ async function openSummary(row: Row): Promise<void> {
   contain-intrinsic-block-size: auto 193px;
 }
 .summary-link { display: inline-flex; align-items: center; border: 0; background: transparent; padding: 0; min-height: 0; min-width: 0; max-width: 100%; box-shadow: none; }
+@media (pointer: coarse) {
+  .row-meta { overflow: visible; }
+  .summary-link { min-height: 44px; margin-block: -11px; }
+}
 </style>
