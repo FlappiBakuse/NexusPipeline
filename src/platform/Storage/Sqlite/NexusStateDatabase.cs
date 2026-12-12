@@ -62,8 +62,7 @@ public sealed class NexusStateDatabase
     internal ChangeSignal OperationsChanged { get; } = new();
     internal ChangeSignal ScheduleChanged { get; } = new();
     internal ChangeSignal RetentionChanged { get; } = new();
-    internal long SchedulePlanRevision => Interlocked.Read(ref _schedulePlanRevision);
-    private long _schedulePlanRevision;
+    internal event Action<string>? ExtensionDocumentCommitted;
     internal event Action? Committed;
     internal event Action? AdmissionChanged;
 
@@ -377,7 +376,8 @@ public sealed class NexusStateDatabase
         try
         {
             T result;
-            using (new DatabaseTransactionContext(DatabasePath, connection, transaction, durable))
+            var context = new DatabaseTransactionContext(DatabasePath, connection, transaction, durable);
+            using (context)
                 result = operation(connection, transaction);
             var versioned = (changes.Domains & (DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System)) != 0 ||
                 changes.ControlStatistics != 0;
@@ -397,8 +397,9 @@ public sealed class NexusStateDatabase
             {
                 Changes.Pulse();
                 if ((changes.ControlStatistics & ControlStatisticsFields.Pending) != 0) OperationsChanged.Pulse();
-                if (changes.SchedulePlansChanged) Interlocked.Increment(ref _schedulePlanRevision);
-                if (changes.SchedulePlansChanged || (changes.ControlStatistics & (ControlStatisticsFields.Catalog | ControlStatisticsFields.Settings)) != 0)
+                if (context.DocumentOwners is { } owners)
+                    foreach (var id in owners) ExtensionDocumentCommitted?.Invoke(id);
+                if ((changes.ControlStatistics & (ControlStatisticsFields.Catalog | ControlStatisticsFields.Settings)) != 0)
                     ScheduleChanged.Pulse();
                 if (changes.RetentionChanged) RetentionChanged.Pulse();
                 Committed?.Invoke();

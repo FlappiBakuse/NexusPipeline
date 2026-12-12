@@ -4,6 +4,7 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -56,6 +57,40 @@ public sealed class NotificationScheduledTests
         restarted.InitializeStartup();
         await restarted.RunPassAsync(default); await restarted.RunPassAsync(default);
         Assert.Single(sink.Requests);
+    }
+
+    [Fact]
+    public async Task ReadsOnlyCommittedProviderDocuments()
+    {
+        await using var fixture = new NotificationScheduledFixture { SubmitNotification = false };
+        var reads = 0;
+        fixture.AfterPlanSnapshot = () => { reads++; return Task.CompletedTask; };
+        await fixture.Activate();
+        var db = fixture.Base.Source.Database;
+        db.ExtensionDocumentCommitted += fixture.Dispatch.DocumentCommitted;
+        await fixture.Tick.TickAsync();
+        await fixture.PumpUntilResult();
+        Assert.Equal(1, reads);
+        void Publish(string owner, bool rollback) => db.Write((connection, transaction) =>
+        {
+            var payload = new ExtensionDocumentRows.Payload("{}"u8.ToArray());
+            var identity = ExtensionDocumentRows.Identity(Guid.NewGuid(), "fixture", owner, "tasks", 0, payload.Sha256);
+            var result = ExtensionDocumentRows.Write(connection, transaction, identity, owner, "tasks", 0, payload);
+            if (rollback) throw new IOException("rollback");
+            return result;
+        }, durable: true);
+        var wake = fixture.Dispatch.Changed.Observe();
+        Publish("other-extension", false);
+        Assert.Throws<IOException>(() => Publish("scheduled-fixture", true));
+        await fixture.Tick.TickAsync();
+        Assert.False(wake.IsCompleted);
+        Assert.Equal(1, reads);
+        Publish("scheduled-fixture", false);
+        Assert.True(wake.IsCompleted);
+        await fixture.Tick.TickAsync();
+        Assert.Equal(2, reads);
+        Assert.Equal(1, fixture.PlannedCalls);
+        db.ExtensionDocumentCommitted -= fixture.Dispatch.DocumentCommitted;
     }
 
     [Fact]

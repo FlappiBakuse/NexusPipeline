@@ -121,7 +121,8 @@ internal sealed class ScheduleRuntimeService(IScheduleOccurrenceStore store, ISc
         using var clockEvents = database is null ? null : new ScheduleClockEvents();
         if (clockEvents is not null) await clockEvents.Ready.ConfigureAwait(false);
         if (recovery is not null) recovery.Changed += Wake;
-        if (config is not null) config.Changed += Wake;
+        if (config is not null) config.Changed += ConfigurationChanged;
+        if (database is not null && providers is not null) database.ExtensionDocumentCommitted += providers.DocumentCommitted;
         if (lifecycle is not null) lifecycle.PhaseChanged += Wake;
         long clockVersion = 0, resumeVersion = 0;
         try
@@ -165,10 +166,12 @@ internal sealed class ScheduleRuntimeService(IScheduleOccurrenceStore store, ISc
         finally
         {
             if (recovery is not null) recovery.Changed -= Wake;
-            if (config is not null) config.Changed -= Wake;
+            if (config is not null) config.Changed -= ConfigurationChanged;
+            if (database is not null && providers is not null) database.ExtensionDocumentCommitted -= providers.DocumentCommitted;
             if (lifecycle is not null) lifecycle.PhaseChanged -= Wake;
         }
 
+        void ConfigurationChanged() { providers?.InvalidatePlans(); Wake(); }
         void Wake() => _inputs.Pulse();
 
         DateTimeOffset? NextDeadline(DateTimeOffset now, bool canCommit)

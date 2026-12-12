@@ -7,7 +7,6 @@ internal sealed class DatabaseChanges : IDisposable
     private readonly SqliteConnection _connection;
     internal DatabaseDomain Domains { get; private set; }
     internal ControlStatisticsFields ControlStatistics { get; private set; }
-    internal bool SchedulePlansChanged { get; private set; }
     internal bool RetentionChanged { get; private set; }
     internal Dictionary<string, HashSet<long>> Rows { get; } = new(StringComparer.Ordinal);
 
@@ -19,7 +18,6 @@ internal sealed class DatabaseChanges : IDisposable
             var name = database.utf8_to_string();
             if (name == "temp") return;
             var target = table.utf8_to_string();
-            SchedulePlansChanged |= target is "extension_documents";
             RetentionChanged |= target is "notification_deliveries" or "settings_current";
             Domains |= DatabaseTables.Domain(target);
             ControlStatistics |= target switch

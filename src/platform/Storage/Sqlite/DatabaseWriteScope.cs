@@ -61,6 +61,13 @@ internal sealed class DatabaseTransactionContext : IDisposable
     internal SqliteConnection Connection { get; }
     internal SqliteTransaction Transaction { get; }
     internal bool Durable { get; }
+    internal HashSet<string>? DocumentOwners { get; private set; }
+
+    internal static void DocumentWritten(SqliteTransaction transaction, string extensionId)
+    {
+        if (_current is { } context && ReferenceEquals(context.Transaction, transaction))
+            (context.DocumentOwners ??= new(StringComparer.Ordinal)).Add(extensionId);
+    }
 
     internal DatabaseTransactionContext(string path, SqliteConnection connection, SqliteTransaction transaction, bool durable)
     {

@@ -178,6 +178,7 @@ internal static class ExtensionDocumentRows
         command.Parameters.AddWithValue("$sha", digest); command.Parameters.AddWithValue("$operation", identity.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$content", bytes);
         command.ExecuteNonQuery();
+        DatabaseTransactionContext.DocumentWritten(transaction, extensionId);
         DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.operation_deduplication VALUES($0,$1,$2,$3);",
             identity.SubjectId, identity.OperationId, identity.RequestDigest,
             JsonSerializer.Serialize(new { extensionId, name, revision, sha256 = digest }));

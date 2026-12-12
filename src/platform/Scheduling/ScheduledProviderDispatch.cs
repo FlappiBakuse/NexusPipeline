@@ -29,7 +29,16 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private readonly Dictionary<Guid, Task<ScheduledBusinessResult?>> _tasks = [];
     private readonly CancellationTokenSource _stopping = new();
     private long? _scanned;
-    private long _planRevision = -1;
+    private readonly Dictionary<string, DateTimeOffset?> _deadlines = new(StringComparer.Ordinal);
+    private HashSet<string>? _changedExtensions;
+    internal void DocumentCommitted(string extensionId)
+    {
+        lock (_gate)
+        {
+            if (!_deadlines.ContainsKey(extensionId) || !(_changedExtensions ??= new(StringComparer.Ordinal)).Add(extensionId)) return;
+        }
+        Changed.Pulse();
+    }
     private long _planGeneration;
     private long _observedGeneration;
     private DateTimeOffset? _nextPlanned;
@@ -86,10 +95,15 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         if (_stopping.IsCancellationRequested) return;
         var now = _clock.GetUtcNow();
         var currentMinute = now.ToUnixTimeSeconds() / 60;
-        var planRevision = _database.SchedulePlanRevision;
         var generation = Interlocked.Read(ref _planGeneration);
-        var plansChanged = planRevision != _planRevision || generation != _observedGeneration;
-        if (canCommit && (plansChanged || _waitingForPlanning || _nextPlanned <= now || _scanned is null))
+        var fullScan = generation != _observedGeneration || _waitingForPlanning || _scanned is null ||
+            _nextPlanned <= now && currentMinute > _scanned;
+        HashSet<string>? changed = null;
+        if (canCommit)
+        {
+            lock (_gate) { changed = _changedExtensions; _changedExtensions = null; }
+        }
+        if (canCommit && (fullScan || changed is not null))
         {
             ScheduleMinuteDocument? minute;
             using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
@@ -98,8 +112,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
                 var current = _clock.GetUtcNow().ToUnixTimeSeconds() / 60;
                 minute = ScheduleMinuteRows.ReadMinute(connection, transaction, ScheduleMinuteCodec.OperationId(_instance.InstanceId, current), _instance.InstanceId);
             }
-            if (plansChanged || _waitingForPlanning || _scanned is null || currentMinute > _scanned)
-                await ScanProviderPlansAsync(minute).ConfigureAwait(false);
+            await ScanProviderPlansAsync(minute).ConfigureAwait(false);
         }
         AcceptedProviderInvocation[] pending;
         lock (_gate) pending = _held.Values.Where(item => !_tasks.ContainsKey(item.Source.OperationId)).ToArray();
@@ -129,9 +142,17 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         var scanningMinute = minute?.Scan.HighestUtcMinute ?? currentMinute;
         var observedAt = minute?.ObservedAtUtc ?? _clock.GetUtcNow();
         var retryMinute = false;
-        DateTimeOffset? nextPlanned = null;
-        foreach (var entry in Registry.PublishedPlanningEntries())
+        var entries = Registry.PublishedPlanningEntries();
+        // Register before reading so a commit during the scan schedules another pass.
+        lock (_gate)
         {
+            if (fullScan) _deadlines.Clear();
+            foreach (var entry in entries)
+                if (fullScan || changed!.Contains(entry.ExtensionId)) _deadlines[entry.ExtensionId] = null;
+        }
+        foreach (var entry in entries)
+        {
+            if (!fullScan && !changed!.Contains(entry.ExtensionId)) continue;
             if (_stopping.IsCancellationRequested || _clock.GetUtcNow().ToUnixTimeSeconds() / 60 != scanningMinute) break;
             var started = _clock.GetTimestamp();
             var admission = _resources.TryAcquire(Guid.NewGuid(),
@@ -144,6 +165,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
             try { plans = await entry.ReadPlansAsync(readDeadline.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (readDeadline.IsCancellationRequested) { continue; }
             catch (InvalidOperationException error) when (error.Message is "scheduled_provider_revoked" or "scheduled_plans_unavailable") { continue; }
+            DateTimeOffset? nextPlanned = null;
             foreach (var plan in plans.Plans.Tasks.Where(plan => plan.IsEnabled))
             {
                 var next = ScheduleMinutePolicy.NextLocalMinute(now, TimeZoneInfo.FindSystemTimeZoneById(plan.TimeZoneId),
@@ -151,6 +173,9 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
                 if (nextPlanned is null || next < nextPlanned) nextPlanned = next;
             }
             if (_clock.GetUtcNow().ToUnixTimeSeconds() / 60 != scanningMinute) break;
+            lock (_gate)
+                if (nextPlanned is not null && (_deadlines[entry.ExtensionId] is not { } prior || nextPlanned < prior))
+                    _deadlines[entry.ExtensionId] = nextPlanned;
             var occurrences = ScheduleMinutePolicy.ProviderOccurrences(_instance.InstanceId, plans, observedAt);
             if (occurrences.Count > 0 && minute is null)
             {
@@ -180,8 +205,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         }
         if (!retryMinute) _scanned = scanningMinute;
         _waitingForPlanning = retryMinute;
-        _nextPlanned = nextPlanned;
-        _planRevision = planRevision;
+        lock (_gate) _nextPlanned = _deadlines.Values.Min();
         _observedGeneration = generation;
 
         void ObserveConflict(Task? released)
