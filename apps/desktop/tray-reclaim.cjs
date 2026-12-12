@@ -7,7 +7,7 @@ function createTrayReclaim(release, schedule, unschedule) {
 
   function cancel(window) {
     if (hidden && (!window || hidden.window === window)) {
-      unschedule(hidden.timer);
+      if (hidden.timer !== undefined) unschedule(hidden.timer);
       hidden = undefined;
     }
   }
@@ -15,20 +15,32 @@ function createTrayReclaim(release, schedule, unschedule) {
   function hide(window) {
     if (hidden?.window === window) return;
     cancel();
-    const entry = { window };
+    const entry = { window, reclaim };
     hidden = entry;
     const current = () => hidden === entry;
     async function reclaim() {
       if (!current()) return;
+      entry.timer = undefined;
+      entry.running = true;
       const released = await release(window, current);
+      entry.running = false;
       if (!current()) return;
       if (released) cancel(window);
-      else entry.timer = schedule(reclaim, 1000);
+      else if (entry.changed) {
+        entry.changed = false;
+        changed();
+      }
     }
     entry.timer = schedule(reclaim, TRAY_RECLAIM_MS);
   }
 
-  return Object.freeze({ hide, cancel });
+  function changed() {
+    if (!hidden || hidden.timer !== undefined) return;
+    if (hidden.running) hidden.changed = true;
+    else hidden.timer = schedule(hidden.reclaim, 0);
+  }
+
+  return Object.freeze({ hide, cancel, changed });
 }
 
 module.exports = { createTrayReclaim, TRAY_RECLAIM_MS };

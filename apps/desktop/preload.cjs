@@ -65,7 +65,12 @@ if (process.isMainFrame) {
     },
     retireFrontend: clientId => ipcRenderer.invoke('desktop.frontend.retire', { clientId }),
     prepareExit: callback => { if (typeof callback !== 'function') throw new Error('desktop_preparation_callback_required'); prepareExit = callback; },
-    prepareReclaim: (capture, release, sensitive) => { prepareReclaim = { capture, release }; detectCredentials = sensitive; },
+    prepareReclaim: (capture, release, sensitive) => {
+      prepareReclaim = { capture, release };
+      detectCredentials = sensitive;
+      void ipcRenderer.invoke('desktop.reclaim-changed');
+    },
+    reclaimChanged: () => ipcRenderer.invoke('desktop.reclaim-changed'),
     takeTrayDraft: () => ipcRenderer.invoke('desktop.tray-draft'),
     onExitState: callback => {
       if (typeof callback !== 'function') throw new Error('desktop_exit_callback_required');

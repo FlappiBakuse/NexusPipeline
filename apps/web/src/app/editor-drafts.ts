@@ -238,7 +238,7 @@ export function saveTrayDraft(store: AppStore): string | undefined {
     store.report?.(error);
     return;
   }
-  if (new TextEncoder().encode(value).length > maximumBytes) return;
+  if (value.length > maximumBytes || new TextEncoder().encode(value).length > maximumBytes) return;
   store.client.setExitBlocked(true);
   return value;
 }

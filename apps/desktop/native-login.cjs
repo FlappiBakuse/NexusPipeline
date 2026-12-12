@@ -4,7 +4,7 @@ const { readLogin, responseText } = require('./proof-reader.cjs');
 const { createLoginWindow } = require('./login-window.cjs');
 const { describeFailure, recordFailure } = require('./diagnostics.cjs');
 
-function installLoginBridge(config, parent, connect, generation) {
+function installLoginBridge(config, parent, connect, generation, settled) {
   const active = new Map();
   const stopping = new AbortController();
   let ended = false; let timer; let polling; let lastPollFailure;
@@ -22,6 +22,7 @@ function installLoginBridge(config, parent, connect, generation) {
     try {
       await post(request);
       active.delete(state.offer.captureId);
+      if (!active.size) settled?.();
     } catch (error) {
       state.cleanedStatus = status === 'canceled' ? status : 'failed'; state.window = undefined;
       const { type, reason } = describeFailure(error);

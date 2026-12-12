@@ -112,6 +112,7 @@ app.whenReady().then(async () => {
       if (starting || config.minimizeToTray) hideWindow(created);
       else bridge.requestClose().catch(() => {});
     });
+    created.on('responsive', reclaim.changed);
     created.on('show', () => reclaim.cancel(created));
     created.on('closed', () => { reclaim.cancel(created); if (window === created) window = undefined; });
     if (starting) {
@@ -200,6 +201,7 @@ app.whenReady().then(async () => {
     if (startup.failed) return;
     overlay?.dispose(); overlay = undefined;
     starting = false;
+    reclaim.changed();
     await tray.completeRestart();
     startup.presented('restart');
   }
@@ -245,6 +247,7 @@ app.whenReady().then(async () => {
       tray?.dispose(); overlay?.dispose(); startup.dispose(); await bridge.dispose(); window?.destroy(); app.quit();
     }, locale => { config.locale = locale; setLocale(locale); tray?.refreshMenu(); }, value => tray?.exitState(value), {
       hide: hideWindow,
+      changed: reclaim.changed,
       warn: () => tray?.warnCredentialExpiry()
     });
     if (window) {
@@ -262,6 +265,7 @@ app.whenReady().then(async () => {
     }
     await startup.complete;
     starting = false;
+    reclaim.changed();
     await tray.complete();
     if (!loadedPage) startup.presented('tray');
   } catch (error) {

@@ -12,6 +12,7 @@ interface DesktopChannel {
   retireFrontend(clientId: string): Promise<void>;
   prepareExit(callback: (reason: 'close' | 'maintenance') => Promise<ExitReadiness>): void;
   prepareReclaim(capture: () => string | undefined, release: () => void, sensitive: () => boolean): void;
+  reclaimChanged(): Promise<void>;
   takeTrayDraft(): Promise<string | undefined>;
   onExitState(callback: (state: ExitState) => void): () => void;
   chooseFile(pickerId: string): Promise<{ canceled: boolean; paths: string[] }>;

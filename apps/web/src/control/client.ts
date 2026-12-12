@@ -34,6 +34,7 @@ export class ControlClient {
   private token = '';
   private authority = new AbortController();
   private writes = 0;
+  onWritesSettled?: () => void;
   private exitBlocked = false;
   private restarting = false;
   private credentialRejected?: () => void;
@@ -99,7 +100,7 @@ export class ControlClient {
         throw new ControlFailure(200, 'control_response_invalid', undefined, operationId, true);
       }
     } finally {
-      this.writes--;
+      if (--this.writes === 0) this.onWritesSettled?.();
     }
   }
   // Local secret writes use a separate raw transport but must block maintenance exit while unsettled.
@@ -110,7 +111,7 @@ export class ControlClient {
     try {
       return await send();
     } finally {
-      this.writes--;
+      if (--this.writes === 0) this.onWritesSettled?.();
     }
   }
   async restartHost<T>(operationId: string, decode: Decoder<T>, signal: AbortSignal,

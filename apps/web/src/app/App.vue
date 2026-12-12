@@ -204,6 +204,38 @@ async function authenticate(credential = ''): Promise<void> {
 function locationChanged(): void {
   void store.navigate(routePage(), true);
 }
+let stopReclaim: (() => void) | undefined;
+function releaseReclaimWatch() {
+  stopReclaim?.();
+  stopReclaim = undefined;
+  client.onWritesSettled = undefined;
+}
+function captureTray() {
+  releaseReclaimWatch();
+  const changed = () => {
+    releaseReclaimWatch();
+    void desktop?.reclaimChanged().catch(store.report);
+  };
+  if (client.pendingWrites) {
+    client.onWritesSettled = changed;
+    return;
+  }
+  // Track only the draft dependencies read by this attempt. On change, let the main process
+  // recheck visibility and ownership before asking for another snapshot.
+  let draft: string | undefined;
+  let initial = true;
+  stopReclaim = watch(() => {
+    if (!initial) return true;
+    draft = saveTrayDraft(store);
+    return false;
+  }, changed, { once: true });
+  initial = false;
+  if (draft !== undefined) releaseReclaimWatch();
+  return draft;
+}
+function visibleAgain() {
+  if (!document.hidden) releaseReclaimWatch();
+}
 function leaving(event: BeforeUnloadEvent): void {
   if (client.pendingWrites) {
     event.preventDefault();
@@ -214,7 +246,8 @@ onMounted(async () => {
   window.addEventListener('hashchange', locationChanged);
   window.addEventListener('beforeunload', leaving);
   desktop?.prepareExit(prepareAppExit(client));
-  desktop?.prepareReclaim(() => saveTrayDraft(store), () => client.setExitBlocked(false), () => hasCredentialDraft(store));
+  if (desktop) document.addEventListener('visibilitychange', visibleAgain);
+  desktop?.prepareReclaim(captureTray, () => client.setExitBlocked(false), () => hasCredentialDraft(store));
   try {
     if (desktop) {
       const session = await desktop.connect();
@@ -233,6 +266,8 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   preparation.cancel();
+  document.removeEventListener('visibilitychange', visibleAgain);
+  releaseReclaimWatch();
   stopTrackingModal();
   localPlugins.dispose();
   clearExtensionIcons();

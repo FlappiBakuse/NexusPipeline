@@ -22,6 +22,10 @@ function installNativeBridge(window, config, authorizedQuit, setLocale, exitChan
   let trayDraft;
   const pickers = new Map();
   const stopping = new AbortController();
+  function releaseAction() {
+    busy = false;
+    tray?.changed?.();
+  }
   function publishExit(stage, code) {
     if (ended) return;
     const state = { stage, ...(code ? { code } : {}) };
@@ -148,7 +152,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale, exitChan
       throw error;
     } finally {
       closeAuthorization = undefined;
-      busy = false;
+      releaseAction();
       publishExit('idle', failure);
     }
   }
@@ -188,13 +192,17 @@ function installNativeBridge(window, config, authorizedQuit, setLocale, exitChan
       }
     }
     finally {
-      if (acquired) busy = false;
+      if (acquired) releaseAction();
       // lint-allow: PERF_NO_FRONTEND_POLLING - desktop maintenance permits are pulled serially until bridge shutdown aborts the request and timer
       if (!ended) timer = setTimeout(pollMaintenance, 2000);
     }
   }
   frontend = installFrontendBridge(config, validateSender, connectWhenReady, () => generation);
-  login = installLoginBridge(config, () => window, connectWhenReady, () => generation);
+  login = installLoginBridge(config, () => window, connectWhenReady, () => generation, tray?.changed);
+  ipcMain.handle('desktop.reclaim-changed', event => {
+    validateSender(event);
+    tray?.changed?.();
+  });
   ipcMain.handle('desktop.connect', async event => {
     validateSender(event);
     return { ...await connectWhenReady(), route: config.route };
@@ -275,13 +283,13 @@ function installNativeBridge(window, config, authorizedQuit, setLocale, exitChan
       validateSender(event);
       if (!result.canceled && result.filePaths.length) picker.directory = file ? path.dirname(result.filePaths[0]) : result.filePaths[0];
       return { canceled: result.canceled, paths: result.canceled ? [] : result.filePaths };
-    } finally { busy = false; }
+    } finally { releaseAction(); }
   });
   async function dispose() {
     frontend.dispose();
     ended = true; stopping.abort(); clearTimeout(timer); invalidate();
     for (const name of ['desktop.connect', 'desktop.prepared', 'desktop.action', 'desktop.locale', 'desktop.theme',
-      'desktop.tray-draft', 'desktop.tray-credentials']) ipcMain.removeHandler(name);
+      'desktop.tray-draft', 'desktop.tray-credentials', 'desktop.reclaim-changed']) ipcMain.removeHandler(name);
     await login.dispose();
   }
   async function changeWindow(change) {
@@ -290,7 +298,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale, exitChan
     let failure;
     try { publishExit('preparing'); await prepareRenderer('close'); return await change(); }
     catch (error) { failure = error.message; throw error; }
-    finally { busy = false; publishExit('idle', failure); }
+    finally { releaseAction(); publishExit('idle', failure); }
   }
   async function reclaim(current, release) {
     if (busy || preparing || login.hasPending()) return false;
