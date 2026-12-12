@@ -25,7 +25,7 @@ const host = spawn(hostExe, ['serve', '--runtime-root', runtime, '--port', Strin
 const stopped = once(host, 'exit');
 const errors = [];
 const completed = [];
-const scrollTransitions = [];
+const scrollRestores = [];
 let browser;
 let page;
 let failure;
@@ -76,6 +76,17 @@ try {
       notifyEnabled: false, notificationTaskIds: [] })],
     queues: [], schedules: [], removed: []
   });
+  const taskId = randomUUID();
+  const notifications = await control('notifications');
+  await control('notifications/save', {
+    format: 'nexus.control.notification-command', version: 1, action: 'save', operationId: randomUUID(),
+    expectedCatalogRevision: notifications.revision, taskId, expectedTaskRevision: 0, secrets: [],
+    input: { name: '截图用通知', remark: '', kind: 'webhook', isEnabled: false, configuration: {
+      screenshotEnabled: false, timeoutSeconds: 5, webhookKind: 'generic', webhookTemplate: '{"text":{text}}',
+      feishuAppId: '', slackChannelId: '', smtpHost: '', smtpPort: 465, smtpSecurity: 'auto',
+      smtpUser: '', smtpFrom: '', smtpTo: '', smtpSubjectPrefix: '[NexusPipeline]'
+    } }
+  });
 
   // The chooser needs two selectable options. Its adapter card uses a read-only fixture.
   await page.route(url => url.pathname === '/control/v1/extensions', route => route.fulfill({
@@ -117,8 +128,6 @@ try {
   }
 
   async function capture(file) {
-    await page.waitForFunction(() => !document.querySelector(
-      '.step-forward-enter-active, .step-forward-leave-active, .step-back-enter-active, .step-back-leave-active'));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     for (const panel of await page.locator('nexus-modal dialog[open] .panel').all()) {
       assert.equal(await panel.evaluate(element => element.scrollWidth > element.clientWidth + 1), false);
@@ -128,48 +137,58 @@ try {
   }
 
   async function requireWidth(size, width) {
-    await page.waitForFunction(({ size, width }) => {
-      const modal = document.querySelector('nexus-modal[open]');
-      const dialog = modal?.shadowRoot?.querySelector('dialog');
-      return dialog?.dataset.size === size && Math.abs(dialog.getBoundingClientRect().width - width) < 1;
-    }, { size, width });
+    await page.locator('nexus-modal dialog[open][data-size="' + size + '"]').waitFor();
+    assert.deepEqual(await dialog().evaluate(element => ({
+      width: element.offsetWidth, resizing: element.getAnimations().some(animation => animation.transitionProperty === 'max-width')
+    })), { width, resizing: false });
   }
 
-  async function checkScrollTransition(action, pane, hostModal, scrollTop, targetTop) {
+  async function checkScrollSwitch(action, pane, incoming, scrollTop, targetTop) {
+    const hostModal = modal();
     await pane.evaluate(element => { element.style.minHeight = '1100px'; });
     const before = await hostModal.evaluate((element, top) => {
       element.scrollTop = top;
       return element.scrollTop;
     }, scrollTop);
     assert.equal(before, scrollTop);
-    await pane.evaluate(element => {
-      const before = element.getBoundingClientRect().top;
-      const observer = new MutationObserver(() => {
-        if (!element.matches('.step-forward-leave-active, .step-back-leave-active')) return;
-        observer.disconnect();
-        requestAnimationFrame(() => {
-          element.dataset.leaveDelta = String(element.getBoundingClientRect().top - before);
-        });
-      });
-      observer.observe(element, { attributes: true, attributeFilter: ['class'] });
-    });
     await action.evaluate(button => button.click());
-    await pane.and(page.locator('[data-leave-delta]')).waitFor({ state: 'attached' });
-    const delta = Number(await pane.getAttribute('data-leave-delta'));
-    assert.ok(Math.abs(delta) <= 1, `Outgoing pane moved ${delta}px vertically`);
-    await page.waitForFunction(() => !document.querySelector(
-      '.step-forward-leave-active, .step-back-leave-active'));
-    assert.equal(await pane.evaluate(element => element.style.top), '');
+    await incoming.waitFor();
+    assert.equal(await pane.isVisible(), false);
+    assert.equal(await incoming.evaluate(element => element.getAnimations().length), 0);
     assert.equal(await hostModal.evaluate(element => element.scrollTop), targetTop);
-    scrollTransitions.push({ from: before, to: targetTop, delta });
+    scrollRestores.push({ from: before, to: targetTop });
   }
 
+  async function requireTrend(id, emptyMessage, filename) {
+    const trend = page.locator(`[data-item-id="${id}"] .outcome-trend`);
+    await trend.getByRole('img').waitFor();
+    assert.deepEqual(await trend.locator('.trend-guide').evaluateAll(guides => guides.map(guide => {
+      const style = getComputedStyle(guide);
+      const start = guide.getPointAtLength(0);
+      const end = guide.getPointAtLength(guide.getTotalLength());
+      return { startY: start.y, endY: end.y, dashed: style.strokeDasharray !== 'none', hasStroke: style.stroke !== 'none' };
+    })), [8, 34].map(y => ({ startY: y, endY: y, dashed: true, hasStroke: true })));
+    const failure = trend.locator('.trend-failure-line');
+    if (emptyMessage) {
+      await trend.getByText(emptyMessage, { exact: true }).waitFor();
+      assert.equal(await failure.count(), 0);
+    } else {
+      await failure.waitFor({ state: 'attached' });
+      assert.equal(await failure.getAttribute('stroke-dasharray'), '4 3');
+      assert.equal(await trend.locator('.trend-success-line').count(), 1);
+    }
+    await capture(filename);
+  }
+
+  await requireTrend(scriptId, '近 15 天暂无执行记录', '07-scripts-empty-trend.png');
   await button('新建脚本实例').click();
   await requireWidth('normal', 680);
   await capture('05-new-script-modal-normal-width.png');
   const specialized = modal().getByRole('button', { name: /更好的原神/ });
   await sameShell(() => specialized.click(), '新建脚本实例 · 更好的原神');
   await requireWidth('wide', 960);
+  assert.equal(await modal().locator('.editor-pane').evaluate(element => element.getAnimations().length), 0);
+  assert.equal(await specialized.isVisible(), false);
   await capture('01-script-create-step2.png');
   await back().click();
   await requireWidth('normal', 680);
@@ -177,20 +196,22 @@ try {
   await close().click();
 
   await navigate('notifications');
+  await requireTrend(taskId, '近 15 天暂无推送记录', '08-notifications-empty-trend.png');
   await button('添加通知任务').click();
   await requireWidth('normal', 680);
   await capture('06-new-notification-modal-normal-width.png');
   await sameShell(() => button('SMTP').click(), '添加通知任务 · SMTP');
   await requireWidth('wide', 960);
+  assert.equal(await modal().locator('.notification-fields').evaluate(element => element.parentElement.getAnimations().length), 0);
+  assert.equal(await button('SMTP').isVisible(), false);
   assert.ok(await modal().getByRole('button', { name: '保存', exact: true }).isVisible());
   await capture('02-notification-create-step2.png');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
   await back().click();
   await requireWidth('normal', 680);
   assert.ok(await button('SMTP').evaluate(element => document.activeElement === element));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await sameShell(() => button('Webhook').click(), '添加通知任务 · Webhook');
   await requireWidth('wide', 960);
-  assert.equal(await page.locator('.modal-steps > div:not([inert])').last().evaluate(element => getComputedStyle(element).transform), 'none');
   await close().click();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
@@ -203,8 +224,13 @@ try {
   await back().click();
   await entry.waitFor();
   await page.waitForFunction(() => document.activeElement?.matches('.binding-entry'));
-  await checkScrollTransition(entry, modal().locator('.account-fields'), modal(), 220, 0);
-  await checkScrollTransition(back(), modal().locator('.binding-detail'), modal(), 180, 220);
+  const accountFields = modal().locator('.account-fields');
+  const bindingDetail = modal().locator('.binding-detail');
+  const notes = accountFields.locator('nexus-text-area[aria-label="备注"] textarea');
+  await notes.fill('保留列表草稿');
+  await checkScrollSwitch(entry, accountFields, bindingDetail, 220, 0);
+  await checkScrollSwitch(back(), bindingDetail, accountFields, 180, 220);
+  assert.equal(await notes.inputValue(), '保留列表草稿');
   await close().click();
 
   const { saved } = await control('settings');
@@ -238,6 +264,21 @@ try {
   await pill.click();
   assert.ok(await restart.isVisible());
   assert.ok(await collapse.evaluate(button => document.activeElement === button));
+  for (const [route, endpoint, field, id] of [
+    ['scripts', '/control/v1/records/summary/scripts/days', 'scriptId', scriptId],
+    ['notifications', '/control/v1/notifications/summary/days', 'taskId', taskId]
+  ]) {
+    await page.route(url => url.pathname === endpoint, async route => {
+      const response = await route.fetch();
+      const summary = await response.json();
+      await route.fulfill({ response, json: { ...summary, items: [{
+        [field]: id, succeeded: summary.dates.map((_, index) => index === 12 ? 3 : 0),
+        failed: summary.dates.map((_, index) => index === 13 ? 1 : 0)
+      }] } });
+    });
+    await navigate(route);
+    await requireTrend(id, '', '09-' + route + '-populated-trend.png');
+  }
   assert.deepEqual(errors, []);
 } catch (error) {
   failure = error;
@@ -248,6 +289,6 @@ try {
   host.kill();
   await stopped;
   await writeFile(path.join(output, 'screenshots-receipt.json'), JSON.stringify({
-    status: failure ? 'FAIL' : 'PASS', completed, scrollTransitions, errors, failure: failure?.message
+    status: failure ? 'FAIL' : 'PASS', completed, scrollRestores, errors, failure: failure?.message
   }, null, 2) + '\n');
 }
