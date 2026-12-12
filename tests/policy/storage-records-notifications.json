@@ -1,6 +1,7 @@
 {
   "group": "storage-records-notifications",
   "classes": [
+    "NexusPipeline.StorageTests.HistoryPageTests",
     "NexusPipeline.StorageTests.DateFilterTests",
     "NexusPipeline.StorageTests.LiveLogTests",
     "NexusPipeline.StorageTests.NotificationScheduledTests",
