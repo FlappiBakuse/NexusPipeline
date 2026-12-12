@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { navigation, type AppRoute, type AppStore } from './store';
 import type { FrontendRegistry } from '../extensions/frontend-registry';
-import { t } from './locale';
+import { registerMessages, t } from './locale';
 import { debugProfileNames } from './debug-messages';
 import { diagnosticWarningCopy, diagnosticWarnings } from './debug-preview';
 const props = defineProps<{
@@ -13,6 +13,7 @@ const props = defineProps<{
   themeIcon: string;
 }>();
 const emit = defineEmits<{ theme: [] }>();
+registerMessages({ 更多: 'More' });
 const store = props.store;
 const debug = store.debug;
 const simulation = debug.simulation;
@@ -173,7 +174,11 @@ onBeforeUnmount(() => {
       @click="drawer = false"
     />
     <div class="page-shell" :inert="drawer">
-      <header class="mobile-topbar">
+      <nav v-if="compact" class="mobile-topbar" :aria-label="t('工作空间')">
+        <a v-for="item in navigation.slice(0, 2)" :key="item[0]" :href="'#/' + item[0]"
+          :aria-current="store.state.page === item[0] ? 'page' : undefined" @click="visit($event, item[0])">
+          <nexus-icon :name="item[0]" aria-hidden="true" /><span>{{ t(item[1]) }}</span>
+        </a>
         <button
           ref="menuButton"
           class="menu-toggle"
@@ -182,10 +187,9 @@ onBeforeUnmount(() => {
           :aria-label="t('打开导航')"
           @click="drawer = true"
         >
-          <nexus-icon aria-hidden="true" name="menu" />
+          <nexus-icon aria-hidden="true" name="menu" /><span>{{ t('更多') }}</span>
         </button>
         <span v-if="simulation" class="topbar-product topbar-simulation" role="status" :title="profile">{{ profile }}</span>
-        <span v-else class="topbar-product">{{ t('NexusPipeline 枢链') }}</span>
         <div v-if="simulation" class="debug-simulation">
           <button type="button" :disabled="restoreDisabled" @click="debug.restore">{{ t('复原') }}</button>
         </div>
@@ -198,7 +202,7 @@ onBeforeUnmount(() => {
         >
           <nexus-icon aria-hidden="true" :name="themeIcon" />
         </button>
-      </header>
+      </nav>
       <slot />
     </div>
   </div>
@@ -408,47 +412,36 @@ onBeforeUnmount(() => {
   }
   .mobile-topbar {
     display: flex;
+    order: 2;
     flex: none;
     align-items: center;
-    gap: 12px;
-    min-height: 56px;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--border);
+    min-height: 60px;
+    padding: 4px 10px calc(4px + env(safe-area-inset-bottom));
+    gap: 4px;
+    border-top: 1px solid var(--border);
     background: var(--panel);
   }
-  .topbar-product {
+  .mobile-topbar a, .mobile-topbar .menu-toggle {
+    display: flex;
     flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: 0.01em;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 2px;
+    min-height: 48px;
+    padding: 0;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 16px;
+    text-decoration: none;
+    box-shadow: none;
+    border: none;
+    background: transparent;
   }
-  .mobile-topbar > button {
-    min-width: 40px;
-    width: 40px;
-    min-height: 40px;
-    padding: 8px;
-    display: inline-grid;
-    place-items: center;
-  }
-  .mobile-topbar > .theme-toggle {
-    border-color: var(--nx-color-border);
-    background: var(--content-control);
-  }
-  .topbar-simulation { color: var(--warning); }
-}
-@media (max-width: 600px) {
-  .mobile-topbar {
-    min-height: 60px;
-  }
-  .mobile-topbar > button {
-    width: 44px;
-    min-width: 44px;
-    min-height: 44px;
-  }
-  .mobile-topbar > .theme-toggle { height: 44px; }
+  .mobile-topbar nexus-icon { font-size: 16px; }
+  .mobile-topbar a[aria-current], .mobile-topbar:not(:has(a[aria-current])) .menu-toggle { color: var(--accent); }
+  .mobile-topbar .theme-toggle { width: 40px; padding: 0; display: grid; place-items: center; }
+  .topbar-simulation { color: var(--warning); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 8em; }
+  .mobile-topbar .debug-simulation { margin: 0; }
 }
 </style>

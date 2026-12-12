@@ -56,8 +56,8 @@ export const runtimeMessages: Readonly<Record<string, string>> = {
   '检查中…': 'Checking…',
   检查更新: 'Check for updates',
   '每个定时至少选择一天。': 'Select at least one weekday for each schedule.',
-  '点击右上角「添加用户」创建用户后，再为它绑定一个或多个脚本实例。':
-    'Use Add account in the upper right, then bind one or more script instances.',
+  '添加用户后，可以为每个账号单独绑定脚本。':
+    'Add accounts to manage their script bindings.',
   '用户绑定允许时发送运行结果通知。': 'Send run results when the account binding permits notifications.',
   '秘密操作查询失败': 'Could not inspect the secret operation',
   等待图片进入可见区域: 'Waiting for the image to become visible',

@@ -320,7 +320,7 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
 
 <template>
   <main class="notifications-page">
-    <PageActions :visible="visible">
+    <PageActions :visible="visible && !!catalog?.tasks.length">
       <button
         class="primary"
         :disabled="
@@ -384,8 +384,13 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
     <nexus-empty-state
       v-else-if="catalog"
       :title="t('尚未添加通知任务')"
-      :description="t('点击右上角“添加通知任务”，配置 SMTP 或 Webhook 发送目标。')"
-    />
+      class="page-empty" :description="t('配置 SMTP 或 Webhook，接收任务结果。')"
+    >
+      <nexus-icon slot="icon" name="bell" />
+      <button slot="actions" class="primary"
+        :disabled="session.busy || !!session.pending || !store.can('notifications.write') || !catalog.maximumTasks"
+        @click="choosing = true"><nexus-icon name="plus" />{{ t('添加通知任务') }}</button>
+    </nexus-empty-state>
     <ModalTransition>
       <nexus-modal v-if="choosing || editor && catalog" ref="editorModal" :open.prop="visible" :title="dialogTitle" :size="selecting ? 'normal' : 'wide'"
         :locked.prop="!!editorView?.busy" @nexus-close="closeEditor()">

@@ -6,7 +6,7 @@ import type { RecordPage, RecordRow } from '../control/models';
 import { objectValue, arrayValue } from '../control/client';
 import HistoryDetail from './HistoryDetail.vue';
 import ModalTransition from '../components/ModalTransition.vue';
-import { locale, t } from '../app/locale';
+import { locale, registerMessages, t } from '../app/locale';
 import './history-messages';
 import type { DateRange } from '@nexuspipeline/extension-sdk';
 import { HistoryPageCache } from './history-page-cache';
@@ -16,6 +16,11 @@ import HistoryRecords from './HistoryRecords.vue';
 import { HistoryLink } from './history-link';
 const props = defineProps<{ store: RecordsStore; visible: boolean }>();
 const page = ref<RecordPage>();
+registerMessages({
+  暂无运行记录: 'No run history yet',
+  '任务结束后，日志、结果和截图会归档到这里。': 'Logs, results and screenshots appear here after a run finishes.',
+  前往运行中心: 'Open run center'
+});
 const pageNumber = ref(1);
 const records = new HistoryPageCache();
 const user = ref('');
@@ -46,6 +51,7 @@ const recordError = ref('');
 const today = new Date();
 until.value = localDate(today);
 from.value = localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29));
+const noRecords = ref(false);
 const dateRange = computed<DateRange>(() => ({ from: from.value || null, to: until.value || null }));
 function applyRange(event: CustomEvent<{ value: DateRange }>): void {
   const { from: start, to: end } = event.detail.value;
@@ -94,6 +100,14 @@ async function loadSummary(): Promise<void> {
       controller.signal
     );
     controller.signal.throwIfAborted();
+    // A quiet month must not hide access to older records.
+    const unfiltered = !business.value && !lifecycle.value && !user.value;
+    const empty = unfiltered && !arrayValue(result.days, objectValue).length;
+    const anyRecord = empty
+      ? await props.store.client.read('/control/v1/records?limit=1', recordPage, controller.signal)
+      : undefined;
+    controller.signal.throwIfAborted();
+    noRecords.value = !!anyRecord && !anyRecord.items.length;
     summary.value = result;
     if (
       !selected.value &&
@@ -227,9 +241,14 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Teleport :to="descriptionTarget || 'body'" :disabled="!descriptionTarget">
-    <span v-if="visible">{{ dateDescription }}</span>
+    <span v-if="visible && !noRecords">{{ dateDescription }}</span>
   </Teleport>
-  <div class="history-layout" :data-selected="!!chosenUser">
+  <nexus-empty-state v-if="noRecords && !summaryError && !selected" class="page-empty"
+    :title="t('暂无运行记录')" :description="t('任务结束后，日志、结果和截图会归档到这里。')">
+    <nexus-icon slot="icon" name="history" />
+    <a slot="actions" class="history-start" href="#/dispatch">{{ t('前往运行中心') }} ↗</a>
+  </nexus-empty-state>
+  <div v-else class="history-layout" :data-selected="!!chosenUser">
     <div class="history-left">
       <div class="history-filters">
         <nexus-date-range-picker
@@ -294,6 +313,18 @@ onBeforeUnmount(() => {
   </ModalTransition>
 </template>
 <style scoped>
+.history-start {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 16px;
+  min-height: var(--nx-control-height, 40px);
+  background: var(--nx-color-accent);
+  color: var(--nx-color-surface);
+  border-radius: var(--nx-radius-md);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+}
 .history-layout {
   display: grid;
   flex: 1;

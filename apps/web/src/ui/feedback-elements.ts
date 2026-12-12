@@ -104,8 +104,16 @@ export class EmptyState extends NexusElement {
     super(
       'nexus-empty-state',
       tones +
-        `:host{box-sizing:border-box;display:grid;justify-items:center;align-content:center;gap:5px;min-height:147px;padding:24px 20px;text-align:center;line-height:1.55;border:1px solid var(--content-card-border,var(--nx-color-border));border-radius:var(--nx-radius-lg);background:var(--content-embedded-fill,var(--content-card,var(--nx-color-surface)));box-shadow: var(--nx-surface-shadow);}
-    h3{margin:0;font-size:15px;font-weight:700;color:var(--tone,var(--nx-color-text,#e9edf5))}p{margin:0;font-size:13px;font-weight:400;color:var(--nx-color-muted,#9eacc1);overflow-wrap:anywhere}`,
+        `:host{box-sizing:border-box;display:grid;justify-items:center;align-content:center;gap:8px;min-height:147px;padding:24px 16px;text-align:center;border:1px solid var(--content-card-border,var(--nx-color-border));border-radius:var(--nx-radius-lg);background:var(--content-embedded-fill,var(--content-card,var(--nx-color-surface)));box-shadow:var(--nx-surface-shadow)}
+      :host([hidden]){display:none}
+      h3{margin:0;font-size:15px;line-height:1.45;font-weight:650;color:var(--tone,var(--nx-color-text))}
+      p{margin:0;font-size:13px;line-height:21px;max-width:370px;color:var(--nx-color-muted);overflow-wrap:anywhere;text-wrap:balance}
+      p:empty{display:none}
+      ::slotted([slot=icon]){width:48px;height:48px;margin-bottom:8px;color:var(--tone,var(--nx-color-accent))}
+      :host(:has([slot=icon])) h3{font-size:18px}
+      ::slotted([slot=actions]){margin-top:12px}
+      @media(max-width:767px){p{max-width:255px}::slotted([slot=actions]){min-height:44px}}
+      `,
       '<slot name="icon"></slot><h3></h3><p></p><slot name="actions"></slot>'
     );
   }

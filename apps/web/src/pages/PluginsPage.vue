@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { confirmAction } from './plugin-operations';
-import { locale, t } from '../app/locale';
+import { locale, registerMessages, t } from '../app/locale';
 import { usePluginBrowser, canUninstall, compatiblePlugin, pluginBadges, pluginRowId, type PluginRow } from './plugin-catalog';
 import { localPluginsKey } from './local-plugins';
 import { observationLabel, usePendingObservation } from './pending-observation';
@@ -39,6 +39,14 @@ const {
   detailError,
   catalog
 } = browser;
+registerMessages({
+  尚未安装插件: 'No plugins installed',
+  '在插件仓库中查找游戏适配和扩展功能。': 'Explore game integrations and extensions in the plugin store.',
+  浏览插件仓库: 'Browse plugin store',
+  仓库暂无插件: 'No plugins in the store'
+});
+const emptyCatalog = computed(() => startupReady.value && !scanPending.value && !busy.value &&
+  !browser.rows.value.length && !error.value && !local.error.value);
 const session = owner.state;
 const confirming = ref(false);
 const locked = computed(() => !startupReady.value || scanPending.value || upgrading.value || busy.value || session.busy || !!session.pending);
@@ -219,9 +227,19 @@ async function backToList(): Promise<void> {
     <nexus-toast v-else-if="!session.pending && error" tone="danger" :message.prop="t(error)" />
     <nexus-toast v-if="local.error.value" tone="danger" :message.prop="t(local.error.value)" @nexus-close="local.error.value = ''" />
   </template>
-  <div class="plugin-workspace" :class="{ store: view === 'store', detail: mobileDetail, 'footer-actions': hasFooterActions }">
+  <nexus-empty-state v-if="emptyCatalog" class="page-empty"
+    :title="t(view === 'store' ? '仓库暂无插件' : '尚未安装插件')"
+    :description="view === 'installed' ? t('在插件仓库中查找游戏适配和扩展功能。') : ''">
+    <nexus-icon slot="icon" name="plugins" />
+    <button v-if="view === 'installed'" slot="actions" class="primary" @click="view = 'store'">{{ t('浏览插件仓库') }} ↗</button>
+    <button v-if="view === 'installed' && canScan" slot="actions" :disabled="locked || local.busy.value"
+      @click="scanLocal(false)">{{ t('扫描本地目录') }}</button>
+    <button v-if="view === 'store'" slot="actions" :disabled="locked || !canManage"
+      @click="browser.load(true)">{{ t('刷新仓库') }}</button>
+  </nexus-empty-state>
+  <div v-else class="plugin-workspace" :class="{ store: view === 'store', detail: mobileDetail, 'footer-actions': hasFooterActions }">
     <div ref="listColumn" class="plugin-list-column">
-      <div class="plugin-search">
+      <div v-if="browser.rows.value.length" class="plugin-search">
         <nexus-text-input
           :value.prop="search"
           :placeholder="t('搜索插件名称、标签或游戏')"
@@ -345,7 +363,9 @@ async function backToList(): Promise<void> {
         </template>
       </PluginDetails>
       <div v-else class="plugin-placeholder">
-        <nexus-empty-state :title="t('选择一个插件')" :description="t('从左侧列表选择插件查看完整信息。')" />
+        <nexus-empty-state :title="t('选择一个插件')" :description="t('从左侧列表选择插件查看完整信息。')">
+          <nexus-icon slot="icon" name="plugins" />
+        </nexus-empty-state>
       </div>
       <footer v-if="hasFooterActions" class="plugin-footer">
         <small v-if="view === 'store'">{{ t('目录更新时间') }}：{{ catalog?.publishedAt || t('未提供') }}</small>

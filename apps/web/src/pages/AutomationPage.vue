@@ -104,10 +104,12 @@ const displayedRows = computed(() => {
   return preview && saving.value && pending.value?.id === preview.id && catalog.value === preview.catalog &&
     !preview.authority.aborted && isCurrent() && props.store.can('automation.read') ? preview.rows : listedRows.value;
 });
+const createDisabled = computed(() => !catalog.value || saving.value || !!pending.value || exchangePending.value ||
+  !props.store.can('automation.write'));
 const emptyText = computed(
   () =>
     ({
-      users: ['暂无用户', '点击右上角「添加用户」创建用户后，再为它绑定一个或多个脚本实例。'],
+      users: ['暂无用户', '添加用户后，可以为每个账号单独绑定脚本。'],
       scripts: ['暂无脚本实例', '创建一个脚本实例后，它会出现在这里并可加入调度队列。'],
       queues: ['暂无调度队列', '把多个脚本串成一个可重复执行的工作流。']
     })[props.kind]
@@ -246,10 +248,10 @@ function openRow(row: unknown, global: boolean): void {
 }
 </script>
 <template>
-  <PageActions :visible="visible">
+  <PageActions :visible="visible && !!listedRows.length">
     <button
       class="primary"
-      :disabled="!catalog || saving || !!pending || exchangePending || !store.can('automation.write')"
+      :disabled="createDisabled"
       @click="beginCreate"
     >
       {{ t(createLabel) }}
@@ -269,10 +271,15 @@ function openRow(row: unknown, global: boolean): void {
       <p class="operation-announcement" role="status">{{ rowFeedback ? rowFeedback.label : '' }}</p>
       <nexus-empty-state
         v-if="!listedRows.length"
-        class="automation-empty"
+        class="automation-empty page-empty"
         :title="t(emptyText[0]!)"
         :description="t(emptyText[1]!)"
-      />
+      >
+        <nexus-icon slot="icon" :name="kind" />
+        <button slot="actions" class="primary" :disabled="createDisabled" @click="beginCreate">
+          <nexus-icon name="plus" />{{ t(createLabel) }}
+        </button>
+      </nexus-empty-state>
       <AutomationRows
         v-else-if="bundle"
         :kind="kind"

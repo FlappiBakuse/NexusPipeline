@@ -250,7 +250,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 
 <template>
   <div class="emulators-page" v-if="visible">
-    <PageActions :visible="visible">
+    <PageActions :visible="visible && !!groups.length">
       <button type="button" class="primary" :disabled="!canRegister || !snapshot || busy" @click="show('choose')">
         {{ t('添加模拟器') }}
       </button>
@@ -313,10 +313,13 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
         </div>
       </article>
     </nexus-sortable-list>
-    <div v-else-if="snapshot && canRead" class="entity-card-grid">
-      <nexus-empty-state :title="t('暂未添加模拟器')"
-        :description="t('点击“添加模拟器”扫描本机或手动登记 ADB 连接。')" />
-    </div>
+    <nexus-empty-state v-else-if="snapshot && canRead" class="page-empty" :title="t('暂未添加模拟器')"
+      :description="t('点击“添加模拟器”扫描本机或手动登记 ADB 连接。')">
+      <nexus-icon slot="icon" name="emulators" />
+      <button slot="actions" type="button" class="primary" :disabled="!canRegister || busy" @click="show('choose')">
+        <nexus-icon name="plus" />{{ t('添加模拟器') }}
+      </button>
+    </nexus-empty-state>
     <ul v-if="diagnostics.length && !mode" class="discovery-diagnostics">
       <li v-for="group in diagnostics" :key="group.vendor">
         {{ vendorName(group.vendor) }} · {{ group.diagnostics.map(errorMessage).join(' · ') }}

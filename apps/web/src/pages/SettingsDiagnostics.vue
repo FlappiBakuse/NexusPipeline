@@ -310,7 +310,9 @@ async function support(): Promise<void> {
           </article>
         </section>
       </template>
-      <p v-if="!findings.length" class="diagnostic-clear">{{ t('无需处理') }}</p>
+      <nexus-empty-state v-if="!findings.length" tone="success" :title="t('无需处理')">
+        <nexus-icon slot="icon" name="check" />
+      </nexus-empty-state>
       <section class="diagnostic-details" :aria-label="t('全部检查明细')">
         <div class="diagnostic-heading">
           <h4>{{ t('全部检查明细') }}</h4>
@@ -420,7 +422,7 @@ async function support(): Promise<void> {
   padding-block: 12px;
   border-block-start: 1px solid var(--border);
 }
-.diagnostic-finding-category, .diagnostic-value, .diagnostic-clear { color: var(--muted); }
+.diagnostic-finding-category, .diagnostic-value { color: var(--muted); }
 .diagnostic-finding-category, .diagnostic-value { font-size: 12px; }
 .diagnostic-next {
   padding: 8px 10px;
