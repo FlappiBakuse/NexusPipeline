@@ -169,7 +169,7 @@ async function mockControl(request, response, route) {
         current.running = runningSimulation(false, null);
         current.sequence = 1;
       }, current.restartDelay);
-      return json({ operationId, instanceId, targetProfile: change.profile }, 202);
+      return json({ operationId, instanceId, targetProfile: current.invalidProfileReceipt ? null : change.profile }, 202);
     }
     case '/control/v1/debug/running': {
       const change = await jsonBody(request);
@@ -265,8 +265,18 @@ async function capture(page, name, top = 0) {
   console.log('Captured ' + name);
 }
 
+async function debugTab(page, id) {
+  const tab = page.locator('#debug-tab-' + id);
+  await tab.click();
+  const panel = page.locator('#debug-panel-' + id);
+  await panel.waitFor();
+  assert.equal(await tab.getAttribute('aria-selected'), 'true');
+  return panel;
+}
+
 async function checkCoverage(page, tone, label) {
-  const badges = await page.getByRole('region', { name: '全板块模拟覆盖健康总览' }).locator('nexus-badge')
+  const panel = await debugTab(page, 'coverage');
+  const badges = await panel.locator('.debug-coverage nexus-badge')
     .evaluateAll(elements => elements.map(element => ({ tone: element.tone, label: element.label })));
   assert.equal(badges.length, 10);
   for (const badge of badges) {
@@ -277,7 +287,7 @@ async function checkCoverage(page, tone, label) {
 
 async function checkHeavyDebug(page, theme) {
   await openDebug(page);
-  const engine = page.getByRole('region', { name: '实时模拟执行引擎' });
+  const engine = await debugTab(page, 'engine');
   const speeds = engine.getByRole('group', { name: '步骤推进速率' });
   const outcome = engine.getByRole('combobox', { name: '模拟运行结果策略' });
   assert.equal(await speeds.getByRole('radio').count(), 3);
@@ -286,6 +296,7 @@ async function checkHeavyDebug(page, theme) {
   await checkCoverage(page, 'success');
   const grid = page.locator('.debug-coverage');
   assert.equal(await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 2);
+  await debugTab(page, 'engine');
   const panel = page.locator('#settings-debug');
   await panel.evaluate(element => Promise.allSettled(element.getAnimations({ subtree: true }).map(animation => animation.finished)));
   const bounds = await panel.boundingBox();
@@ -316,7 +327,10 @@ async function checkHeavyDebug(page, theme) {
   await page.waitForFunction(() => document.querySelector('#debug-speed-instant').checked);
   assert(await instant.isChecked());
   await page.setViewportSize({ width: 390, height: 820 });
+  await debugTab(page, 'coverage');
   assert.equal(await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 1);
+  const card = page.locator('.debug-settings');
+  assert(await card.evaluate(element => element.scrollWidth <= element.clientWidth));
 }
 
 async function dockGeometry(page, collapsed) {
@@ -375,6 +389,7 @@ async function apply(page, profile, duringRestart) {
 
 async function toastMotion(page) {
   await openDebug(page);
+  await debugTab(page, 'preview');
   await toggle(page, '预览「配置诊断异常」提醒');
   await page.getByRole('button', { name: '触发信息 Toast' }).click();
   const toast = page.locator('.debug-preview-toast');
@@ -434,6 +449,20 @@ try {
     await page.locator('body[data-restart-probe=active]').waitFor();
   });
   await open(browser, { theme: 'light', enabled: true, reducedMotion: 'no-preference' }, toastMotion);
+  await open(browser, { theme: 'light', enabled: true }, async page => {
+    await openDebug(page);
+    mock.invalidProfileReceipt = true;
+    await page.locator('label[for=debug-profile-light]').click();
+    const apply = page.getByRole('button', { name: '应用所选档位（安全重启）' });
+    await apply.click();
+    const retry = page.locator('#settings-debug').getByRole('button', { name: '重新检查连接' });
+    await retry.waitFor();
+    assert(await apply.isDisabled());
+    await retry.click();
+    await page.locator('.debug-reconnecting').waitFor({ state: 'detached' });
+    await page.locator('.sidebar-simulation').getByText('模拟少量数据').waitFor();
+    assert.equal(mock.profiles.length, 1);
+  });
   await open(browser, { theme: 'light', enabled: false }, async page => {
     assert.equal(await page.locator('#settings-debug, .debug-simulation, .debug-perf').count(), 0);
     assert.equal(await page.getByText('调试模式', { exact: true }).count(), 0);
@@ -441,11 +470,16 @@ try {
   });
   await open(browser, { theme: 'light', enabled: true, viewport: { width: 1280, height: 800 } }, async page => {
     await openDebug(page);
+    const dataTab = page.getByRole('tab', { name: '数据档位' });
+    await dataTab.press('ArrowRight');
+    assert.equal(await page.getByRole('tab', { name: '执行模拟' }).evaluate(element => element === document.activeElement), true);
+    assert.equal(await page.getByRole('tabpanel').count(), 1);
     const radios = await page.getByRole('group', { name: '步骤推进速率' }).getByRole('radio').all();
     assert.equal(radios.length, 3);
     for (const radio of radios) assert(await radio.isDisabled());
     assert.equal(await page.locator('#debug-execution-outcome').getAttribute('aria-disabled'), 'true');
     await checkCoverage(page, 'neutral', '切换模拟档位后生效');
+    await debugTab(page, 'data');
     assert(await page.getByRole('button', { name: '应用所选档位（安全重启）' }).isDisabled());
     await capture(page, '02-settings-debug-real-light.png');
     const before = await contentTop(page);
@@ -468,7 +502,17 @@ try {
     assert.equal(await contentTop(page), before);
     assert.deepEqual(mock.profiles, [{ profile: 'light', historyScale: 600, seedMode: 'fixed', regenerate: false }]);
     mock.restartDelay = 250;
-    await page.locator('.sidebar-simulation').getByRole('button', { name: '复原', exact: true }).click();
+    await page.locator('label[for=debug-profile-off]').click();
+    await page.getByRole('button', { name: '应用所选档位（安全重启）' }).click();
+    const confirmation = page.getByRole('dialog', { name: '关闭模拟并复原真实数据？' });
+    const cancel = confirmation.getByRole('button', { name: '取消' });
+    await cancel.waitFor();
+    assert(await cancel.evaluate(element => element.getRootNode().activeElement === element));
+    await cancel.click();
+    await confirmation.waitFor({ state: 'hidden' });
+    assert.equal(mock.profiles.length, 1);
+    await page.getByRole('button', { name: '复原真实数据', exact: true }).click();
+    await confirmation.getByRole('button', { name: '复原并安全重启' }).click();
     await page.locator('.debug-reconnecting').waitFor();
     await page.locator('.sidebar-simulation').waitFor({ state: 'detached' });
     assert.equal(mock.profiles.at(-1).profile, 'off');
@@ -491,6 +535,7 @@ try {
     await open(browser, { theme, enabled: true, profile: 'light' }, async page => {
       await openDebug(page);
       const before = await contentTop(page);
+      await debugTab(page, 'preview');
       await toggle(page, '预览「数据库恢复受限」提醒');
       const dock = page.locator('.app-debug-notices');
       const warnings = dock.locator('.debug-warning');
@@ -533,6 +578,7 @@ try {
       await toggle(page, '预览「数据库恢复受限」提醒');
       await warnings.nth(1).waitFor();
       await toggle(page, '预览「服务需重启」提示条');
+      await debugTab(page, 'performance');
       await toggle(page, '显示前端性能信息浮标');
       await page.locator('.debug-perf').waitFor();
       await page.locator('.sidebar-simulation').getByText('模拟少量数据').waitFor();
@@ -542,6 +588,7 @@ try {
       assert.equal(restartButtons.length, 1);
       for (const restart of restartButtons) assert(await restart.isDisabled());
       assert.equal(mock.methods.filter(method => method.startsWith('POST ') && !method.includes('/settings/interface/')).length, 0);
+      await debugTab(page, 'engine');
       await selectOption(page, '运行阶段预设', '重试等待中');
       await page.locator('.debug-running-step').getByText('重试等待中').waitFor();
       assert.deepEqual(mock.runningWrites, [{ enabled: true, scene: 'retry' }]);
@@ -589,14 +636,19 @@ try {
     await openDebug(page);
     await page.locator('label[for=debug-profile-heavy]').click();
     await selectOption(page, '大量数据历史规模', '2,000 条历史记录（高负载压测 · 90 天）');
+    await debugTab(page, 'preview');
     await page.getByRole('button', { name: '触发警告 Toast' }).click();
     await page.locator('.debug-preview-toast').waitFor();
+    await debugTab(page, 'data');
+    assert(await page.locator('#debug-profile-heavy').isChecked());
+    assert.match(await page.locator('.debug-field').filter({ hasText: '大量数据历史规模' }).getByRole('combobox').inputValue(), /2,000/);
     assert.equal(mock.profiles.length, 0);
     await capture(page, '05-settings-debug-heavy-dark.png', 103);
   });
   await open(browser, { theme: 'light', enabled: true, profile: 'empty' }, async page => {
     await openDebug(page);
     await checkCoverage(page, 'info', '空数据档位');
+    await debugTab(page, 'engine');
     assert(await page.getByRole('radio', { name: /快速/ }).isEnabled());
   });
   for (const theme of ['dark', 'light']) {
@@ -608,6 +660,7 @@ try {
   });
   await open(browser, { theme: 'light', enabled: true, warnings: true, locale: 'en-US' }, async page => {
     await openDebug(page, 'Debug mode');
+    await debugTab(page, 'preview');
     await toggle(page, 'Preview the configuration diagnostics alert');
     await toggle(page, 'Preview the database recovery alert');
     await toggle(page, 'Preview the service restart banner');
