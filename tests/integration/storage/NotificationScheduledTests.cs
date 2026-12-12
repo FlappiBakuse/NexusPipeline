@@ -58,6 +58,29 @@ public sealed class NotificationScheduledTests
         Assert.Single(sink.Requests);
     }
 
+    [Fact]
+    public async Task RescansPlansWithoutReadmittingTheActiveOccurrence()
+    {
+        await using var fixture = new NotificationScheduledFixture { HoldCallback = true, SubmitNotification = false };
+        await fixture.Activate();
+        await fixture.Tick.TickAsync();
+        await fixture.Started.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var active = Assert.Single(fixture.States());
+        try
+        {
+            fixture.Dispatch.InvalidatePlans();
+            await fixture.Tick.TickAsync();
+            var pending = Assert.Single(fixture.States());
+            Assert.Equal(active.Source.OperationId, pending.Source.OperationId);
+            Assert.Null(pending.Result);
+        }
+        finally { fixture.CallbackGate.TrySetResult(); }
+        await fixture.PumpUntilResult();
+        Assert.Equal("returned", Assert.Single(fixture.States()).Result!.Completion);
+        Assert.Equal(1, fixture.PlannedCalls);
+        Assert.Equal(1, fixture.Effects);
+    }
+
     [Fact(DisplayName = "An Actually Ended Unknown Callback Closes With Its Real Regressed Utc And Cannot Replay")]
     public async Task KeepsUnknownCompletion()
     {

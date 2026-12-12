@@ -162,7 +162,12 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
             }
             foreach (var occurrence in occurrences)
             {
-                lock (_gate) if (_held.Count >= 4096) break;
+                lock (_gate)
+                {
+                    if (_held.Count >= 4096) break;
+                    // A callback can publish documents and trigger a rescan before it returns.
+                    if (_held.ContainsKey(occurrence.Invocation.OccurrenceId)) continue;
+                }
                 var budget = new ExecutionTimeBudget(_clock, started, TimeSpan.FromSeconds(occurrence.Task.TimeoutSeconds), occurrence.Invocation.DeadlineUtc, default);
                 var manual = occurrence.Task.OwnerTaskId is not { } ownerId ? null :
                     await entry.ReadManualAsync(ownerId, readDeadline.Token).ConfigureAwait(false) ?? throw PluginWorkRuns.ScheduledUnavailable();
