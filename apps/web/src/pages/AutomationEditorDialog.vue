@@ -14,8 +14,6 @@ import BindingDetail from './BindingDetail.vue';
 import ScriptTypes from './ScriptTypes.vue';
 import type { ScriptChoice } from './script-types';
 import ModalStepHeading from '../components/ModalStepHeading.vue';
-import ModalStepTransition from '../components/ModalStepTransition.vue';
-import { scrollModalStep } from '../components/modal-step-scroll';
 import BindingPolicyFields from './BindingPolicyFields.vue';
 import QueueFields from './QueueFields.vue';
 import AccountFields from './AccountFields.vue';
@@ -56,8 +54,6 @@ const emit = defineEmits<{
 }>();
 const form = ref<HTMLElement>();
 const modal = ref<HTMLElement>();
-const scriptSteps = ref<HTMLElement>();
-const bindingSteps = ref<HTMLElement>();
 const queueFields = ref<InstanceType<typeof QueueFields>>();
 const stepHeading = ref<InstanceType<typeof ModalStepHeading>>();
 const {
@@ -99,9 +95,11 @@ const title = computed(() => {
 const focusHeading = () => stepHeading.value?.focus();
 let chooserScroll = 0;
 watch(() => props.choosing, async choosing => {
-  if (!props.visible || !props.scriptChoice || !modal.value || !scriptSteps.value) return;
-  if (!choosing) chooserScroll = modal.value.scrollTop;
-  await scrollModalStep(modal.value, scriptSteps.value, choosing ? chooserScroll : 0);
+  const shell = modal.value;
+  if (!props.visible || !props.scriptChoice || !shell) return;
+  if (!choosing) chooserScroll = shell.scrollTop;
+  await nextTick();
+  shell.scrollTop = choosing ? chooserScroll : 0;
   if (!choosing) focusHeading();
 });
 
@@ -200,10 +198,9 @@ function bindingErrors(binding: Binding): string[] {
   return overrides.advanced.syncEnabled ? limit : [...limit, ...invalidHookFields(props.store, binding.id)];
 }
 watch([bindingId, () => props.visible], async ([id, visible], [previousId]) => {
-  if (id !== previousId && visible && modal.value && bindingSteps.value)
-    await scrollModalStep(modal.value, bindingSteps.value, id ? 0 : parentScroll);
   // The component root's v-show is applied in Vue's post-render effects.
   await nextTick();
+  if (id !== previousId && visible && modal.value) modal.value.scrollTop = id ? 0 : parentScroll;
   if (!focusPending || !props.visible || !modal.value || location.href !== accountUrl) return;
   focusPending = false;
   if (bindingId.value) {
@@ -249,91 +246,80 @@ onBeforeUnmount(() => {
         @import="emit('import', $event)"
         @error="error = $event"
     />
-    <div ref="scriptSteps" class="modal-steps">
-      <ModalStepTransition :forward="!choosing">
-        <ScriptTypes v-if="choosing || scriptChoice" v-show="choosing" :inert="!choosing"
-          :choices="scriptChoices" :can-declare="store.can('automation.declare')"
-          :loading="typesLoading" :error="typesError" @choose="(event, choice) => emit('chooseScript', event, choice)" />
-      </ModalStepTransition>
-      <ModalStepTransition :forward="!choosing">
-        <div v-if="!choosing" ref="form" v-draft="presentation" class="editor-pane">
-          <template v-if="visible">
-            <nexus-toast v-if="error" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
-            <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
-            <p v-else-if="pending && !saving" role="status">{{ pendingLabel }}</p>
+    <ScriptTypes v-if="choosing || scriptChoice" v-show="choosing" :inert="!choosing"
+      :choices="scriptChoices" :can-declare="store.can('automation.declare')"
+      :loading="typesLoading" :error="typesError" @choose="(event, choice) => emit('chooseScript', event, choice)" />
+    <div v-if="!choosing" ref="form" v-draft="presentation" class="editor-pane">
+      <template v-if="visible">
+        <nexus-toast v-if="error" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
+        <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
+        <p v-else-if="pending && !saving" role="status">{{ pendingLabel }}</p>
+      </template>
+      <form novalidate :id="'automation-editor-' + kind" @submit.prevent="submitEditor">
+        <fieldset :disabled="saving || !!pending || exchangePending" :inert="saving || !!pending || exchangePending" class="editor-fields">
+          <QueueFields
+            v-if="bundle && activeKind === 'queues'"
+            ref="queueFields"
+            :model-value="draft as AutomationBundle['queues'][number]"
+            v-model:schedules="queueSchedules"
+            :bundle="bundle"
+            :store="store"
+            @update:model-value="draft = $event as AutomationDraft"
+            @discard-new-item="presentation.discardNewItem($event)"
+          />
+          <AccountNameField
+            v-else-if="activeKind === 'users' && !existing"
+            :model-value="String(draft.name ?? '')"
+            @update:model-value="draft = { ...draft, name: $event }"
+          />
+          <template v-else-if="bundle && accountScreen">
+            <AccountFields
+              v-show="!bindingId"
+              :inert="!!bindingId"
+              :model-value="draft as AutomationBundle['users'][number]"
+              :bundle="bundle"
+              :bindings="accountBindings"
+              @update:model-value="draft = $event as AutomationDraft"
+              @update:bindings="accountBindings = $event"
+              @open-binding="openBinding($event, false)"
+            />
+            <BindingDetail v-for="binding in details" v-show="bindingId === binding.id" :key="binding.id"
+              :binding="binding" :store="store" :script="scripts.get(binding.scriptId)"
+              :account="draft as AutomationBundle['users'][number]" :saved="savedBindings.has(binding.id)"
+              :visible="visible" :active="bindingId === binding.id"
+              @update="updateBinding" @configure="emit('configure', $event)" />
           </template>
-          <form novalidate :id="'automation-editor-' + kind" @submit.prevent="submitEditor">
-            <fieldset :disabled="saving || !!pending || exchangePending" :inert="saving || !!pending || exchangePending" class="editor-fields">
-              <QueueFields
-                v-if="bundle && activeKind === 'queues'"
-                ref="queueFields"
-                :model-value="draft as AutomationBundle['queues'][number]"
-                v-model:schedules="queueSchedules"
-                :bundle="bundle"
-                :store="store"
-                @update:model-value="draft = $event as AutomationDraft"
-                @discard-new-item="presentation.discardNewItem($event)"
-              />
-              <AccountNameField
-                v-else-if="activeKind === 'users' && !existing"
-                :model-value="String(draft.name ?? '')"
-                @update:model-value="draft = { ...draft, name: $event }"
-              />
-              <template v-else-if="bundle && accountScreen">
-                <div ref="bindingSteps" class="modal-steps">
-                  <ModalStepTransition :forward="!!bindingId">
-                    <AccountFields
-                      v-show="!bindingId"
-                      :inert="!!bindingId"
-                      :model-value="draft as AutomationBundle['users'][number]"
-                      :bundle="bundle"
-                      :bindings="accountBindings"
-                      @update:model-value="draft = $event as AutomationDraft"
-                      @update:bindings="accountBindings = $event"
-                      @open-binding="openBinding($event, false)"
-                    />
-                  </ModalStepTransition>
-                  <ModalStepTransition v-for="binding in details" :key="binding.id" :forward="!!bindingId" appear>
-                    <BindingDetail v-show="bindingId === binding.id" :binding="binding" :store="store"
-                      :script="scripts.get(binding.scriptId)" :account="draft as AutomationBundle['users'][number]"
-                      :saved="savedBindings.has(binding.id)" :visible="visible" :active="bindingId === binding.id"
-                      @update="updateBinding" @configure="emit('configure', $event)" />
-                  </ModalStepTransition>
-                </div>
-              </template>
-              <BindingPolicyFields
-                v-else-if="bundle && activeKind === 'users'"
-                :id="String(draft.id)"
-                :store="store"
-                global
-                :model-value="bindingOverrides"
-                @update:model-value="draft = { ...draft, bindingOverrides: $event as BindingOverrides }"
-              />
-              <ScriptFields
-                v-else-if="activeKind === 'scripts'"
-                :model-value="draft as AutomationBundle['scripts'][number]"
-                :store="store"
-                :script-type="scriptType"
-                @update:model-value="draft = $event as AutomationDraft"
-              />
-              <ExtensionOutlet
-                v-if="(activeKind !== 'users' || userGlobal) && (activeKind !== 'scripts' || existing)"
-                :target="
-                  activeKind === 'scripts'
-                    ? 'automation.script.editor'
-                    : activeKind === 'users'
-                      ? 'automation.global.editor'
-                      : 'automation.queue.editor'
-                "
-                :store="store"
-                :visible="visible"
-                :entity-id="selected"
-                :extension-ids="activeKind === 'scripts' ? (draft.kind === 'specialized' ? [String(draft.extensionId)] : []) : undefined"
-              />
-            </fieldset>
-          </form>
-        </div>
-      </ModalStepTransition>
+          <BindingPolicyFields
+            v-else-if="bundle && activeKind === 'users'"
+            :id="String(draft.id)"
+            :store="store"
+            global
+            :model-value="bindingOverrides"
+            @update:model-value="draft = { ...draft, bindingOverrides: $event as BindingOverrides }"
+          />
+          <ScriptFields
+            v-else-if="activeKind === 'scripts'"
+            :model-value="draft as AutomationBundle['scripts'][number]"
+            :store="store"
+            :script-type="scriptType"
+            @update:model-value="draft = $event as AutomationDraft"
+          />
+          <ExtensionOutlet
+            v-if="(activeKind !== 'users' || userGlobal) && (activeKind !== 'scripts' || existing)"
+            :target="
+              activeKind === 'scripts'
+                ? 'automation.script.editor'
+                : activeKind === 'users'
+                  ? 'automation.global.editor'
+                  : 'automation.queue.editor'
+            "
+            :store="store"
+            :visible="visible"
+            :entity-id="selected"
+            :extension-ids="activeKind === 'scripts' ? (draft.kind === 'specialized' ? [String(draft.extensionId)] : []) : undefined"
+          />
+        </fieldset>
+      </form>
     </div>
     <div v-if="!choosing && !bindingId" slot="footer" class="editor-actions"
       :class="{ 'account-actions': activeKind === 'users' && existing }">

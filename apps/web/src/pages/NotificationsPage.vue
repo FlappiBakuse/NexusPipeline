@@ -9,8 +9,6 @@ import NotificationEditor from './NotificationEditor.vue';
 import { notificationEditorPort } from './notification-commands';
 import ModalTransition from '../components/ModalTransition.vue';
 import ModalStepHeading from '../components/ModalStepHeading.vue';
-import ModalStepTransition from '../components/ModalStepTransition.vue';
-import { scrollModalStep } from '../components/modal-step-scroll';
 import { copyDraft } from '../app/editor-drafts';
 import { locale, registerMessages, t } from '../app/locale';
 import OutcomeTrend from '../components/OutcomeTrend.vue';
@@ -46,12 +44,13 @@ const chooser = ref<HTMLElement>();
 let lastChannel = 'SMTP';
 const selecting = computed(() => choosing.value && !editor.value);
 const editorModal = ref<HTMLElement>();
-const channelSteps = ref<HTMLElement>();
 let channelScroll = 0;
-watch(selecting, selectingChannel => {
-  if (!choosing.value || !props.visible || !editorModal.value || !channelSteps.value) return;
-  if (!selectingChannel) channelScroll = editorModal.value.scrollTop;
-  void scrollModalStep(editorModal.value, channelSteps.value, selectingChannel ? channelScroll : 0);
+watch(selecting, async selectingChannel => {
+  const shell = editorModal.value;
+  if (!choosing.value || !props.visible || !shell) return;
+  if (!selectingChannel) channelScroll = shell.scrollTop;
+  await nextTick();
+  shell.scrollTop = selectingChannel ? channelScroll : 0;
 });
 const dialogTitle = computed(() => {
   if (editing.value && editor.value) return t('编辑通知');
@@ -392,27 +391,19 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
         :locked.prop="!!editorView?.busy" @nexus-close="closeEditor()">
         <ModalStepHeading v-if="choosing && editor" ref="stepHeading" slot="title" :title="dialogTitle" back
           :locked="!!editorView?.busy || !!editorView?.pending" @back="returnToChannels" />
-        <div ref="channelSteps" class="modal-steps">
-          <ModalStepTransition :forward="!selecting">
-            <div v-if="choosing" v-show="selecting" ref="chooser" :inert="!selecting" class="channel-choices">
-              <button type="button" aria-label="SMTP" :disabled="!catalog" @click="openNew('smtp')">
-                <strong>SMTP</strong>
-                <span>{{ t('通过邮件服务器发送通知。') }}</span>
-              </button>
-              <button type="button" aria-label="Webhook" :disabled="!catalog" @click="openNew('feishu')">
-                <strong>Webhook</strong>
-                <span>{{ t('发送到飞书、企业微信、Slack、Discord 或自定义 Webhook。') }}</span>
-              </button>
-            </div>
-          </ModalStepTransition>
-          <ModalStepTransition :forward="!selecting">
-            <div v-if="editor && catalog" :key="editing?.id || channel">
-              <NotificationEditor ref="editorView" footer="#notification-editor-actions"
-                :port="editorPort" :task="editing" :tasks="catalog.tasks" :channel="channel" :catalog-revision="catalog.revision"
-                :visible="visible" @close="closeEditor()" @saved="closeEditor" />
-            </div>
-          </ModalStepTransition>
+        <div v-if="choosing" v-show="selecting" ref="chooser" :inert="!selecting" class="channel-choices">
+          <button type="button" aria-label="SMTP" :disabled="!catalog" @click="openNew('smtp')">
+            <strong>SMTP</strong>
+            <span>{{ t('通过邮件服务器发送通知。') }}</span>
+          </button>
+          <button type="button" aria-label="Webhook" :disabled="!catalog" @click="openNew('feishu')">
+            <strong>Webhook</strong>
+            <span>{{ t('发送到飞书、企业微信、Slack、Discord 或自定义 Webhook。') }}</span>
+          </button>
         </div>
+        <NotificationEditor v-if="editor && catalog" :key="editing?.id || channel" ref="editorView"
+          footer="#notification-editor-actions" :port="editorPort" :task="editing" :tasks="catalog.tasks"
+          :channel="channel" :catalog-revision="catalog.revision" :visible="visible" @close="closeEditor()" @saved="closeEditor" />
         <div v-if="editor && catalog" id="notification-editor-actions" slot="footer" />
       </nexus-modal>
     </ModalTransition>
