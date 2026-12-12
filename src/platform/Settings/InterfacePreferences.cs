@@ -26,7 +26,7 @@ public sealed class InterfacePreferences
         Guid OperationId, string Subject, string RequestSha256);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
-    private static readonly InterfaceValues Default = new("dark", ["status", "running", "history-duration"],
+    private static readonly InterfaceValues Default = new("dark", ["orbit-rings", "rhythm-dial", "heatmap-90d", "quick-memo", "time-saved"],
         [], ["remote", "proxy", "updates", "diagnostics"], "zh-CN", null);
     private readonly InstanceLease _owner;
     private readonly ResourceLeaseManager _resources;

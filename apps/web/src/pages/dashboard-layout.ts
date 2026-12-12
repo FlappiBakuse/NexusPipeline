@@ -1,9 +1,42 @@
 import { computed, reactive, shallowRef, toRefs, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { interfaceSettings } from '../app/settings-writes';
-import { dashboardCards, dashboardDefaults, type DashboardCard } from '../control/interface';
+import { dashboardCards, dashboardDefaults, dashboardSelection, type DashboardCard } from '../control/interface';
 
 type Layout = { dashboardCards: DashboardCard[]; dashboardAvailableCards: DashboardCard[] };
+
+export const dashboardColumns = 12;
+const minimumCardWidth = 260;
+export function dashboardGridFit(width: number, gap: number) {
+  const column = (width - (dashboardColumns - 1) * gap) / dashboardColumns;
+  const fits = (span: number) => span * column + (span - 1) * gap >= minimumCardWidth;
+  return { columns: fits(4) ? 3 : fits(6) ? 2 : 1, weightedPair: fits(5) };
+}
+
+export function dashboardSpans(cards: readonly DashboardCard[], { columns, weightedPair }: ReturnType<typeof dashboardGridFit>,
+  banners: ReadonlySet<DashboardCard>, full: ReadonlySet<DashboardCard> = new Set()) {
+  const spans = new Map<DashboardCard, number>();
+  for (let index = 0; index < cards.length;) {
+    const first = cards[index]!, next = cards[index + 1];
+    if (!next || columns === 1 || full.has(first) || full.has(next)) {
+      spans.set(first, 12);
+      index++;
+    } else if (columns === 3 && (index + 3 === cards.length || full.has(cards[index + 3]!)) &&
+      !cards.slice(index, index + 3).some(id => banners.has(id))) {
+      for (const id of cards.slice(index, index + 3)) spans.set(id, 4);
+      index += 3;
+    } else {
+      const banner = banners.has(first) || banners.has(next);
+      const wideFirst = first === 'heatmap-90d' || first === 'time-saved' || first === 'weekly-wave';
+      const span = banner && columns === 3 ? (banners.has(first) ? 8 : 4) :
+        !weightedPair ? 6 : wideFirst ? 7 : 5;
+      spans.set(first, span);
+      spans.set(next, dashboardColumns - span);
+      index += 2;
+    }
+  }
+  return spans;
+}
 
 export function useDashboardLayout(store: AppStore, contributions: () => DashboardCard[],
   catalog: (() => DashboardCard[]) | undefined) {
@@ -25,11 +58,7 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     if (preview.value) return preview.value.dashboardCards;
     const snapshot = store.state.interface;
     if (!snapshot) return defaults();
-    const values = commands().state.values;
-    const cards = dashboardCards(values.dashboardCards);
-    const hasDefaultLayout = values.dashboardAvailableCards === undefined &&
-      cards.length === dashboardDefaults.length && cards.every((id, index) => id === dashboardDefaults[index]);
-    return hasDefaultLayout ? defaults() : cards;
+    return dashboardSelection(commands().state.values, contributions());
   };
   const available = () => preview.value?.dashboardAvailableCards ?? dashboardCards([
     ...(commands().state.values.dashboardAvailableCards ?? []), ...availableCatalog()

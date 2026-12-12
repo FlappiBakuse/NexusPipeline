@@ -1,11 +1,11 @@
 import type { AppStore } from './store';
 import { extensionList } from '../control/extensions';
-import { sevenDays } from '../pages/dashboard-summary';
+import { dashboardDays, dashboardRange, dashboardSummaryPath } from '../pages/dashboard-summary';
 import { localDate, timeRange } from '../pages/history-format';
 import { objectValue, arrayValue, type Decoder } from '../control/client';
 import { retryRead } from '../control/client';
 import { PreparedReadRevoked } from '../control/control-reads';
-import { dashboardCards } from '../control/interface';
+import { dashboardSelection } from '../control/interface';
 import { notificationCatalog } from '../pages/notification-types';
 
 export async function preparePages(store: AppStore, signal: AbortSignal,
@@ -16,11 +16,10 @@ export async function preparePages(store: AppStore, signal: AbortSignal,
     retryRead(() => store.client.prepareRead(path, signal, decode), signal);
   const paths: string[] = [];
   const jobs: { key: string; run: () => Promise<void> }[] = [];
-  if (include('dispatch', 'dashboard') && store.can('execution.read')) paths.push('/control/v1/execution/active');
+  if (include('dispatch') && store.can('execution.read')) paths.push('/control/v1/execution/active');
   const layout = store.state.interface;
-  if (store.can('records.read') && include('dashboard') && layout &&
-      (layout.revision === 0 || dashboardCards(layout.values.dashboardCards).includes('history-duration')))
-    paths.push('/control/v1/records/summary/days?' + sevenDays().query);
+  const days = layout && include('dashboard') && store.can('records.read') ? dashboardDays(dashboardSelection(layout.values)) : 0;
+  if (days) paths.push(dashboardSummaryPath(dashboardRange(new Date(), days)));
   if (include('history') && store.can('records.read')) {
     const today = new Date();
     const range = timeRange(localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29)), localDate(today));

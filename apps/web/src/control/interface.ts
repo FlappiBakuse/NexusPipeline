@@ -13,11 +13,21 @@ export interface InterfaceSnapshot {
   values: InterfaceValues;
   operationId: string;
 }
-export const dashboardDefaults: DashboardCard[] = ['status', 'running', 'history-duration'];
+export const dashboardDefaults = ['orbit-rings', 'rhythm-dial', 'heatmap-90d', 'quick-memo', 'time-saved'] as const;
+export const dashboardBuiltins = [...dashboardDefaults, 'weekly-wave'] as const;
+export type DashboardBuiltin = typeof dashboardBuiltins[number];
+export const retiredDashboardCards = ['status', 'running', 'history-duration', 'history-counts'];
 export function dashboardCards(values: readonly DashboardCard[]): DashboardCard[] {
-  // Both stored chart identifiers share one visible unit; proof checks still need the original wire values.
-  return [
-    ...new Set(values.map((value) => (value === 'history-counts' ? ('history-duration' as const) : value)))
-  ];
+  return [...new Set(values)].filter(id => !retiredDashboardCards.includes(id));
+}
+
+export function dashboardSelection(values: InterfaceValues, contributions: readonly DashboardCard[] = []): DashboardCard[] {
+  const selected = dashboardCards(values.dashboardCards);
+  const available = values.dashboardAvailableCards ?? [];
+  const configured = [...values.dashboardCards, ...available];
+  const newContributions = contributions.filter(id => !configured.includes(id));
+  const hasRetired = configured.some(id => retiredDashboardCards.includes(id));
+  const hasNew = configured.some(id => dashboardBuiltins.some(builtin => builtin === id));
+  return [...newContributions, ...selected, ...(hasRetired && !hasNew ? dashboardDefaults : [])];
 }
 export const interfaceSnapshot = (value: unknown): InterfaceSnapshot => value as InterfaceSnapshot;

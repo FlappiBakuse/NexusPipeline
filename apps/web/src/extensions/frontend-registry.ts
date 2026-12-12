@@ -15,6 +15,9 @@ import {
 import { abortable } from '../control/control-reads';
 import { SurfaceSession } from './surface-session.js';
 import { EditorDraftStore } from '../app/editor-drafts';
+import { dashboardBuiltins, retiredDashboardCards } from '../control/interface';
+
+const reservedDashboardCards = new Set<string>([...dashboardBuiltins, ...retiredDashboardCards]);
 
 interface ActiveExtension {
   readonly scope: ExtensionScope;
@@ -132,7 +135,7 @@ export class FrontendRegistry {
         const card = contribution.dashboard;
         if (card && (contribution.target !== 'overview.cards' ||
           !/^[a-z][a-z0-9.-]{0,95}$/.test(card.key) ||
-          ['status', 'running', 'history-duration', 'history-counts'].includes(card.key) ||
+          reservedDashboardCards.has(card.key) ||
           !card.title.trim() || card.title.length > 120 || card.description.length > 1024 ||
           typeof card.defaultVisible !== 'boolean' || !Number.isSafeInteger(card.order)))
           throw new TypeError('Invalid dashboard contribution');

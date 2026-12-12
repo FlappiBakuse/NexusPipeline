@@ -5,7 +5,7 @@ import { t } from '../app/locale';
 const props = defineProps<{
   cards: DashboardCard[];
   available: DashboardCard[];
-  catalog: { id: DashboardCard; title: string; description: string }[];
+  catalog: { id: DashboardCard; title: string; description?: string }[];
   locked: boolean;
 }>();
 const emit = defineEmits<{ change: [cards: DashboardCard[]]; reorderAvailable: [cards: DashboardCard[]] }>();
@@ -25,7 +25,7 @@ const emit = defineEmits<{ change: [cards: DashboardCard[]]; reorderAvailable: [
         <nexus-drag-handle :item-id="id" :label="t('调整卡片顺序')" :disabled.prop="locked" />
         <span>
           <strong>{{ t(catalog.find((item) => item.id === id)?.title || id) }}</strong>
-          <small>{{ t(catalog.find((item) => item.id === id)?.description || '') }}</small>
+          <small v-if="catalog.find(item => item.id === id)?.description">{{ t(catalog.find(item => item.id === id)?.description || '') }}</small>
         </span>
         <button
           :disabled="locked"
@@ -48,7 +48,7 @@ const emit = defineEmits<{ change: [cards: DashboardCard[]]; reorderAvailable: [
         <nexus-drag-handle :item-id="id" :label="t('调整卡片顺序')" :disabled.prop="locked" />
         <span>
           <strong>{{ t(catalog.find(item => item.id === id)!.title) }}</strong>
-          <small>{{ t(catalog.find(item => item.id === id)!.description) }}</small>
+          <small v-if="catalog.find(item => item.id === id)?.description">{{ t(catalog.find(item => item.id === id)?.description || '') }}</small>
         </span>
         <button :disabled="locked" @click="emit('change', [...cards, id])">{{ t('添加') }}</button>
       </article>

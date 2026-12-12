@@ -33,7 +33,7 @@ export function routePage(): AppRoute {
 }
 
 export const pageMeta: Record<string, { description: string }> = {
-  dashboard: { description: '查看当前运行状态、调度概览和通知能力。' },
+  dashboard: { description: '活动速览、今日节拍与个人备忘。' },
   dispatch: { description: '手动启动任务，观察实时输出并及时取消运行。' },
   queues: { description: '把多个脚本串成一个可重复执行的工作流。' },
   scripts: { description: '管理脚本入口、用户配置和运行策略。' },
@@ -61,10 +61,8 @@ registerMessages({
   脚本实例: 'Script instance',
   用户管理: 'User management',
   通知管理: 'Notification management',
-  '查看当前运行状态、调度概览和通知能力。':
-    'View current run status, scheduling overview, and notification capabilities.',
-  '手动启动任务，观察实时输出并及时取消运行。':
-    'Start tasks manually, watch live output, and cancel runs when needed.',
+  '活动速览、今日节拍与个人备忘。': 'Game activities, today’s rhythm, and personal notes.',
+  '手动启动任务，观察实时输出并及时取消运行。': 'Start tasks manually, watch live output, and cancel runs as needed.',
   '把多个脚本串成一个可重复执行的工作流。': 'Turn multiple scripts into a repeatable workflow.',
   '管理脚本入口、用户配置和运行策略。': 'Manage script entry points, user configuration, and run policies.',
   '统一管理用户头像、脚本绑定、运行优先级和通知设置。':
