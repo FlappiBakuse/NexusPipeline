@@ -2,7 +2,7 @@
 
 ## 监听地址、启动顺序与来源校验
 
-Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开关后可监听 IPv4 任意地址，但所有远端请求必须通过 Bearer 认证。端口支持显式指定或读取保存值（`0` 由操作系统分配，实际地址随 `host.ready` 输出）；MCP 使用独立的回环监听器。`status` 返回的 `accessAddresses` 仅投影本机已启用网卡的 IPv4 内网与公网地址及实际端口（排除 IANA 特殊用途网段，包括 `198.18.0.0/15` 基准测试网段），不做外网探测或 NAT 推测，地址展示不证明公网可达。未实现的业务资源不返回假成功，全部接口以 `apps/host/Control` 实际路由与 `contracts/schemas` 校验为准。
+Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开关后可监听 IPv4 任意地址，但所有远端请求必须通过 Bearer 认证。端口支持显式指定或读取保存值（`0` 优先使用 `58731`，被占用时由操作系统分配临时端口，实际地址随 `host.ready` 输出）；MCP 使用独立的回环监听器。`status` 返回的 `accessAddresses` 仅投影本机已启用网卡的 IPv4 内网与公网地址及实际端口（排除 IANA 特殊用途网段，包括 `198.18.0.0/15` 基准测试网段），不做外网探测或 NAT 推测，地址展示不证明公网可达。未实现的业务资源不返回假成功，全部接口以 `apps/host/Control` 实际路由与 `contracts/schemas` 校验为准。
 
 启动顺序固定为：实例格式与物理路径校验 → 实例独占租约 → WAL 状态库准入 → 恢复索引发布 → 启动 Kestrel。损坏的数据库及其伴随文件会改名保全，缺失的数据库从同实例用户目录重建索引，自动调度与通知等待本机确认。恢复索引中的资源隔离在 HTTP 就绪后依然生效。详见[存储](storage.md#wal-状态库)。
 
@@ -47,6 +47,7 @@ Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开�
 - **执行预览**：`items` 按实际运行选取顺序返回；队列中因有效绑定停用而被排除的账号单列在 `disabledBindings`（含 `scriptId`、`userId`、`bindingId`），单脚本预览的停用说明随 `items` 返回。
 - **执行启动拒绝**：当全部参与绑定均因配置权限不足而被拒绝时，启动返回 HTTP 400 和 `configuration_access_denied`，与预览的拒绝原因一致。
 - **SSE 事件与保活**：数据库、恢复、执行、配置和插件状态发生变化时，Host 发布共享快照并唤醒活跃订阅。连接建立后发送确认注释，然后按序号回放最近 256 条消息。权限和 Bearer 在每次发送前复核，空闲 25 秒发送保活。序号越界或快照暂时不稳时发送 `resync` 后结束连接。写入超过 10 秒时中断连接，客户端可用最后成功收到的序号重连。
+- **局域网诊断**：仅本机回环可用。打开已生效的远程访问设置或手动复查时，`GET /control/v1/local/lan-access` 以 `settings.read` 核对网卡和当前程序的 Windows 入站规则。结果可附带本机 IPv4 地址到网卡名称的映射 `adapters`（最多 32 项），供折叠列表标注来源。该映射不进入远程状态快照，不能用于指定修复目标。`POST /control/v1/local/lan-access/repair` 无请求体和查询参数，要求 `settings.write`、同源浏览器及本机原生确认。程序、IP、子网、专用网络和实际 Web 端口均由宿主确定。授权后再次核对，仅处理本程序的默认整段 TCP 阻止规则及自有放行规则。拒绝或超时后不自动重提。接口返回 `state`、`adapter`、`address`、`canRepair`，无法读取时提示手动检查，不推断其他设备可达。
 - **开机注册状态**：普通 `GET /control/v1/settings` 返回已保存的设置与缓存状态。设置页打开时发送 `GET /control/v1/settings?refreshStartup=true` 核对 Windows 注册状态。
 - **已保存通知测试**：`POST /control/v1/notifications/test` 返回 `202` 与 `{ operationId, taskId, isNew }`。用同一操作 ID 调用 `GET /control/v1/notifications/test/{operationId}`（需 `notifications.read`、标准小写 UUID、无 query）核对发送。结果只含 `operationId`、`taskId`、`state` 和 `protocolStatusCode`。`queued`、`sending` 为进行中，`succeeded`、`failed`、`skipped`、`unknown` 为终态。协议状态码为 `null` 或 `100..599`。操作不存在、类型不同或属于其他主体时均返回 `404`。
 - **脚本每日统计**：`GET /control/v1/records/summary/scripts/days` 需 `records.read`。返回 `{ timeZone, dates, items: [{ scriptId, succeeded, failed }] }`。按最终运行结束时间分日，单脚本和队列中实际执行的同一脚本每次运行最多计一次，重试折叠到最终运行。两条序列分别统计严格的 `Succeeded` 和 `Failed`，已退役历史不计入。省略 `scriptIds` 时读取当前目录的脚本。
@@ -57,7 +58,7 @@ Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开�
 
 ## 维护更新、服务重启与自动更新策略
 
-- **服务重启**：本机与通过 Bearer 认证的远程浏览器使用 `maintenance.restart` 调用 `POST /control/v1/maintenance/restart/{operationId}`（CLI：`host-restart --id <uuid>`，无 body/query）。Host 等待当前插件清理页结束，再排空可用服务并保留进程与实例租约。`202` 返回 `restarting`、进程/实例信息与目标端口。调用方在目标端口使用同一能力轮询 `GET /control/v1/maintenance/restart/{operationId}` 至 `ready`。自动 Web 端口扩展到远程监听时，若当前端口无法绑定活跃网卡，改用系统分配的空闲端口。固定端口绑定失败返回 `409 host_restart_port_unavailable`，操作繁忙返回 `409 host_restart_unavailable`。更新写入仍需本机 `maintenance.write`。
+- **服务重启**：本机与通过 Bearer 认证的远程浏览器使用 `maintenance.restart` 调用 `POST /control/v1/maintenance/restart/{operationId}`（CLI：`host-restart --id <uuid>`，无 body/query）。Host 等待当前插件清理页结束，再排空可用服务并保留进程与实例租约。`202` 返回 `restarting`、进程/实例信息与目标端口。调用方在目标端口使用同一能力轮询 `GET /control/v1/maintenance/restart/{operationId}` 至 `ready`。自动 Web 端口重启时重新尝试 `58731`。从本机扩展到远程监听时先核对活跃网卡，仅端口占用触发临时分配。固定端口绑定失败返回 `409 host_restart_port_unavailable`，操作繁忙返回 `409 host_restart_unavailable`。更新写入仍需本机 `maintenance.write`。
 - **浏览器重启观察器**：`GET /control/v1/maintenance/restart-observer.js` 在通过 Web 监听、来源和远程访问设置检查后可直接加载。跨端口查询绑定原请求来源、本机或远程类别、目标地址和操作路径，且无 query。远程预检仅接受请求 `GET` 与单一 `Authorization` 请求头的 `OPTIONS`，返回 `204`。状态查询重新核对当前 Bearer 与 `maintenance.restart`，符合绑定条件的响应包含原始 `Access-Control-Allow-Origin` 及 `Vary: Origin`。关闭远程访问后应在宿主本机打开设置进行重启。
 - **载荷更新与窗口意图**：`maintenance-prepare` 按精确签名源与版本准备不可变载荷并记录执行时机与窗口意图（`202` 仅表待办受理）；`start` 的 `202` 仅表交接启动。查询 `completed` 须核对 `outcome`（`updated` / `originalRestored` / `notExecuted`）。窗口模式 `headless` 保持纯后台服务（要求 `visible=false`、`route="/"`），载荷更新按 `desktop` 或 `browser` 恢复界面，后台服务自动更新采用 `headless`，普通服务重启沿用当前模式。下载沿用保存代理快照、有限响应与可信跳转并复核 `production`/`test` 身份；取消仅限持久交接之前；桌面更新交接须通过生产信任核验并证明完整 owned 进程族已停。
 - **自动更新调度**：自动检查、宿主闲时应用与插件自动更新各自受独立开关控制，关闭自动应用不撤销手工待办。启动调度前先处理既有的启动待办；自动检查与自动应用均启用且具备发行信任时，启动检查最多等待 30 秒，新发现候选以 `NextStartup` 持久化并当即尝试交接（交接前失败保留供下次启动）。后台首次检查延迟 5 秒，随后每 12 小时轮询，设置修订变化时触发重评；闲时应用另要求当前工作排空且未来 5 分钟无待执行日程或排队项。`updates.sourceUrl` 为新格式 feed 的 HTTPS 根目录（以 `/` 结尾），自定义镜像仍须提供可信签名。插件自动更新跳过同摘要与降级，同版本不同字节仅在当前已核验安装来源或候选为 `Develop` 时允许（`Stable → Stable` 同版异字节拒绝，来源判定取自已核验安装事实而非调用参数）。
