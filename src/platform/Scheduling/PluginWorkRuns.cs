@@ -32,20 +32,27 @@ internal static class PluginWorkRuns
     internal static IEnumerable<(ManualWorkState? Manual, ScheduledProviderState? Scheduled, long Ordinal)> TaskRuns(
         SqliteConnection connection, SqliteTransaction transaction, string extensionId, string providerId, Guid taskId, int recent)
     {
-        using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT payload_json,begin_json,close_json,result_json,status,kind,ordinal FROM (
-                SELECT payload_json,begin_json,close_json,result_json,status,kind,o.rowid AS ordinal,
-                    row_number() OVER (PARTITION BY kind ORDER BY o.rowid DESC) AS position
-                FROM plugin_work_runs JOIN operations o USING(operation_id)
-                WHERE kind IN ('scheduled','manual') AND extension_id=$0 AND provider_id=$1 AND owner_task_id=$2
-            ) WHERE $3=0 OR position<=$3 OR result_json IS NULL;
-            """, extensionId, providerId, taskId.ToString("D"), recent);
+        using var command = DatabaseConnections.Command(connection, transaction, TaskRunQuery,
+            extensionId, providerId, taskId.ToString("D"), recent);
         using var row = command.ExecuteReader();
         while (row.Read())
             yield return row.GetString(5) == "manual"
                 ? (Manual(row), null, row.GetInt64(6))
                 : (null, Scheduled(row), row.GetInt64(6));
     }
+
+    // Keep payloads out of the window sort. The rowid is local to this statement.
+    internal const string TaskRunQuery = """
+        WITH ranking AS (
+            SELECT w.rowid AS id,o.rowid AS ordinal,o.status,w.kind,w.result_json IS NULL AS pending,
+                row_number() OVER (PARTITION BY w.kind ORDER BY o.rowid DESC) AS position
+            FROM plugin_work_runs w JOIN operations o USING(operation_id)
+            WHERE w.kind IN ('scheduled','manual') AND extension_id=$0 AND provider_id=$1 AND owner_task_id=$2
+        )
+        SELECT w.payload_json,w.begin_json,w.close_json,w.result_json,r.status,r.kind,r.ordinal
+        FROM ranking r JOIN plugin_work_runs w ON w.rowid=r.id
+        WHERE $3=0 OR r.position<=$3 OR r.pending ORDER BY r.kind,r.ordinal DESC;
+        """;
 
     internal static void Complete(SqliteConnection connection, SqliteTransaction transaction, Guid operation, string result)
     {

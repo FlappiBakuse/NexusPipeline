@@ -36,18 +36,20 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatab
         var watermark = ScheduleMinuteRows.Checkpoint(connection, transaction);
         if (watermark.HighestUtcMinute is { } highest && highest > now.ToUnixTimeSeconds() / 60)
             after = DateTimeOffset.FromUnixTimeSeconds(checked((highest + 1) * 60)).AddTicks(-1);
-        var result = new List<WorkTaskInfo>();
+        var byOwner = publicPlans?.Plans.Tasks.ToLookup(plan => plan.OwnerTaskId);
+        var byTask = saved.ToLookup(run => run.TaskId);
+        var result = new List<WorkTaskInfo>(tasks.Count);
         foreach (var task in tasks)
         {
             cancellation.ThrowIfCancellationRequested();
             DateTimeOffset? next = null;
-            foreach (var plan in publicPlans?.Plans.Tasks.Where(plan => plan.OwnerTaskId == task.TaskId) ?? [])
+            foreach (var plan in byOwner?[task.TaskId] ?? [])
             {
                 ManualWorkPolicy.RequirePlan(task, plan);
                 var candidate = WorkNextPolicy.Find(plan, after, (date, minute) => WasAccepted(connection, transaction, entry.ExtensionId, providerId, plan.TaskId, date, minute));
                 if (candidate is not null && (next is null || candidate < next)) next = candidate;
             }
-            var runs = saved.Where(run => run.TaskId == task.TaskId).OrderByDescending(run => run.Ordinal).ToArray();
+            var runs = byTask[task.TaskId].OrderByDescending(run => run.Ordinal).ToArray();
             result.Add(new(task.TaskId, task.Revision, runs.Any(run => !run.HasStopped), next,
                 Array.AsReadOnly(runs.Take(RecentRunLimit).Select(run => run.Fact).ToArray())));
         }
