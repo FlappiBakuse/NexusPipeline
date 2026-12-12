@@ -221,3 +221,27 @@ test.each(['events', 'screenshot'])('a rejected %s stops the old authority and p
     expect(fixture.connected).toBe(false);
   } finally { store.dispose(); }
 });
+
+test('remote appearance is scoped to the browser and survives a host preference refresh', async () => {
+  const fixture = sessionFixture();
+  const send = vi.fn(fixture.send);
+  const client = new ControlClient(location.origin, send);
+  client.authenticate('first-token');
+  const key = 'nexus.appearance/' + instanceId;
+  localStorage.removeItem(key);
+  const store = createStore(client);
+  try {
+    await store.start();
+    const current = store.state.interface!;
+    await store.saveInterface({ ...current.values, theme: 'light', locale: 'en-US', dashboardCards: ['heatmap-90d'], dashboardSizes: { 'heatmap-90d': 'large' } },
+      current.revision, undefined);
+    expect((await store.inspectInterface()).values).toMatchObject({ theme: 'light', locale: 'en-US', dashboardCards: ['heatmap-90d'], dashboardSizes: { 'heatmap-90d': 'large' } });
+    expect(store.state.interface?.revision).toBe(current.revision);
+    expect(send.mock.calls.some(([url]) => String(url).includes('interface/change'))).toBe(false);
+    expect(Object.keys(JSON.parse(localStorage.getItem(key)!)).sort()).toEqual(
+      ['dashboardAvailableCards', 'dashboardCards', 'dashboardSizes', 'locale', 'theme']);
+  } finally {
+    store.dispose();
+    localStorage.removeItem(key);
+  }
+});

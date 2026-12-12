@@ -290,6 +290,10 @@ test.each([
     expect(restart.disabled).toBe(false);
     if (mode === '401' || mode === '403') {
       restart.click();
+      const dialog = () => view.node.querySelector('.restart-notice + nexus-confirm-dialog');
+      await expect.poll(dialog).not.toBeNull();
+      expect(restartId).toBe('');
+      dialog()!.dispatchEvent(new CustomEvent('nexus-confirm'));
       await expect.poll(() => restart.getAttribute('aria-busy')).toBe('true');
     }
     else {
@@ -305,12 +309,16 @@ test.each([
     if (mode === '401' || mode === '403') {
       const counts = await fetch(`/fixtures/restart/${restartId}`).then(response => response.json());
       expect(counts).toEqual({ preflights: 1, reads: 1, authenticated: 1 });
-      expect(restart.disabled).toBe(false);
+      expect(store.restart.checking.value).toBe(true);
+      expect(view.node.querySelector('.restart-notice .primary')).toBeNull();
+      const prior = restartId;
+      await store.restart.restart();
+      expect(restartId).toBe(prior);
     } else {
       expect(writes).toHaveLength(1);
       expect(writes[0]!.values.service.allowRemoteAccess).toBe(false);
       expect(confirmations).toEqual(mode === 'disable-lost' ? ['/control/v1/operations/' + writes[0]!.operationId] : []);
-      expect(restart.disabled).toBe(true);
+      expect(view.node.querySelector('.restart-notice .primary')).toBeNull();
       await store.restart.restart();
       expect(restartId).toBe('');
     }
@@ -346,9 +354,8 @@ test('keeps invalid settings inputs visible without sending settings or token wr
   const view = mount(() => h(SettingsPage, { store, visible: true }));
   try {
     const selectCategory = async (category: 'proxy' | 'service' | 'remote') => {
-      const current = store.state.interface!;
-      store.state.interface = { ...current, revision: current.revision + 1,
-        values: { ...current.values, pinnedSettings: [category] } };
+      const tab = view.node.querySelector<HTMLButtonElement>('.categories [aria-controls=settings-' + category + ']')!;
+      if (tab.getAttribute('aria-expanded') !== 'true') tab.click();
       await expect.poll(() => view.node.querySelector('#settings-' + category + ' .disclosure-reveal')?.hasAttribute('inert'))
         .toBe(false);
     };
@@ -359,6 +366,10 @@ test('keeps invalid settings inputs visible without sending settings or token wr
     await expect.poll(() => address.getAttribute('aria-invalid')).toBe('true');
     await expect.poll(() => document.activeElement === address).toBe(true);
     await selectCategory('service');
+    const tabs = view.node.querySelector('#settings-service nexus-tabs')!;
+    expect(view.node.querySelector('#settings-service nexus-number-input[aria-label="Web 端口"]')).toBeNull();
+    tabs.shadowRoot!.querySelectorAll<HTMLButtonElement>('button')[1]!.click();
+    await expect.poll(() => view.node.querySelector('#settings-service nexus-number-input[aria-label="Web 端口"]')).not.toBeNull();
     const port = view.node.querySelector('#settings-service nexus-number-input[aria-label="Web 端口"]')!;
     const number = port.shadowRoot!.querySelector('input')!;
     for (const invalid of ['80', String(baseline.saved.values.service.mcpPort)]) {
