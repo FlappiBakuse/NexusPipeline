@@ -151,6 +151,38 @@ public sealed class TaskScriptTests
         else Assert.Throws<JsonException>(() => fixture.Execute(fixture.Executor(script)));
     }
 
+    [Fact]
+    public async Task ReusesOnlyTheFrozenAttemptAcrossBatches()
+    {
+        await using var fixture = new TaskScriptFixture();
+        await fixture.ActivateAsync();
+        fixture.Request = fixture.Request with
+        {
+            Phase = "observe", RunId = Guid.NewGuid().ToString("D"), AttemptId = Guid.NewGuid().ToString("D"),
+            PlanDigest = new string('a', 64), SelectedTaskIds = ["A"]
+        };
+        var task = new TaskDefinitionsTask { TaskId = "A", Title = "A", IsSelected = true, IsEnabled = true,
+            Dependencies = [], RetrySafety = "safe" };
+        var tasks = new[] { task };
+        var inputs = new TaskAdapterExecutor.AttemptInputs(fixture.Identity, [], tasks);
+        tasks[0] = task with { TaskId = "B" };
+        var executor = fixture.Executor("""
+            globalThis.nexusTaskAdapter = input => {
+              const {resources, tasks, selectedTaskIds, ...frame} = input;
+              return {...frame, direction:'response', observations:[],
+                observationCheckpoint:(input.observationCheckpoint || '') + tasks[0].taskId};
+            };
+            """);
+        TaskAdapter Run(TaskAdapter frame) => executor.Execute(inputs, frame, fixture.Identity, default, null, null);
+        var first = Run(fixture.Request);
+        Assert.Equal("A", first.ObservationCheckpoint);
+        Assert.Equal("AA", Run(fixture.Request with { ObservationCheckpoint = first.ObservationCheckpoint }).ObservationCheckpoint);
+        Assert.Throws<JsonException>(() => Run(fixture.Request with { SelectedTaskIds = ["a"] }));
+        Assert.Throws<JsonException>(() => new TaskAdapterExecutor.AttemptInputs(fixture.Identity, [], [task, task]));
+        fixture.Request = fixture.Request with { AttemptId = Guid.NewGuid().ToString("D") };
+        Assert.Throws<JsonException>(() => Run(fixture.Request));
+    }
+
     [Theory(DisplayName = "Installed Adapter Discovery Freezes Native Continuation Authority To Explicit Selected Tasks")]
     [InlineData("login", true)]
     [InlineData("disabled", false)]

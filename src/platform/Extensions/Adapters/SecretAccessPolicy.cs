@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
@@ -33,13 +34,14 @@ public sealed class SecretAccessPolicy : ISecretAccessPolicy
             throw new IOException("extension_secret_policy_instance_unbound");
     }
 
-    internal IDisposable EnterSelectedBinding(ResourceOperationLease actualRoot, Guid bindingId, string extensionId, Action requireCurrent)
+    internal IDisposable EnterSelectedBinding(ResourceOperationLease actualRoot, Guid bindingId, string extensionId, Action requireCurrent,
+        Action<AutomationCatalog>? validateCatalog = null)
     {
         _lease.VerifyHeld(_instance); ExtensionIdentifiers.Require(extensionId);
         if (bindingId == Guid.Empty) throw new UnauthorizedAccessException("secret_selected_binding_unbound");
         var held = actualRoot.Borrow(_resources, actualRoot.OperationId,
             [new("automation:definitions", ResourceClaimMode.Reference), new("extension:" + extensionId, ResourceClaimMode.Reference)]);
-        var invocation = new Invocation(this, actualRoot, held, bindingId, extensionId, requireCurrent, _current.Value);
+        var invocation = new Invocation(this, actualRoot, held, bindingId, extensionId, requireCurrent, validateCatalog, _current.Value);
         try { invocation.RequireCurrent(); _current.Value = invocation; return invocation; }
         catch { held.Dispose(); throw; }
     }
@@ -60,7 +62,7 @@ public sealed class SecretAccessPolicy : ISecretAccessPolicy
     }
 
     private sealed class Invocation(SecretAccessPolicy owner, ResourceOperationLease root, ResourceOperationBorrow held,
-        Guid bindingId, string extensionId, Action requireCurrent, Invocation? previous) : IDisposable
+        Guid bindingId, string extensionId, Action requireCurrent, Action<AutomationCatalog>? validateCatalog, Invocation? previous) : IDisposable
     {
         private int _disposed;
         internal Guid BindingId => bindingId;
@@ -72,6 +74,7 @@ public sealed class SecretAccessPolicy : ISecretAccessPolicy
             if (!root.IsActive) throw new UnauthorizedAccessException("secret_selected_binding_expired");
             previous?.RequireCurrent(); requireCurrent();
             var catalog = new AutomationDefinitionStore(owner._database).Read();
+            validateCatalog?.Invoke(catalog);
             var binding = catalog.Bindings.SingleOrDefault(item => item.Id == bindingId) ?? throw new UnauthorizedAccessException("secret_selected_binding_unbound");
             var script = catalog.Scripts.SingleOrDefault(item => item.Id == binding.ScriptId);
             if (script?.Kind != NexusPipeline.Core.Automation.AutomationKind.Specialized || script.ExtensionId != extensionId)

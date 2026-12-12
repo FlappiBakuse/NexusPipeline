@@ -55,8 +55,7 @@ internal sealed class AdapterObserver
                 return Execute(current, "observe", default).GetAwaiter().GetResult();
             });
             var observed = (response.Observations ?? []).ToDictionary(item => item.TaskId, StringComparer.Ordinal);
-            if (observed.Keys.Any(id => !current.Step.Tasks.Any(task => task.TaskId == id)) ||
-                observed.Values.Any(item => string.IsNullOrWhiteSpace(item.ReasonCode) || item.ReasonCode.Any(char.IsControl)))
+            if (observed.Values.Any(item => string.IsNullOrWhiteSpace(item.ReasonCode) || item.ReasonCode.Any(char.IsControl)))
                 return Unavailable("adapter_observation_unavailable");
             var result = current.Step.Tasks.Where(task => task.IsSelected).Select(task => observed.TryGetValue(task.TaskId, out var value)
                 ? TaskAdapterProtocol.ReadObservation(value)
@@ -119,18 +118,19 @@ internal sealed class AdapterObserver
     {
         accepted.Prepared.RequireLive(); _lease.VerifyHeld(_instance);
         var total = accepted.Prepared.Total.Plan.ReadWire();
+        var attempt = accepted.Prepared.Attempt.Plan.ReadWire();
         var step = total.Steps.Single(item => item.StepId == binding.StepId);
         if (step.Adapter is null) return null;
         if (accepted.Root.OperationId != accepted.Identity.OperationId || binding.ParentOperationId != accepted.Identity.OperationId ||
             binding.ParentJournalId != accepted.Receipt.JournalId || binding.InstanceId != _instance.InstanceId || binding.PlanDigest != accepted.Receipt.Plan.Sha256 ||
-            binding.RunId.ToString("D") != total.RunId || binding.AttemptId.ToString("D") != accepted.Prepared.Attempt.Plan.ReadWire().AttemptId)
+            binding.RunId.ToString("D") != total.RunId || binding.AttemptId.ToString("D") != attempt.AttemptId)
             throw new UnauthorizedAccessException("adapter_attempt_owner_unbound");
         using var held = accepted.Root.Borrow(_resources, accepted.Identity.OperationId, ExecutionPlanResources.Claims(total));
         var context = new StepEvidenceReader(_instance, _database, _contracts).Context(binding, "process");
         if (context.Job.JobName != binding.JobName || context.Job.WriterId != binding.WriterId || context.Job.SessionId != binding.SessionId)
             throw new UnauthorizedAccessException("adapter_step_writer_unbound");
         var blobs = new RuntimePayloadStore(_instance, _contracts);
-        var resources = ReadOriginalResources(accepted, step);
+        var resources = ReadOriginalResources(accepted.Identity.OperationId, total, attempt, step, blobs);
         var compiled = step.Adapter.Compiled is { } compilation ? CompiledProjectSnapshot.Read(_instance, blobs,
             new(compilation.RelativePath, compilation.SizeBytes, compilation.Sha256), verifyContents: false) : null;
         var identity = new FrozenAdapterAttempt(accepted.Identity.OperationId, binding.RunId, binding.AttemptId, binding.StepId, binding.PlanDigest);
@@ -139,17 +139,21 @@ internal sealed class AdapterObserver
             accepted.Prepared.RequireLive(); held.VerifyHeld();
             if (!accepted.Root.IsActive) throw new UnauthorizedAccessException("adapter_attempt_expired");
         }
-        void Check()
+        var bindingId = Guid.Parse(step.BindingId!);
+        var scriptId = Guid.Parse(step.ScriptId!);
+        var bindingRevision = total.SourceRevisions.Single(item => item.EntityKind == "binding" && item.EntityId == step.BindingId).Revision;
+        var scriptRevision = total.SourceRevisions.Single(item => item.EntityKind == "script" && item.EntityId == step.ScriptId).Revision;
+        void CheckOwner()
         {
-            // Immutable compiled reads use the held operation; revalidate writer evidence before and after the bounded invocation.
             Live(); requireActualStep();
             RequireInstallation(step);
-            var definitions = new AutomationDefinitionStore(_database).Read();
-            var bindingNow = definitions.Bindings.SingleOrDefault(item => item.Id.ToString("D") == step.BindingId);
-            var scriptNow = definitions.Scripts.SingleOrDefault(item => item.Id.ToString("D") == step.ScriptId);
+        }
+        void CheckCatalog(AutomationCatalog definitions)
+        {
+            var bindingNow = definitions.Bindings.SingleOrDefault(item => item.Id == bindingId);
+            var scriptNow = definitions.Scripts.SingleOrDefault(item => item.Id == scriptId);
             if (bindingNow is null || scriptNow is null || bindingNow.ScriptId != scriptNow.Id || bindingNow.UserId.ToString("D") != step.UserId ||
-                bindingNow.Revision != total.SourceRevisions.Single(item => item.EntityKind == "binding" && item.EntityId == step.BindingId).Revision ||
-                scriptNow.Revision != total.SourceRevisions.Single(item => item.EntityKind == "script" && item.EntityId == step.ScriptId).Revision || scriptNow.ExtensionId != step.ExtensionId)
+                bindingNow.Revision != bindingRevision || scriptNow.Revision != scriptRevision || scriptNow.ExtensionId != step.ExtensionId)
                 throw new IOException("adapter_current_binding_changed");
         }
         ExecutionTaskRetry? retry;
@@ -159,7 +163,7 @@ internal sealed class AdapterObserver
             retry = TaskRetryEvidence.ForJob(_instance, _contracts, total, binding);
         }
         using var invocation = new AttemptInvocation(identity, step, accepted.Root, resources, blobs, RawOutputCodec.Read(blobs, binding, rawOutput),
-            context.Root?.ProcessId, total.RetryPolicy.IdempotencyKey, Check, Live, compiled);
+            context.Root?.ProcessId, total.RetryPolicy.IdempotencyKey, CheckOwner, Live, CheckCatalog, _database, compiled);
         invocation.SelectedIds = TaskRetryEvidence.InvocationIds(step, retry);
         invocation.RepetitionOffsets = TaskRetryEvidence.RepetitionOffsets(blobs, step, retry);
         var current = Observe(invocation);
@@ -180,22 +184,20 @@ internal sealed class AdapterObserver
 
     private ValueTask<TaskAdapter> Execute(AttemptInvocation current, string phase, CancellationToken cancellationToken)
     {
-        current.Check();
-        var request = JsonSerializer.SerializeToUtf8Bytes(Request(current, phase));
-        if (request.Length > StrictJson.MaximumBytes) throw new JsonException("adapter_observation_request_limit");
+        current.RequireRead();
         var runtime = _activator.RequirePublishedRuntime(current.Step.ExtensionId!);
-        return runtime.InvokeAdapterAsync(current.Root, current.Check, (executor, requireCurrent) =>
+        return runtime.InvokeAdapterAsync(current.Root, current.RequireRead, (executor, requireCurrent) =>
         {
-            void Check() { current.Check(); requireCurrent(); }
-            using var grant = _secrets.EnterSelectedBinding(current.Root, Guid.Parse(current.Step.BindingId!), current.Step.ExtensionId!, Check);
+            void CheckOwner() { current.CheckOwner(); requireCurrent(); }
+            using var grant = _secrets.EnterSelectedBinding(current.Root, Guid.Parse(current.Step.BindingId!), current.Step.ExtensionId!, CheckOwner, current.CheckCatalog);
             if (executor.ManifestSha256 != current.Step.Adapter!.Manifest.Sha256 || executor.ScriptSha256 != current.Step.Adapter.Script.Sha256)
                 throw new IOException("adapter_current_runtime_source_changed");
             var identity = new TaskMessageIdentity(current.Step.ExtensionId!, current.Identity.OperationId, phase,
                 current.Identity.RunId, current.Identity.AttemptId, current.Identity.PlanDigest);
             using var compiled = current.Compiled is null ? null : new CompiledAdapterInput(current.Blobs, current.Compiled, current.RequireRead);
-            var result = executor.Execute(request, identity, cancellationToken, compiled,
+            var result = executor.Execute(current.Inputs(identity), Request(current, phase), identity, cancellationToken, compiled,
                 executor.ReadsSources ? relative => AdapterSourceInputs.Read(current.Blobs, current.Step.Adapter.SourceFiles, relative, executor.AllowsSource) : null);
-            Check();
+            current.Check(); requireCurrent();
             return ValueTask.FromResult(result);
         });
     }
@@ -212,7 +214,7 @@ internal sealed class AdapterObserver
             {
                 Format = "nexus.task.adapter", Version = 1, Direction = "request", Phase = phase, ExtensionId = current.Step.ExtensionId!,
                 OperationId = current.Identity.OperationId.ToString("D"), RunId = current.Identity.RunId.ToString("D"), AttemptId = current.Identity.AttemptId.ToString("D"),
-                PlanDigest = current.Identity.PlanDigest, Resources = current.Resources, Tasks = current.Step.Tasks, Compiled = current.Compiled?.Wire,
+                PlanDigest = current.Identity.PlanDigest, Compiled = current.Compiled?.Wire,
                 LogEvents = phase == "observe" ? current.Events : null,
                 SelectedTaskIds = phase == "observe" ? current.SelectedIds : null,
                 RepetitionOffsets = phase == "observe" ? current.RepetitionOffsets : null,
@@ -224,10 +226,9 @@ internal sealed class AdapterObserver
             };
     }
 
-    private IReadOnlyList<TaskDefinitionsResource> ReadOriginalResources(AcceptedExecutionAdmission accepted, ExecutionPlanStep step)
+    private IReadOnlyList<TaskDefinitionsResource> ReadOriginalResources(Guid operationId, ExecutionPlan total,
+        RunAttemptPlan attempt, ExecutionPlanStep step, RuntimePayloadStore blobs)
     {
-        var total = accepted.Prepared.Total.Plan.ReadWire(); var attempt = accepted.Prepared.Attempt.Plan.ReadWire();
-        var blobs = new RuntimePayloadStore(_instance, _contracts);
         var plans = new ConfigurationPlanCodec(_instance, blobs);
         var states = new RunStateCodec(_instance, blobs);
         var definition = total.DefinitionBundle;
@@ -251,7 +252,7 @@ internal sealed class AdapterObserver
             var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
             var declaration = script.AdapterResources.Single(item => item.ResourceId == resource.ResourceId);
             var target = script.ConfigurationPaths[checked((int)declaration.DeclarationIndex)];
-            return TaskResourceValue.Create(accepted.Identity.OperationId, resource.ResourceId, resource.Revision,
+            return TaskResourceValue.Create(operationId, resource.ResourceId, resource.Revision,
                 resource.Sha256, bytes, Enum.Parse<Core.Configuration.ConfigurationSyntax>(declaration.Syntax, true)) with { RelativePath = resource.RelativePath,
                 SourcePath = target.RootId == script.RootId ? string.Join("/", new[] { target.Relative, resource.RelativePath }
                     .Where(part => part.Length != 0)) : null };
@@ -271,13 +272,16 @@ internal sealed class AdapterObserver
 
     private sealed class AttemptInvocation(FrozenAdapterAttempt identity, ExecutionPlanStep step, ResourceOperationLease root,
         IReadOnlyList<TaskDefinitionsResource> resources, RuntimePayloadStore blobs, RawOutputManifest output,
-        int? upstreamProcessId, string retryKey, Action check, Action requireLive, CompiledProjectSnapshot? compiled) : IDisposable
+        int? upstreamProcessId, string retryKey, Action checkOwner, Action requireLive, Action<AutomationCatalog> checkCatalog,
+        NexusStateDatabase database, CompiledProjectSnapshot? compiled) : IDisposable
     {
         private int _expired;
         internal FrozenAdapterAttempt Identity => identity;
         internal ExecutionPlanStep Step => step;
         internal ResourceOperationLease Root => root;
-        internal IReadOnlyList<TaskDefinitionsResource> Resources => resources;
+        private TaskAdapterExecutor.AttemptInputs? _inputs;
+        internal TaskAdapterExecutor.AttemptInputs Inputs(TaskMessageIdentity message) => _inputs ??= new(message, resources, step.Tasks);
+        internal Action<AutomationCatalog> CheckCatalog => checkCatalog;
         internal RuntimePayloadStore Blobs => blobs;
         internal CompiledProjectSnapshot? Compiled => compiled;
         internal RawOutputManifest Output => output;
@@ -293,8 +297,13 @@ internal sealed class AdapterObserver
         internal Exception? RetryFailure;
         internal void Check()
         {
+            CheckOwner();
+            checkCatalog(new AutomationDefinitionStore(database).Read());
+        }
+        internal void CheckOwner()
+        {
             if (Volatile.Read(ref _expired) != 0) throw new UnauthorizedAccessException("adapter_attempt_expired");
-            check();
+            checkOwner();
         }
         internal void RequireRead()
         {
@@ -313,6 +322,7 @@ internal static class AdapterLogReader
     {
         var events = new List<TaskLogEvent>();
         var sequences = new Dictionary<int, long>();
+        var files = raw.FileSources.ToDictionary(item => item.Id, item => "file:" + item.DeclarationIndex);
         var bytes = 0;
         var continuous = RawOutputReplay.Read(blobs, raw, _ => { }, observeSource: (source, line) =>
         {
@@ -321,14 +331,13 @@ internal static class AdapterLogReader
             {
                 consume(events.ToArray(), false); events.Clear(); bytes = 0;
             }
-            var epoch = source >= 0 ? raw.FileSources.Single(item => item.Id == source) : null;
             // An unreadable supplemental pipe ends its original epoch without invalidating file evidence.
             var sequence = line is null ? 1 : sequences.GetValueOrDefault(source) + 1;
             sequences[source] = sequence;
             events.Add(new()
             {
-                SourceId = epoch is null ? source == -2 ? "stdout" : "stderr" : "file:" + epoch.DeclarationIndex,
-                Epoch = line is null ? 1 : epoch?.Id ?? 0, Sequence = sequence, Text = line ?? ""
+                SourceId = source >= 0 ? files[source] : source == -2 ? "stdout" : "stderr",
+                Epoch = line is null ? 1 : Math.Max(0, source), Sequence = sequence, Text = line ?? ""
             });
             bytes += size;
         }, includePartial: false);

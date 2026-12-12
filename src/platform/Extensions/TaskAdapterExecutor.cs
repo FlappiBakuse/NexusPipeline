@@ -76,8 +76,50 @@ public sealed class TaskAdapterExecutor
     {
         AssertActive(expected, cancellationToken);
         var frozenBytes = requestBytes.ToArray();
-        var messages = new TaskMessageReader(_reader);
-        var request = messages.ReadRequest(frozenBytes, expected);
+        var request = new TaskMessageReader(_reader).ReadRequest(frozenBytes, expected);
+        VerifyResources(request.Resources ?? [], expected.OperationId);
+        return ExecuteBound(request, frozenBytes, IndexTasks(request.Tasks ?? []), expected, cancellationToken, compiled, readSource);
+    }
+
+    // Owned by a single observation replay and its retry proposal. Never shared across attempts.
+    internal sealed class AttemptInputs
+    {
+        private readonly TaskMessageIdentity _identity;
+        private readonly IReadOnlyList<TaskDefinitionsResource> _resources;
+        private readonly IReadOnlyList<TaskDefinitionsTask> _tasks;
+        internal IReadOnlyDictionary<string, TaskDefinitionsTask> Index { get; }
+
+        internal AttemptInputs(TaskMessageIdentity identity, IReadOnlyList<TaskDefinitionsResource> resources,
+            IReadOnlyList<TaskDefinitionsTask> tasks)
+        {
+            _identity = identity;
+            _resources = resources.ToImmutableArray();
+            _tasks = tasks.ToImmutableArray();
+            VerifyResources(_resources, identity.OperationId);
+            Index = IndexTasks(_tasks);
+        }
+
+        internal TaskAdapter Bind(TaskAdapter frame, TaskMessageIdentity expected)
+        {
+            if (expected.Phase is not ("observe" or "retry") || expected != (_identity with { Phase = expected.Phase }))
+                throw new JsonException("task_message_identity_mismatch");
+            return TaskMessageReader.RequireBound(frame with { Resources = _resources, Tasks = _tasks }, expected, "request");
+        }
+    }
+
+    internal TaskAdapter Execute(AttemptInputs inputs, TaskAdapter frame, TaskMessageIdentity expected,
+        CancellationToken cancellationToken, ICompiledTaskInput? compiled, Func<string, string>? readSource)
+    {
+        AssertActive(expected, cancellationToken);
+        var request = inputs.Bind(frame, expected);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(request);
+        if (bytes.Length > StrictJson.MaximumBytes) throw new JsonException("adapter_observation_request_limit");
+        return ExecuteBound(request, bytes, inputs.Index, expected, cancellationToken, compiled, readSource);
+    }
+
+    private TaskAdapter ExecuteBound(TaskAdapter request, byte[] frozenBytes, IReadOnlyDictionary<string, TaskDefinitionsTask> tasks,
+        TaskMessageIdentity expected, CancellationToken cancellationToken, ICompiledTaskInput? compiled, Func<string, string>? readSource)
+    {
         if (!UsesCompilation && compiled is not null || UsesCompilation && compiled is null && request.Compiled is null)
             throw new UnauthorizedAccessException("task_compilation_required");
         if (request.Compiled is { } supplied)
@@ -88,9 +130,8 @@ public sealed class TaskAdapterExecutor
             compiled.RequireCurrent();
         }
         else if (compiled is not null) throw new UnauthorizedAccessException("task_compilation_required");
-        VerifyResources(request.Resources ?? [], expected.OperationId);
         if (request.SelectedTaskIds is { } selected && (request.Phase != "observe" ||
-            selected.Any(id => !(request.Tasks ?? []).Any(task => task.TaskId == id && task.IsSelected && task.IsEnabled))))
+            selected.Any(id => !tasks.TryGetValue(id, out var task) || !task.IsSelected || !task.IsEnabled)))
             throw new JsonException("task_adapter_observation_selection_unbound");
         VerifyBindings(request, request.ConfigurationIntents ?? []);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _scope.Cancellation);
@@ -98,8 +139,8 @@ public sealed class TaskAdapterExecutor
         var bytes = _script.Execute(frozenBytes, linked.Token, compiled is null ? null : compiled.Read, readSource);
         compiled?.RequireCurrent();
         AssertActive(expected, cancellationToken);
-        var response = messages.ReadResponse(bytes, expected);
-        VerifyResponse(request, response);
+        var response = new TaskMessageReader(_reader).ReadResponse(bytes, expected);
+        VerifyResponse(request, response, tasks);
         return response;
     }
 
@@ -133,16 +174,21 @@ public sealed class TaskAdapterExecutor
         }
     }
 
-    private static void VerifyResponse(TaskAdapter request, TaskAdapter response)
+    private static Dictionary<string, TaskDefinitionsTask> IndexTasks(IReadOnlyList<TaskDefinitionsTask> tasks)
     {
-        var tasks = request.Tasks ?? [];
-        if (tasks.Select(item => item.TaskId).Distinct(StringComparer.Ordinal).Count() != tasks.Count)
-            throw new JsonException("task_adapter_duplicate_frozen_task");
-        if (response.Tasks is { } discovered && (discovered.Select(item => item.TaskId).Distinct(StringComparer.Ordinal).Count() != discovered.Count ||
-            discovered.Any(item => item.Dependencies.Any(id => !discovered.Any(task => task.TaskId == id)))))
-            throw new JsonException("task_adapter_discovery_graph_invalid");
+        var index = new Dictionary<string, TaskDefinitionsTask>(tasks.Count, StringComparer.Ordinal);
+        foreach (var task in tasks)
+            if (!index.TryAdd(task.TaskId, task)) throw new JsonException("task_adapter_duplicate_frozen_task");
+        return index;
+    }
+
+    private static void VerifyResponse(TaskAdapter request, TaskAdapter response, IReadOnlyDictionary<string, TaskDefinitionsTask> tasks)
+    {
         if (response.Tasks is { } definitions)
         {
+            var ids = definitions.Select(item => item.TaskId).ToHashSet(StringComparer.Ordinal);
+            if (ids.Count != definitions.Count || definitions.Any(item => item.Dependencies.Any(id => !ids.Contains(id))))
+                throw new JsonException("task_adapter_discovery_graph_invalid");
             try { _ = AdapterTaskPolicy.Freeze(definitions.Select(TaskAdapterProtocol.ReadTask).ToImmutableArray()); }
             catch (Exception error) when (error is ArgumentException or ConfigurationException)
             { throw new JsonException("task_adapter_discovery_graph_invalid", error); }
@@ -151,11 +197,11 @@ public sealed class TaskAdapterExecutor
                 throw new JsonException("task_adapter_projection_resource_unbound");
         }
         if (response.Observations is { } observations && (observations.Select(item => item.TaskId).Distinct(StringComparer.Ordinal).Count() != observations.Count ||
-            observations.Any(item => !tasks.Any(task => task.TaskId == item.TaskId))))
+            observations.Any(item => !tasks.ContainsKey(item.TaskId))))
             throw new JsonException("task_adapter_observation_unbound");
         if (response.Phase == "retry" && (response.IdempotencyKey != request.IdempotencyKey ||
-            response.SelectedTaskIds!.Any(id => !tasks.Any(task => task.TaskId == id && task.IsSelected && task.IsEnabled && task.RetrySafety == "safe" &&
-                task.WorkflowRole is null or "business"))))
+            response.SelectedTaskIds!.Any(id => !tasks.TryGetValue(id, out var task) || !task.IsSelected || !task.IsEnabled ||
+                task.RetrySafety != "safe" || task.WorkflowRole is not (null or "business"))))
             throw new JsonException("task_adapter_retry_not_frozen_safe");
         if (response.Diagnostics is { } diagnostics && diagnostics.Any(item =>
             !(request.Resources ?? []).Any(resource => resource.ResourceId == item.ResourceId)))
@@ -246,8 +292,11 @@ public sealed class TaskMessageReader(ContractReader reader)
         => ReadBound(bytes, expected, "request");
 
     private TaskAdapter ReadBound(ReadOnlyMemory<byte> bytes, TaskMessageIdentity expected, string direction)
+        => RequireBound(reader.Read<TaskAdapter>(bytes), expected, direction);
+
+    internal static TaskAdapter RequireBound(TaskAdapter value, TaskMessageIdentity expected, string direction)
     {
-        var message = AdapterMessageValidation.Validate(reader.Read<TaskAdapter>(bytes));
+        var message = AdapterMessageValidation.Validate(value);
         if (message.Direction != direction || message.ExtensionId != expected.ExtensionId || message.Phase != expected.Phase ||
             !Matches(message.OperationId, expected.OperationId) || !Matches(message.RunId, expected.RunId) ||
             !Matches(message.AttemptId, expected.AttemptId) || (expected.PlanDigest is not null && message.PlanDigest != expected.PlanDigest))
