@@ -532,6 +532,7 @@ PROJECTS.update(contracts=["NexusPipeline.ContractTests"], core=["NexusPipeline.
 for group in ("storage", "storage-execution", "storage-android"):
     PROJECTS[group].append("AndroidTool")
 PROJECTS["storage"].extend(("ManagedExtension", "NexusPipeline.Maintenance", "NexusPipeline.Installer", "NexusPipeline.Launcher"))
+PROJECTS["storage-settings"].append("NexusPipeline.Maintenance")  # MaintenanceBinaryFixture.CopyBuild
 
 
 def binary_paths(binary_root, projects):
