@@ -36,10 +36,28 @@ test('tray reclamation retries a window with unsettled writes or native login', 
   const reclaim = createTrayReclaim(async () => ++calls === 2,
     (callback, delay) => { callbacks.push({ callback, delay }); return callback; }, () => {});
   reclaim.hide({});
+  reclaim.changed();
+  assert.equal(callbacks.length, 1);
   await callbacks[0].callback();
-  assert.equal(callbacks[1].delay, 1000);
+  assert.equal(callbacks.length, 1);
+  reclaim.changed();
+  reclaim.changed();
+  assert.equal(callbacks[1].delay, 0);
   await callbacks[1].callback();
   assert.equal(callbacks.length, 2);
+});
+
+test('a settlement racing a blocked capture wakes exactly once and show cancels it', async () => {
+  const queued = [];
+  let attempts = 0;
+  const reclaim = createTrayReclaim(async () => { attempts++; reclaim.changed(); reclaim.changed(); return false; },
+    callback => { queued.push(callback); return callback; }, () => {});
+  reclaim.hide({});
+  await queued.shift()();
+  assert.equal(queued.length, 1);
+  reclaim.cancel();
+  await queued.shift()();
+  assert.equal(attempts, 1);
 });
 
 function fixture(mode = 'desktop') {

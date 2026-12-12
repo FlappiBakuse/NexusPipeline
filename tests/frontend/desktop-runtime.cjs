@@ -195,7 +195,7 @@ const trayReclaim = require(path.join(source, 'tray-reclaim.cjs'));
 assert.equal(trayReclaim.TRAY_RECLAIM_MS, 300_000);
 const createReclaim = trayReclaim.createTrayReclaim;
 trayReclaim.createTrayReclaim = release => createReclaim(release,
-  (callback, delay) => setTimeout(callback, accelerateTray && delay === trayReclaim.TRAY_RECLAIM_MS ? 400 : delay));
+  (callback, delay) => setTimeout(callback, accelerateTray && delay === trayReclaim.TRAY_RECLAIM_MS ? 400 : delay), clearTimeout);
 
 async function editPluginTask(window) {
   const execute = script => window.webContents.executeJavaScript(script);
@@ -260,7 +260,7 @@ async function reclaimWindow(window) {
   record('hidden', rendererPid);
   await new Promise(resolve => setTimeout(resolve, 650));
   assert.equal(window.isDestroyed(), false);
-  await window.webContents.executeJavaScript('window.pendingSave=false; void 0');
+  await window.webContents.executeJavaScript('window.pendingSave=false; nexusDesktopChannel.reclaimChanged()');
   await waitFor(() => window.isDestroyed());
   const exited = () => {
     try { process.kill(rendererPid, 0); return false; }
@@ -344,6 +344,9 @@ async function run() {
     await waitFor(() => view.executeJavaScript('document.querySelector("#stage").textContent.includes("2/5")'));
     assert.equal(presentations.includes('console'), false);
     assert.equal(preparingWindow.isVisible(), false);
+    // The startup clock pauses while hidden. Recall through the tray before checking elapsed time.
+    await leftClick();
+    await waitFor(() => view.executeJavaScript('!document.hidden'));
     const elapsed = () => view.executeJavaScript('Number(document.querySelector("#elapsed").textContent.match(/\\d+/)?.[0] || 0)');
     await waitFor(async () => await elapsed() >= 10);
     const before = await elapsed();
@@ -354,6 +357,8 @@ async function run() {
     }
     await waitFor(async () => await elapsed() > before);
     cases.push('startup-elapsed-keeps-advancing-through-repeated-preparation-updates');
+    preparingWindow.close();
+    assert.equal(preparingWindow.isVisible(), false);
     await preparingWindow.webContents.executeJavaScript('window.releaseStartup()');
     cases.push('frontend-preparation-updates-overlay-and-waits-for-first-usable-render');
   }
