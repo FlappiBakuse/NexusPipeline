@@ -65,3 +65,7 @@ Portable 的 `package-info/initial-extensions` 与 Setup 的安装临时输入�
 编译预览的页与索引仅驻留有界内存（最多 8 份、2 分钟过期，替换/取消/释放即回收），预览直接读取所选来源；每次读取仍核验配置 read-set、权限、来源与插件修订。
 
 测试入口：`tests/policy/storage-extensions.json` 与 `core-extensions.json` 登记原生与 Core 策略用例，托管夹具由 `tests/fixtures/ManagedExtension` 实编并核对产物指纹；组件用例、受控执行与完整产品验收各自独立记录。
+
+## 文档内容与回执
+
+插件文档写入时由 Host 持有独占字节，在进入事务前完成严格 JSON 读取与内容摘要计算。操作身份、文档和回执复用同一内容摘要。图片引用、秘密提交、修订冲突和丢响应重查仍由各自的事务入口负责。
