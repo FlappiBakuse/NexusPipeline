@@ -185,7 +185,7 @@ async function setOutcome(outcome: DebugExecutionOutcome): Promise<void> {
         <p role="status">{{ summary }}</p>
         <button type="submit" class="primary" :disabled="blocked || !changed"
           :aria-busy="restarting">
-          {{ t('应用所选档位（安全重启）') }}
+          {{ t('应用所选档位') }}
         </button>
       </div>
     </form>
@@ -436,7 +436,7 @@ async function setOutcome(outcome: DebugExecutionOutcome): Promise<void> {
 .debug-running-details progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .debug-running-details code { overflow-wrap: anywhere; }
 .debug-running-step strong { color: var(--text); }
-.debug-toast-actions { gap: 8px; }
+.debug-toast-actions { gap: var(--nx-action-gap); }
 .debug-toast-actions [data-tone='info'] { color: var(--accent); }
 .debug-toast-actions [data-tone='warning'] { color: var(--warning); }
 .debug-toast-actions [data-tone='danger'] { color: var(--nx-color-danger); }

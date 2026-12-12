@@ -36,13 +36,24 @@ export function useSettingsSession(store: AppStore, valid: (category: string) =>
       await store.refreshSettings(accepted, authority, false);
       return current();
     };
+    function markRestart(value: { revision: number; values: ControlHostSettingsValues }, effective: ControlHostSettingsValues) {
+      if (current().revision > value.revision + 1) return;
+      const { service, desktop, updates } = value.values;
+      const active = effective.service;
+      if (service.allowRemoteAccess !== active.allowRemoteAccess || service.webPort !== active.webPort ||
+          service.mcpPort !== active.mcpPort || service.mcpEnabled !== active.mcpEnabled ||
+          service.mcpWriteEnabled !== active.mcpWriteEnabled || desktop.mode !== effective.desktop.mode ||
+          updates.pluginSource !== effective.updates.pluginSource) store.state.localRestartRevision = value.revision + 1;
+    }
     owner = new SettingsWrites({ current, signal: store.editors.signal, read: () => read(undefined, store.client.authoritySignal),
       write: async value => {
         const command = body(value);
         const authority = store.client.authoritySignal;
-        const startupChanged = current().values.autoStart !== value.values.autoStart;
+        const before = current().values;
+        const startupChanged = before.autoStart !== value.values.autoStart;
         const receipt = await store.client.write('/control/v1/settings', command, result => savedSettings(result, command), value.id, authority);
         authority.throwIfAborted();
+        markRestart(value, before);
         const saved = { revision: value.revision + 1, values: value.values };
         if (current().revision < saved.revision) store.state.settings = { ...store.state.settings!, saved };
         // Startup registration can finish after a same-revision SSE read has started.
@@ -52,7 +63,9 @@ export function useSettingsSession(store: AppStore, valid: (category: string) =>
       inspect: async value => {
         const authority = store.client.authoritySignal;
         const result = await store.client.read('/control/v1/operations/' + value.id, objectValue, authority);
-        return completedSettings(result, body(value)) ? read(undefined, authority) : undefined;
+        if (!completedSettings(result, body(value))) return undefined;
+        if (store.state.settings?.effective) markRestart(value, store.state.settings.effective);
+        return read(undefined, authority);
       } });
     instances.set(instance, owner);
   }

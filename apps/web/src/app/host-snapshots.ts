@@ -224,6 +224,7 @@ export class HostSnapshots {
     this.runtimeSettingsRevision = -1;
     this.state.automation = null;
     this.state.settings = null;
+    this.state.localRestartRevision = -1;
     this.state.status = null;
     this.state.interface = null;
   }
@@ -337,6 +338,7 @@ export function createHostState() {
     debug: null as DebugState | null,
     revision: 0,
     preparationRevision: 0,
+    localRestartRevision: -1,
     credentialRejected: false,
     sessionDisconnected: false,
     uncertainOperation: '',

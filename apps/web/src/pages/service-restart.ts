@@ -29,7 +29,19 @@ function waitForPageReplacement(lifetime: AbortSignal): Promise<void> {
   });
 }
 
-export async function restartService(client: ControlClient, instanceId: string, signal: AbortSignal, accepted: () => void,
+interface RestartTarget { operationId: string; instanceId: string; processId: number; port: number }
+
+async function resume(port: number, lifetime: AbortSignal, reconnect: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  lifetime.throwIfAborted();
+  const url = new URL(location.href);
+  url.port = String(port);
+  if (url.href === location.href) return reconnect(lifetime);
+  const replaced = waitForPageReplacement(lifetime);
+  location.replace(url);
+  await replaced;
+}
+
+export async function restartService(client: ControlClient, instanceId: string, signal: AbortSignal, accepted: (target: RestartTarget) => void,
   reconnect: (signal: AbortSignal) => Promise<void>): Promise<void> {
   const lifetime = AbortSignal.any([client.authoritySignal, signal]);
   const { desktop } = await import('../app/desktop');
@@ -49,7 +61,7 @@ export async function restartService(client: ControlClient, instanceId: string, 
           port < 1 || port > 65535 || processId < 1) throw new Error('host_restart_response_invalid');
       return { operationId, instanceId, port, processId };
     }, lifetime, async (reply, authorization) => {
-      accepted();
+      accepted(reply);
       if (!worker) return await waitForPageReplacement(lifetime);
       const observation = waitFor(worker, lifetime, 50000);
       worker.postMessage({ reply, authorization });
@@ -57,14 +69,7 @@ export async function restartService(client: ControlClient, instanceId: string, 
       lifetime.throwIfAborted();
       if (result === 'denied') throw new Error('host_restart_observer_denied');
       if (result !== 'ready') throw new Error('host_restart_observer_unavailable');
-      const url = new URL(location.href);
-      url.port = String(reply.port);
-      if (url.href === location.href) await reconnect(lifetime);
-      else {
-        const replaced = waitForPageReplacement(lifetime);
-        location.replace(url);
-        await replaced;
-      }
+      await resume(reply.port, lifetime, reconnect);
     });
   } finally {
     lifetime.removeEventListener('abort', stop);
@@ -80,29 +85,46 @@ export function createServiceRestart(client: ControlClient, currentInstance: () 
   const restartError = ref('');
   const restartNotice = ref('');
   const restartOwner = new AbortController();
-  const warning = computed(currentWarning);
+  const pending = ref<RestartTarget>();
+  const checking = computed(() => pending.value?.instanceId === currentInstance() && !!pending.value);
+  const warning = computed(() => checking.value ? 'real' : currentWarning());
+  async function recheck(): Promise<void> {
+    if (restarting.value || !checking.value || !pending.value || !canRestart()) return;
+    const target = pending.value;
+    const signal = AbortSignal.any([client.authoritySignal, restartOwner.signal]);
+    restarting.value = true;
+    restartError.value = '';
+    try {
+      await client.checkRestart(target, signal);
+      await resume(target.port, signal, reconnect);
+      pending.value = undefined;
+    } catch {
+      if (!signal.aborted) restartError.value = '连接尚未确认，请在宿主本机核对服务与端口。';
+    } finally { restarting.value = false; }
+  }
   const enabled = computed(() => warning.value === 'real' && canRestart());
   async function restart(): Promise<void> {
-    if (restarting.value || !enabled.value) return;
+    if (restarting.value || checking.value || !enabled.value) return;
     restarting.value = true;
     restartError.value = '';
     restartNotice.value = '';
     const authority = client.authoritySignal;
-    let accepted = false;
+    pending.value = undefined;
     try {
       const instance = currentInstance();
       if (!instance) throw new Error('control_instance_changed');
-      await restartService(client, instance, restartOwner.signal, () => {
-        accepted = true;
+      await restartService(client, instance, restartOwner.signal, target => {
+        pending.value = target;
         restartNotice.value = '等待宿主服务就绪';
       }, reconnect);
+      pending.value = undefined;
     } catch (reason) {
       if (authority.aborted || restartOwner.signal.aborted) return;
       restartNotice.value = '';
       if (reason instanceof Error && reason.message === 'host_restart_observer_denied' ||
           reason instanceof ControlFailure && (reason.status === 401 || reason.status === 403))
         restartError.value = remoteAccessDenied;
-      else if (accepted) restartError.value = '已接受重启请求；如果新端口无法访问，请在宿主本机重新连接核对。';
+      else if (pending.value) restartError.value = '已接受重启请求；如果新端口无法访问，请在宿主本机重新连接核对。';
       else restartError.value = reason instanceof ControlFailure && !reason.uncertain
         ? reason.code : '重启未确认，请检查当前服务状态。';
     } finally {
@@ -110,7 +132,7 @@ export function createServiceRestart(client: ControlClient, currentInstance: () 
     }
   }
 
-  return { warning, enabled, restarting, restartError, restartNotice, restart,
+  return { warning, enabled, checking, recheck, restarting, restartError, restartNotice, restart,
     dismissError: () => { restartError.value = ''; },
     dispose: () => restartOwner.abort() };
 }

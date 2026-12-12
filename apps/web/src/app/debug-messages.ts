@@ -98,7 +98,7 @@ registerMessages({
   '2,000 条历史记录（高负载压测 · 90 天）': '2,000 history records (high load · 90 days)',
   '固定基准种子（可复现）': 'Fixed seed (reproducible)', 每次随机生成新种子: 'Generate a new random seed each time',
   '当前种子 {seed}': 'Current seed {seed}',
-  '应用所选档位（安全重启）': 'Apply selected profile (safe restart)',
+  '应用所选档位': 'Apply selected profile',
   '所选设置已生效。': 'The selected settings are already active.',
   '将安全重启并复原真实数据。': 'The Host will restart and restore real data.',
   '将安全重启并应用「{profile}」。': 'The Host will restart and apply {profile}.',

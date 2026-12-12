@@ -121,6 +121,16 @@ export class ControlClient {
     await this.restartWith('/control/v1/maintenance/restart/' + operationId, null, decode, signal,
       reply => observe(reply, this.headers().get('Authorization')), operationId);
   }
+  async checkRestart(target: { operationId: string; instanceId: string; processId: number; port: number }, signal: AbortSignal): Promise<void> {
+    const url = new URL('/control/v1/maintenance/restart/' + target.operationId, this.origin);
+    url.port = String(target.port);
+    const response = await this.send(url, { headers: this.headers(), cache: 'no-store', credentials: 'omit', redirect: 'error',
+      signal: AbortSignal.any([this.authoritySignal, signal, AbortSignal.timeout(5000)]) });
+    if (!response.ok) throw await this.failure(response, undefined, false, this.authoritySignal);
+    const reply = objectValue(await response.json());
+    if (reply.state !== 'ready' || reply.operationId !== target.operationId || reply.instanceId !== target.instanceId ||
+        reply.port !== target.port || reply.processId !== target.processId) throw new Error('host_restart_response_invalid');
+  }
   async restartWith<T>(path: string, body: unknown, decode: Decoder<T>, signal: AbortSignal,
     observe: (reply: T) => Promise<void>, operationId?: string): Promise<void> {
     if (this.writes || this.restarting) throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);

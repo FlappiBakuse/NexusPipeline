@@ -9,6 +9,7 @@ import { observationLabel } from './pending-observation';
 import { useSettingsSecrets } from './settings-secret-state';
 import { useSettingsSession } from './settings-session';
 import { useSettingsView, useSettingsCategories } from './settings-view';
+import SettingsLanAccess from './SettingsLanAccess.vue';
 import SettingsFields from './SettingsFields.vue';
 import SettingsDiagnostics from './SettingsDiagnostics.vue';
 import SettingsUpdates from './SettingsUpdates.vue';
@@ -48,6 +49,9 @@ const debugState = debug.enabled;
 const categories = computed(() => builtins.filter(item => item.id !== 'debug' || !remote.value && debug.visible.value));
 const host = reactive(useSettingsSession(props.store, category =>
   category === 'proxy' || validateForm(form.value?.querySelector<HTMLElement>('#settings-' + category) ?? undefined)));
+watch(() => host.session.values.service.webPort, () => {
+  if (props.store.restart.restartError.value === 'host_restart_port_unavailable') props.store.restart.dismissError();
+});
 const settingsError = computed(() => remote.value && host.session.confirmationDenial
   ? remoteAccessDenied : host.session.error);
 const builtinIds = computed(() => categories.value.map(item => item.id));
@@ -55,7 +59,6 @@ const categoryIds = reactive([...builtinIds.value]);
 const view = reactive(useSettingsView(props.store, categoryIds));
 const categoryOwner = useSettingsCategories(form, categoryIds, view, builtinIds);
 const extensionCategories = categoryOwner.extensions;
-watch(() => [view.state.values.pinnedSettings, view.state.values.collapsedSettings], categoryOwner.synchronize, { flush: 'post' });
 let shownDiagnosticsRequest = 0;
 watch(() => [props.visible, props.diagnosticsRequest] as const, ([visible, request]) => {
   if (!visible || !request || request === shownDiagnosticsRequest) return;
@@ -150,6 +153,10 @@ async function setPassword(value: string): Promise<void> {
           :value="host.session.values"
           :disabled="!canEdit"
           :remote="remote"
+          :current-port="store.state.status?.currentWebPort"
+          :port-unavailable="store.restart.restartError.value === 'host_restart_port_unavailable'"
+          @addresses="categoryOwner.choose('remote')"
+          :effective-port="store.state.settings?.effective.service.webPort"
           :locale="view.state.values.locale"
           :locale-disabled="view.state.unknown"
           :feedback="host.session.unknown ? 'waiting' : host.session.busy ? 'saving' : ''"
@@ -159,6 +166,7 @@ async function setPassword(value: string): Promise<void> {
           @locale="view.setLocale"
         >
           <template #token>
+            <SettingsLanAccess :store="store" :visible="visible && categoryOwner.isExpanded(item.id)" :remote="remote" />
             <div v-if="store.can('secrets.status')" class="token">
               <div class="token-field" v-help="t('自定义令牌支持 4–256 个英文字母、数字、短横线或下划线，移开焦点即保存。留空保持当前令牌。') + '\n' + t('安全提示：启用远程访问后，持有令牌的人都能管理本机脚本与配置。请勿在公共网络环境开启。令牌与配置数据绑定当前电脑（DPAPI）加密，不可迁移。')">
                 <span class="field-help-caption"><label for="settings-access-token">{{ t('访问令牌') }}</label></span>
@@ -185,24 +193,6 @@ async function setPassword(value: string): Promise<void> {
                   </button>
                 </div>
               </div>
-              <dl class="addresses">
-                <div>
-                  <dt>{{ t('内网访问地址') }}</dt>
-                  <dd>
-                    {{ store.state.status?.accessAddresses?.lan.join('、') || t('未检测到可用内网地址') }}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{{ t('公网访问地址') }}</dt>
-                  <dd>
-                    {{
-                      store.state.status?.accessAddresses?.public.join('、') ||
-                      t('未检测到公网网卡地址；NAT 环境需配置公网域名与端口映射')
-                    }}
-                  </dd>
-                </div>
-              </dl>
-
               <nexus-toast v-if="visible && secrets.tokenError" tone="danger" :message.prop="t(secrets.tokenError)" />
               <button v-if="secrets.tokenError && !secrets.tokenReady" type="button" @click="secrets.loadToken">{{ t('重试') }}</button>
               <p v-if="secrets.tokenUnknownId || secrets.tokenBusy && !tokenAction" role="status">{{ secrets.tokenUnknownId ? observationLabel(secrets.tokenObservation) : t('保存中…') }}</p>
@@ -245,19 +235,18 @@ async function setPassword(value: string): Promise<void> {
 <style scoped>
 .settings-page {
   display: grid;
-  gap: 16px;
+  gap: var(--workspace-card-gap);
   min-width: 0;
 }
 .categories {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding-bottom: 8px;
 }
 .categories button[aria-expanded='true'] {
   color: var(--accent);
   border-color: var(--accent);
-  background: var(--content-control);
+  background: var(--accent-soft);
 }
 .panel {
   border: 1px solid var(--border);
@@ -271,7 +260,7 @@ async function setPassword(value: string): Promise<void> {
   justify-content: space-between;
   width: 100%;
   min-height: 76px;
-  padding: 16px 24px;
+  padding: 16px 22px;
   text-align: left;
   border: 0;
   border-radius: 0;
@@ -283,17 +272,19 @@ async function setPassword(value: string): Promise<void> {
   gap: 4px;
 }
 .panel-heading strong {
+  line-height: 22px;
   font-size: 15px;
 }
 .panel-heading small {
   color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 400;
+  line-height: 18px;
 }
 .panel-heading:hover { background: transparent; }
 .panel-body {
   border-top: 1px solid var(--border);
-  padding: 24px;
+  padding: 22px;
 }
 .token {
   display: grid;
@@ -323,40 +314,31 @@ input {
   box-sizing: border-box;
   font-weight: 400;
 }
-dl,
-dd,
-p {
-  margin: 0;
-}
-.addresses > div {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  min-height: 34px;
-  border-bottom: 1px solid var(--border);
-}
-dt {
-  width: 94px;
-  color: var(--muted);
-}
+p { margin: 0; }
 .error {
   color: var(--nx-color-danger);
 }
 @media (max-width: 600px) {
-  .panel-heading,
+  .categories {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 118px), 1fr));
+    gap: var(--nx-action-gap);
+  }
+  .categories button { padding: 9px 10px; line-height: 18px; overflow-wrap: anywhere; }
+  .panel-heading { min-height: 68px; padding: 14px 16px; }
   .panel-body {
+    --nx-form-group-gap: 14px;
     padding: 16px;
   }
   .token-input {
+    justify-content: flex-end;
+    gap: var(--nx-action-gap);
     flex-wrap: wrap;
   }
   .token-input input {
     flex-basis: 100%;
   }
-  .addresses > div {
-    align-items: flex-start;
-    padding: 8px 0;
-  }
+  .token-input button { min-height: 44px; }
 }
 
 #settings-extension-panels,

@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type { ControlHostSettingsValues } from '../control/wire.generated';
 import type { InterfaceValues } from '../control/interface';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
+import SettingsMessage from './SettingsMessage.vue';
 import { t } from '../app/locale';
 
 const props = defineProps<{
@@ -11,6 +12,9 @@ const props = defineProps<{
   value: ControlHostSettingsValues;
   disabled: boolean;
   remote?: boolean;
+  currentPort?: number | null;
+  effectivePort?: number;
+  portUnavailable?: boolean;
   locale: InterfaceValues['locale'];
   localeDisabled: boolean;
   feedback?: '' | 'waiting' | 'saving';
@@ -20,6 +24,7 @@ const emit = defineEmits<{
   patch: [value: Partial<ControlHostSettingsValues>];
   locale: [value: InterfaceValues['locale']];
   'proxy-inactive': [];
+  addresses: [];
 }>();
 type Values = ControlHostSettingsValues;
 const activeField = ref('');
@@ -36,6 +41,17 @@ function changeLocale(value: InterfaceValues['locale']): void {
   activeField.value = 'interfaceLocale';
   emit('locale', value);
 }
+const custom = ref(false);
+const fixed = computed(() => props.value.service.webPort !== 0 || custom.value);
+const portItems = computed(() => [
+  { id: 'auto', label: t('自动选择'), disabled: props.disabled },
+  { id: 'fixed', label: t('自定义端口'), disabled: props.disabled }
+]);
+function selectPort(mode: string): void {
+  custom.value = mode === 'fixed';
+  if (!custom.value && props.value.service.webPort !== 0) service({ webPort: 0 });
+}
+watch(() => props.value.service.webPort, () => { custom.value = false; });
 const mcpPortField = ref<HTMLElement>();
 function service(value: Partial<Values['service']>): boolean {
   const next = { ...props.value.service, ...value };
@@ -63,7 +79,11 @@ const proxyInactive = computed(() => proxyValue.value.mode !== 'http');
 const proxyDisabled = computed(() => props.disabled || proxyInactive.value);
 const proxyAddressInvalid = ref(false);
 const proxyAddressField = ref<HTMLInputElement>();
-watch(() => props.value.proxy, () => { proxyInput.value = undefined; proxyAddressInvalid.value = false; });
+watch(() => [props.value.proxy.mode, props.value.proxy.url, props.value.proxy.userName] as const, (next, previous) => {
+  if (next.every((field, index) => field === previous[index])) return;
+  proxyInput.value = undefined;
+  proxyAddressInvalid.value = false;
+});
 watch(() => props.category === 'proxy' && proxyInactive.value, (inactive) => {
   if (inactive) {
     proxyAddressInvalid.value = false;
@@ -125,7 +145,42 @@ function updates(value: Partial<Values['updates']>): void {
           @nexus-change="desktop({ openOnStartup: $event.detail.value })"
         />
       </nexus-switch-list>
-      <div class="columns three">
+      <div class="web-port">
+        <nexus-tabs class="segmented" :items.prop="portItems" :selectedId.prop="fixed ? 'fixed' : 'auto'"
+          @nexus-change="selectPort($event.detail.value)">
+          <strong>{{ t('Web 端口') }} <small v-if="status('webPort')" role="status">{{ status('webPort') }}</small></strong>
+          <small slot="panels" data-tab-id="auto">{{ t('优先使用 58731，仅在被占用时更换。下次启动会再次尝试 58731。') }}</small>
+          <label slot="panels" data-tab-id="fixed">
+            <span>{{ t('固定端口') }} · 1024–65535</span>
+            <FormNumber v-if="fixed" :disabled="disabled" :model-value="value.service.webPort || null"
+              :aria-label="t('Web 端口')" :min="1024" :max="65535"
+              :validate="port => port !== null && (!value.service.mcpEnabled || port !== value.service.mcpPort)"
+              @update:model-value="$event !== null && service({ webPort: $event })" />
+          </label>
+        </nexus-tabs>
+        <div v-if="currentPort" class="actual-port">
+          <span>{{ t('当前监听端口') }} <b>{{ currentPort }}</b></span>
+          <nexus-badge v-if="effectivePort !== undefined" :tone="!effectivePort && currentPort !== 58731 ? 'warning' : 'success'"
+            :label="t(effectivePort ? '自定义端口' : currentPort === 58731 ? '默认端口' : '临时端口')" />
+        </div>
+        <SettingsMessage v-if="portUnavailable" tone="danger" :title="t('目标端口不可用')">
+          {{ t('host_restart_port_unavailable') }}
+          <template v-if="value.service.webPort" #actions>
+            <button type="button" :disabled="disabled" @click="selectPort('auto')">{{ t('改为自动') }}</button>
+          </template>
+        </SettingsMessage>
+        <SettingsMessage v-else-if="effectivePort !== undefined && effectivePort !== value.service.webPort" :title="t('Web 端口已保存')">
+          {{ t('当前仍使用') }} {{ currentPort }} · {{ t('重启后使用') }} {{ value.service.webPort || t('自动选择') }}
+        </SettingsMessage>
+        <SettingsMessage v-else-if="effectivePort === 0 && currentPort && currentPort !== 58731" tone="warn" :title="t('58731 已被占用')">
+          {{ t('下次启动时优先重试 58731。') }}
+        </SettingsMessage>
+        <div v-else class="address-link">
+          <small>{{ t('监听地址随实际端口更新') }}</small>
+          <button type="button" @click="emit('addresses')">{{ t('查看访问地址') }}<nexus-icon name="chevronRight" aria-hidden="true" /></button>
+        </div>
+      </div>
+      <div class="columns">
         <label>
           {{ t('历史保留天数') }} <small v-if="status('historyRetentionDays')" role="status">{{ status('historyRetentionDays') }}</small>
           <FormNumber
@@ -134,19 +189,6 @@ function updates(value: Partial<Values['updates']>): void {
             :min="1"
             :max="180"
             @update:model-value="$event !== null && submit('historyRetentionDays', { historyRetentionDays: $event })"
-          />
-        </label>
-        <label v-help="t('填写 0 或 1024–65535；0 由系统分配端口。端口修改在重启后生效，日志级别即时生效。')">
-          <span class="field-help-caption"><span>{{ t('Web 端口') }} <small v-if="status('webPort')" role="status">{{ status('webPort') }}</small></span></span>
-          <FormNumber
-            :disabled="disabled"
-            :model-value="value.service.webPort"
-            :aria-label="t('Web 端口')"
-            :min="0"
-            :max="65535"
-            :validate="(port) => port === 0 || (port !== null && port >= 1024 &&
-              (!value.service.mcpEnabled || port !== value.service.mcpPort))"
-            @update:model-value="$event !== null && service({ webPort: $event })"
           />
         </label>
         <label>
@@ -193,7 +235,7 @@ function updates(value: Partial<Values['updates']>): void {
       <nexus-switch-list>
         <nexus-switch-setting
           :title="[t('远程访问'), status('allowRemoteAccess')].filter(Boolean).join(' · ')"
-          :description="t('绑定所有网卡，API 需要访问令牌；本地 127.0.0.1 请求豁免') + '\n' + t('其他设备请使用本机局域网 IP 与实际 Web 端口，并提供访问令牌。localhost 与 0.0.0.0 用于本机地址或监听配置。') + (remote ? '\n' + t('关闭后会立即断开远程访问。如需重启，请在宿主本机打开设置。') : '')"
+          :description="t('允许其他设备通过访问令牌管理此电脑。请仅在可信网络中开启。') + (remote ? '\n' + t('关闭后会立即断开远程访问。如需重启，请在宿主本机打开设置。') : '')"
           :value.prop="value.service.allowRemoteAccess"
           :disabled.prop="disabled"
           @nexus-change="service({ allowRemoteAccess: $event.detail.value })"
@@ -341,8 +383,23 @@ function updates(value: Partial<Values['updates']>): void {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-.three {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.web-port {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--nx-radius-md);
+  font-size: 13px;
+}
+.web-port [slot='panels']:not([hidden]) { display: grid; margin-top: 12px; }
+.web-port [hidden] { display: none; }
+.web-port small, .actual-port { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.actual-port { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.actual-port b { color: var(--text); display: block; font-size: 21px; margin-top: 4px; }
+.address-link, .address-link button { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+.address-link button { font-size: 12px; color: var(--accent); background: transparent; border: 0; box-shadow: none; padding: 0; }
+@media (max-width: 820px) {
+  .address-link button { min-height: 44px; }
 }
 label {
   display: grid;
@@ -361,9 +418,10 @@ input {
   font-weight: 400;
 }
 @media (max-width: 700px) {
-  .columns,
-  .three {
-    grid-template-columns: minmax(0, 1fr);
+  .columns {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+    gap: 12px;
+    align-items: end;
   }
 }
 </style>

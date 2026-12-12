@@ -36,7 +36,7 @@ export function createStore(client: ControlClient) {
   const debug = createDebugSession(client, state, signal => session.reconnectAfterRestart(signal));
   const can = (capability: string) => state.capabilities?.capabilities.includes(capability) === true;
   const restart = createServiceRestart(client, () => state.capabilities?.instanceId, () => debug.warnings.value.restart,
-    () => can('maintenance.restart') && (!client.hasBearer ||
+    () => !debug.state.pending && !debug.state.action && can('maintenance.restart') && (!client.hasBearer ||
       !!state.settings?.saved.values.service.allowRemoteAccess && !remoteAccessTurningOff(state)),
     async signal => {
       await session.reconnectAfterRestart(signal);
