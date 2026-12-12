@@ -135,14 +135,14 @@ internal sealed class ProviderControlSession : IDisposable
         });
     }
 
-    internal void BindDevice(PcTargetStage? pc, AndroidTargetStage? android, StepLiveMedia? media, Func<bool> expired)
+    internal void BindDevice(PcTargetStage? pc, AndroidTargetStage? android, StepLiveMedia? media, Func<TimeSpan> remaining)
     {
         if (_device is null) return;
         lock (_gate)
         {
             if (_started || _deviceSession is not null || media is null) throw new IOException("execution_device_target_unbound");
-            _deviceSession = new(pc, media, expired,
-                android is null ? null : new AndroidDeviceInput(android, _binding, UseDeviceParent, _budget, expired));
+            _deviceSession = new(pc, media, () => remaining() <= TimeSpan.Zero,
+                android is null ? null : new AndroidDeviceInput(android, _binding, UseDeviceParent, _budget, remaining));
         }
     }
 

@@ -24,6 +24,22 @@ public sealed class OutputCaptureTests
         Assert.Equal(new[] { "ready", "root-tail" }, (await ReadAsync(capture)).Select(line => line.Text));
     }
 
+    [Fact]
+    public async Task RejectsPipeFailureEvenIfTheSiblingIsStillOpen()
+    {
+        var (directory, fixture, marker) = Inputs();
+        using var output = new OwnedProcessOutput();
+        using var job = new OwnedWorkerJob();
+        var root = job.Start(fixture, ["process-output", "child-root", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var sibling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failed = Task.FromException(new IOException("quota"));
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            OwnedProcessOutput.WaitForCommandAsync(job, root, sibling.Task, failed, "output_rejected", deadline.Token));
+        Assert.Equal("output_rejected", error.Message);
+        Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
+    }
+
     private static async Task<List<ProcessOutputLine>> ReadAsync(ProcessOutputCapture capture)
     {
         var lines = new List<ProcessOutputLine>();

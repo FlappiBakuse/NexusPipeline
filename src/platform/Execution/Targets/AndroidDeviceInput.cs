@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Execution;
 
 [SupportedOSPlatform("windows")]
 internal sealed class AndroidDeviceInput(AndroidTargetStage target, StepEvidenceBinding binding,
-    Action<Action<OwnedWorkerJob, OwnedWorkerIdentity>> useParent, ExecutionTimeBudget budget, Func<bool> expired)
+    Action<Action<OwnedWorkerJob, OwnedWorkerIdentity>> useParent, ExecutionTimeBudget budget, Func<TimeSpan> remaining)
 {
     private PreparedAndroidDevice? _device;
     private long _outputBytes;
@@ -57,9 +57,11 @@ internal sealed class AndroidDeviceInput(AndroidTargetStage target, StepEvidence
     private async Task<AndroidDeviceOutput> RunAsync(ExecutionTargetAndroid frozen, string[] arguments, TimeSpan timeout, CancellationToken cancellation)
     {
         RequireLive(cancellation);
+        var bindingTime = remaining();
+        if (bindingTime < timeout) timeout = bindingTime;
         if (timeout <= TimeSpan.Zero || _outputBytes >= 67108864) throw new IOException("execution_device_budget_expired");
         var result = await AndroidDeviceCommand.RunAsync(_device!, frozen.Tool, arguments, useParent,
-            timeout, target.StopTimeout, expired, cancellation).ConfigureAwait(false);
+            timeout, target.StopTimeout, remaining, cancellation).ConfigureAwait(false);
         _outputBytes = checked(_outputBytes + result.StandardOutput.Length + result.StandardError.Length);
         if (_outputBytes > 67108864) throw new IOException("execution_device_output_limit");
         return result;
@@ -105,7 +107,7 @@ internal sealed class AndroidDeviceInput(AndroidTargetStage target, StepEvidence
     private void RequireLive(CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (_closed || expired() || budget.Read().Remaining <= TimeSpan.Zero) throw new IOException("execution_device_input_closed");
+        if (_closed || remaining() <= TimeSpan.Zero || budget.Read().Remaining <= TimeSpan.Zero) throw new IOException("execution_device_input_closed");
     }
     internal void Close() => _closed = true;
 }
@@ -129,7 +131,7 @@ internal static class AndroidDeviceCommand
 {
     internal static async Task<AndroidDeviceOutput> RunAsync(PreparedAndroidDevice device, ExecutionValuesInterpreterImage image,
         string[] arguments, Action<Action<OwnedWorkerJob, OwnedWorkerIdentity>> useParent, TimeSpan timeout,
-        TimeSpan stopTimeout, Func<bool> expired, CancellationToken cancellation)
+        TimeSpan stopTimeout, Func<TimeSpan> remaining, CancellationToken cancellation)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(timeout);
@@ -142,12 +144,12 @@ internal static class AndroidDeviceCommand
         try
         {
             deadline.Token.ThrowIfCancellationRequested();
-            if (expired()) throw new IOException("execution_device_budget_expired");
+            if (remaining() <= TimeSpan.Zero) throw new IOException("execution_device_budget_expired");
             useParent((parent, primary) => device.Use(_ => parent.UseObservedMember(
                 new(primary.ProcessId, primary.CreatedAtUtc, primary.ImagePath, primary.ImageSha256, primary.UserSid, primary.IsElevated), () =>
                 {
                     deadline.Token.ThrowIfCancellationRequested();
-                    if (expired()) throw new IOException("execution_device_budget_expired");
+                    if (remaining() <= TimeSpan.Zero) throw new IOException("execution_device_budget_expired");
                     root = job.StartNested(parent, image.Path, arguments, Path.GetDirectoryName(image.Path)!,
                         device.Primary.InstanceId, device.Primary.AttemptId, actual =>
                         {
@@ -158,14 +160,13 @@ internal static class AndroidDeviceCommand
                 })));
             stdout = ReadAsync(output.StandardOutput);
             stderr = ReadAsync(output.StandardError);
-            while (exitCode is null)
-            {
-                deadline.Token.ThrowIfCancellationRequested();
-                if (expired()) throw new IOException("execution_device_budget_expired");
-                if (stdout.IsFaulted || stderr.IsFaulted) throw new IOException("execution_device_output_rejected");
-                exitCode = await job.AwaitRootAsync(root!, TimeSpan.FromMilliseconds(20), deadline.Token).ConfigureAwait(false);
-            }
-            await Task.WhenAll(stdout, stderr).WaitAsync(deadline.Token).ConfigureAwait(false);
+            exitCode = await OwnedProcessOutput.WaitForCommandAsync(job, root!, stdout, stderr,
+                "execution_device_output_rejected", deadline.Token).ConfigureAwait(false);
+            if (remaining() <= TimeSpan.Zero) throw new IOException("execution_device_budget_expired");
+        }
+        catch (OperationCanceledException error) when (!cancellation.IsCancellationRequested && remaining() <= TimeSpan.Zero)
+        {
+            throw new IOException("execution_device_budget_expired", error);
         }
         finally
         {

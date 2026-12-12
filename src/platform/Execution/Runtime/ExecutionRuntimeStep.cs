@@ -35,7 +35,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
     private CancellationToken _captureCancellation;
     private readonly BindingRawAllowance _rawAllowance;
     private readonly Func<TimeSpan> _bindingElapsed;
-    internal bool IsBindingBudgetExpired => _input.TotalTimeoutSeconds is > 0 && _bindingElapsed() >= TimeSpan.FromSeconds(_input.TotalTimeoutSeconds.Value);
+    internal bool IsBindingBudgetExpired => BindingRemaining() <= TimeSpan.Zero;
     private readonly PreparedConfigurationRun? _preparedConfiguration;
     private readonly ResourceLeaseManager? _resources;
     private readonly AcceptedExecutionAdmission _accepted;
@@ -241,7 +241,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         if (_liveMediaOwner is not null)
             _liveMedia = new(_liveMediaOwner, _instance, _lease, _accepted, _scope!,
                 _writer, _controller, _target, _android, _stopTimeout, _primary ?? throw new IOException("execution_capture_primary_missing"));
-        _providerControl?.BindDevice(_target, _android, _liveMedia, () => IsBindingBudgetExpired);
+        _providerControl?.BindDevice(_target, _android, _liveMedia, BindingRemaining);
         if (_target is not null) _target.StartMain(() => { collector.Start(); });
         else if (_android is not null) _android.StartMain(() => { collector.Start(); });
         else collector.Start();

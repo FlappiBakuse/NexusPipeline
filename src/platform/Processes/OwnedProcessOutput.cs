@@ -34,6 +34,24 @@ public sealed class OwnedProcessOutput : IDisposable
         catch { _output.Dispose(); throw; }
     }
 
+    internal static async Task<int?> WaitForCommandAsync(OwnedWorkerJob job, OwnedWorkerIdentity root,
+        Task stdout, Task stderr, string failure, CancellationToken cancellation)
+    {
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var exit = job.AwaitRootAsync(root, Timeout.InfiniteTimeSpan, waiting.Token);
+        try
+        {
+            // EOF on one pipe does not imply the other pipe or the root has finished.
+            await foreach (var finished in Task.WhenEach(exit, stdout, stderr).WithCancellation(cancellation).ConfigureAwait(false))
+            {
+                if (finished != exit && finished.IsFaulted) throw new IOException(failure, finished.Exception!.GetBaseException());
+                await finished.ConfigureAwait(false);
+            }
+            return await exit.ConfigureAwait(false);
+        }
+        finally { await waiting.CancelAsync().ConfigureAwait(false); }
+    }
+
     internal void Create(string image, StringBuilder commandLine, string directory, out JobNative.ProcessInformation process,
         SafeKernelHandle[] startupJobs, IntPtr frozenEnvironment)
     {

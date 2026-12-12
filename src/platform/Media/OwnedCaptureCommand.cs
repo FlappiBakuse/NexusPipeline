@@ -35,13 +35,8 @@ internal static class OwnedCaptureCommand
             stdout = ReadAsync(output.StandardOutput, stdoutMaximum, quota);
             stderr = ReadAsync(output.StandardError, MuMuCaptureSequence.MaximumErrorBytes, quota);
             drain = Task.WhenAll(stdout, stderr);
-            while (exitCode is null)
-            {
-                cancellation.ThrowIfCancellationRequested();
-                if (stdout.IsFaulted || stderr.IsFaulted) throw new IOException("execution_capture_output_rejected");
-                exitCode = await job.AwaitRootAsync(root, TimeSpan.FromMilliseconds(25), cancellation).ConfigureAwait(false);
-            }
-            await drain.WaitAsync(cancellation).ConfigureAwait(false);
+            exitCode = await OwnedProcessOutput.WaitForCommandAsync(job, root, stdout, stderr,
+                "execution_capture_output_rejected", cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
         }
         catch (Exception error)
